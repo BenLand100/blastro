@@ -1286,8 +1286,11 @@ QMdiSubWindow* MainWindow::createPluginSubWindow(QWidget* widget, const QString&
 }
 
 QMdiSubWindow* MainWindow::createPCLPluginSubWindow(QWidget* widget, const QString& processId, const QString& title) {
-    QMdiSubWindow* subWindow = createPluginSubWindow(widget, title);
+    QMdiSubWindow* subWindow = m_workspaceArea->addSubWindow(widget);
     if (subWindow) {
+        subWindow->setWindowTitle(title);
+        subWindow->setAttribute(Qt::WA_DeleteOnClose, false);
+        subWindow->show();
         m_openPCLInterfaces[processId] = subWindow;
         connect(subWindow, &QObject::destroyed, this, [this, processId]() {
             m_openPCLInterfaces.erase(processId);
@@ -1324,8 +1327,11 @@ void MainWindow::addPCLProcessToMenu(const QString& processId) {
 void MainWindow::openPCLInterface(const QString& processId) {
     auto it = m_openPCLInterfaces.find(processId);
     if (it != m_openPCLInterfaces.end() && it->second) {
-        m_workspaceArea->setActiveSubWindow(it->second);
+        if (auto* innerWidget = it->second->widget()) {
+            innerWidget->show();
+        }
         it->second->show();
+        m_workspaceArea->setActiveSubWindow(it->second);
         it->second->setFocus();
     } else {
         ensurePCLBridge();
