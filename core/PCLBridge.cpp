@@ -4016,6 +4016,15 @@ static void mock_GetViewLocks(const_view_handle hView, api_bool *readLocked,
 PCLBridge::PCLBridge(QObject *parent) : QObject(parent) {
   g_pclBridgeInstance = this;
   g_verbosePCL = (qEnvironmentVariableIntValue("BLASTRO_DEBUG_PCL") == 1);
+
+  // Configure TensorFlow/CUDA environment variables to prevent greedy GPU VRAM pre-allocation
+  if (!qEnvironmentVariableIsSet("TF_FORCE_GPU_ALLOW_GROWTH")) {
+    qputenv("TF_FORCE_GPU_ALLOW_GROWTH", "true");
+  }
+  if (!qEnvironmentVariableIsSet("TF_GPU_ALLOCATOR")) {
+    qputenv("TF_GPU_ALLOCATOR", "cuda_malloc_async");
+  }
+
   setupOverrides();
 }
 
