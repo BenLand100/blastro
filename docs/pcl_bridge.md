@@ -3,6 +3,8 @@ type: plugin
 title: PixInsight PCL Bridge and Package Manager
 description: Dynamic C++ ABI plugin loading, PCLImageMock wrappers, Python stub generation, ANSI log stream parsing, and third-party repository updates.
 tags: [pcl, plugins, dynamic-loading, update-manager, stubs]
+resource: core/PCLBridge.cpp
+timestamp: 2026-08-03T08:57:33Z
 ---
 
 # PixInsight PCL Bridge Subsystem
@@ -36,3 +38,11 @@ Console text emitted by PCL modules containing ANSI control codes (color and tex
   - Auxiliary runtime libraries (TensorFlow) -> `plugins/lib/`
   - Neural network models (`.pb` files) -> `plugins/library/`
 - **Library Preloading**: Scans `plugins/lib/` on startup to preload auxiliary libraries before loading dependent PCL modules.
+
+---
+
+## 4. PCL Process Interface Subwindow Persistence
+
+- **Long-lived Interface Handle (`hInterface`)**: Loaded PCL process interfaces are instantiated as long-lived singletons inside the `.so` shared library.
+- **Control Handle Lifetimes**: PCL UI control members bound to `hInterface` hold direct pointers to Qt `QWidget` instances created during `initFn` / `launchFn`.
+- **Subwindow Management (`WA_DeleteOnClose = false`)**: To prevent widget destruction on close (which leaves dangling pointers in PCL's internal control objects and causes segmentation faults upon re-launching), PCL process subwindows are treated as persistent MDI subwindows (`WA_DeleteOnClose = false`). On close, the subwindow is hidden, and on re-launch both the inner child widget and subwindow frame are unhidden via `show()`.

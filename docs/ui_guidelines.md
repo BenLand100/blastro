@@ -3,6 +3,8 @@ type: ui
 title: User Interface and Viewport Guidelines
 description: MDI subwindow lifecycle rules, live LUT and manual preview recipes, viewport zoom persistence, and AlgorithmDialog base class patterns.
 tags: [ui, qt, mdi, preview, widgets]
+resource: ui/
+timestamp: 2026-08-03T08:57:33Z
 ---
 
 # User Interface & Viewport Guidelines
@@ -16,12 +18,15 @@ This document specifies UI patterns, window lifecycles, dialog sizing rules, and
 BLastro distinguishes strictly between persistent and transient subwindows:
 
 ### Persistent Subwindows (`WA_DeleteOnClose = false`)
-- **Applies to**: `AlgorithmDialog` subclasses, `PreprocessingWizardDialog`, `LogWindow`.
-- **Behavior**: Created once at startup and reused across open/close cycles.
+- **Applies to**: `AlgorithmDialog` subclasses, `PreprocessingWizardDialog`, `LogWindow`, and PCL Process Interface subwindows (`createPCLPluginSubWindow`).
+- **Behavior**: Created once at startup or first launch and reused across open/close cycles.
+- **PCL Window Lifetime Rationale**: PCL Process Interfaces bound to loaded `.so` modules maintain persistent internal C++ control objects. Deleting subwindow widgets on close (`WA_DeleteOnClose = true`) leaves dangling pointers in the module, triggering a segmentation fault if the interface is reopened.
 - **The Hidden-Widget Fix**: When a `QMdiSubWindow` is closed, Qt sends a `QCloseEvent` to its inner child widget, marking it hidden. To reopen the subwindow without showing an empty gray box, call `show()` on **both** the inner child widget and the subwindow wrapper:
   ```cpp
-  m_pixelMathDlg->show(); // Un-hide inner widget
-  m_pixelMathSub->show(); // Show subwindow wrapper
+  if (auto* innerWidget = m_subWindow->widget()) {
+      innerWidget->show(); // Un-hide inner widget
+  }
+  m_subWindow->show(); // Show subwindow wrapper
   ```
 
 ### Transient Subwindows (`WA_DeleteOnClose = true`)

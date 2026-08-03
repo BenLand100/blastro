@@ -3,6 +3,8 @@ type: pipeline
 title: Automated Preprocessing Pipeline
 description: Staged execution rules, sensor gain matching, batch normalization, mutual stack alignment, and suffix auto-generation.
 tags: [pipeline, preprocessing, batch, calibration, registration]
+resource: algorithms/PreprocessingPipeline.cpp
+timestamp: 2026-08-03T08:57:33Z
 ---
 
 # Automated Preprocessing Pipeline (PPW)

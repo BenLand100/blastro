@@ -3,6 +3,8 @@ type: algorithm
 title: Astronomical Processing Algorithms and Mathematics
 description: Star detection grid optimization, stacking NaN propagation, alignment warping, astrometry WCS preservation, and PixelMath expression parsing.
 tags: [algorithms, star-finder, stacking, alignment, astrometry, pixelmath]
+resource: algorithms/
+timestamp: 2026-08-03T08:57:33Z
 ---
 
 # Astronomical Algorithms & Mathematics

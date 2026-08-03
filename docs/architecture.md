@@ -3,6 +3,8 @@ type: architecture
 title: Core Architecture and Workspace Registry
 description: Comprehensive technical guidelines for blastro_core, ImageBuffer memory layout, OpenMP concurrency, and WorkspaceRegistry thread safety.
 tags: [core, memory, threading, concurrency, openmp]
+resource: core/
+timestamp: 2026-08-03T08:57:33Z
 ---
 
 # Core Architecture & Workspace Registry
