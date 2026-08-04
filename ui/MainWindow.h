@@ -48,6 +48,7 @@ class PixelMathDialog;
 class StarFindingDialog;
 class PreprocessingWizardDialog;
 class PlatesolveDialog;
+class ColorCalibrationDialog;
 }
 
 namespace blastro {
@@ -122,6 +123,7 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
     friend class PreprocessingWizardDialog;
     friend class ProjectUISerializer;
+    friend class ColorCalibrationDialog;
 public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override = default;
@@ -164,6 +166,7 @@ private slots:
     void onOpenAlign();
     void onOpenPlatesolve();
     void onOpenBackgroundExtraction();
+    void onOpenColorCalibration();
     void onOpenPpw();
     void onOpenGhs();
     void onSubWindowActivated(QMdiSubWindow* window);
@@ -197,6 +200,7 @@ private slots:
     // Image operations
     void onUndo();
     void onRedo();
+    void onCloneImage();
     void onFlipVertical();
     void onMirrorHorizontal();
     void onRotate90CW();
@@ -251,6 +255,7 @@ private:
     PixelMathDialog*           m_pixelMathDlg   = nullptr;
     PreprocessingWizardDialog* m_ppwDlg         = nullptr;
     PlatesolveDialog*          m_platesolveDlg  = nullptr;
+    ColorCalibrationDialog*    m_colorCalibDlg  = nullptr;
 
     // Persistent algorithm dialog subwindows
     QMdiSubWindow*             m_stretchingSub  = nullptr;
@@ -264,6 +269,7 @@ private:
     QMdiSubWindow*             m_pixelMathSub   = nullptr;
     QMdiSubWindow*             m_ppwSub         = nullptr;
     QMdiSubWindow*             m_platesolveSub  = nullptr;
+    QMdiSubWindow*             m_colorCalibSub  = nullptr;
 
     // Menus
     QMenu* m_fileMenu;
@@ -274,6 +280,7 @@ private:
     // Actions
     QAction* m_undoAct;
     QAction* m_redoAct;
+    QAction* m_cloneAct;
     QAction* m_flipVertAct;
     QAction* m_mirrorHorizAct;
     QAction* m_rotate90CWAct;
@@ -295,6 +302,7 @@ private:
     QAction* m_registerAct;
     QAction* m_alignAct;
     QAction* m_backgroundAct;
+    QAction* m_colorCalibAct;
     QAction* m_platesolveAct;
     QAction* m_stretchAct;
     QAction* m_newProjectAct    = nullptr;

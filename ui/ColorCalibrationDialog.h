@@ -1,0 +1,161 @@
+/*
+ * BLastro - Astronomical Image Processing Software
+ * Copyright (C) 2026 Benjamin Land
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+#include "AlgorithmDialog.h"
+#include "algorithms/ColorCalibrationAlgorithm.h"
+#include <QTabWidget>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QSlider>
+#include <QDoubleSpinBox>
+#include <QSpinBox>
+#include <QCheckBox>
+#include <QPushButton>
+#include <QLabel>
+#include <QTimer>
+#include <QPointer>
+#include <QMdiSubWindow>
+
+namespace blastro {
+
+class ColorCalibrationDialog : public AlgorithmDialog {
+    Q_OBJECT
+public:
+    ColorCalibrationDialog(WorkspaceRegistry& workspace, QWidget* parent = nullptr);
+    ~ColorCalibrationDialog() override;
+
+    std::map<std::string, std::string> getConfig() const override;
+    std::string algorithmName() const override { return "Color Calibration"; }
+    void refreshWorkspaceElements() override;
+
+    QJsonObject serializeState() const override;
+    void restoreState(const QJsonObject& obj) override;
+
+    // Global preview management
+    bool hasActivePreview() const override;
+    void clearPreview() override;
+    QMdiSubWindow* getTargetWindow() const override;
+
+protected:
+    void closeEvent(QCloseEvent* event) override;
+
+private slots:
+    void onApplyClicked();
+    void onResetClicked();
+    void onCalculateAutoClicked();
+    void onCalculatePhotometricClicked();
+    void onPlatesolveClicked();
+    void onBrowseCatalogClicked();
+    void onSampleBackgroundClicked();
+    void updatePreview();
+    void onActiveSubWindowChanged(QMdiSubWindow* window);
+
+private:
+    void syncUiFromValues();
+    void updateWcsStatus();
+    void updateApplyButtonState();
+    void updateCalculateButtonStates();
+    void showPccResultsWindow();
+    ImageVariant applyPreview(const ImageVariant& baseImg);
+
+    // Main layout components
+    QTabWidget* m_tabWidget;
+    QCheckBox* m_preserveBgChk;
+    QCheckBox* m_previewChk;
+    QPushButton* m_applyBtn;
+    QTimer* m_previewTimer;
+
+    // Tab 1: Automatic
+    QComboBox* m_autoBgCombo;
+    QComboBox* m_autoWbCombo;
+    QDoubleSpinBox* m_autoMinSnrSpin;
+    QSpinBox* m_autoMaxStarsSpin;
+    QPushButton* m_calcAutoBtn;
+    QLabel* m_autoStatusLabel;
+
+    // Tab 2: Photometric
+    QLabel* m_wcsStatusLabel;
+    QPushButton* m_platesolveBtn;
+    QComboBox* m_catalogCombo;
+    QLineEdit* m_catalogPathEdit;
+    QPushButton* m_browseCatalogBtn;
+    QDoubleSpinBox* m_photoMatchRadiusSpin;
+    QSpinBox* m_photoMaxCatalogStarsSpin;  // Max stars fetched from catalog
+    QSpinBox* m_photoMaxImgStarsSpin;      // Max stars detected in image
+    QDoubleSpinBox* m_photoMinMagSpin;
+    QDoubleSpinBox* m_photoMaxMagSpin;
+    QPushButton* m_calcPhotoBtn;
+    QLabel* m_photoStatusLabel;
+
+    // Tab 3: Manual
+    QSlider* m_rShiftSlider;
+    QDoubleSpinBox* m_rShiftSpin;
+    QSlider* m_gShiftSlider;
+    QDoubleSpinBox* m_gShiftSpin;
+    QSlider* m_bShiftSlider;
+    QDoubleSpinBox* m_bShiftSpin;
+
+    QSlider* m_rScaleSlider;
+    QDoubleSpinBox* m_rScaleSpin;
+    QSlider* m_gScaleSlider;
+    QDoubleSpinBox* m_gScaleSpin;
+    QSlider* m_bScaleSlider;
+    QDoubleSpinBox* m_bScaleSpin;
+
+    QPushButton* m_sampleBgBtn;
+    QPushButton* m_resetGainsBtn;
+
+    // Parameters
+    int m_modeIndex = 0; // 0: Auto, 1: Photometric, 2: Manual
+    double m_rShift = 0.0;
+    double m_gShift = 0.0;
+    double m_bShift = 0.0;
+    double m_rScale = 1.0;
+    double m_gScale = 1.0;
+    double m_bScale = 1.0;
+
+    bool m_hasCalculatedAuto = false;
+    bool m_hasCalculatedPhoto = false;
+
+    // Track parameter values used for the last calculation to control Calculate button states
+    bool m_calcAutoValid = false;
+    std::string m_calcAutoBgMethod;
+    std::string m_calcAutoWbMethod;
+    double m_calcAutoMinSnr = 0.0;
+    int m_calcAutoMaxStars = 0;
+
+    bool m_calcPhotoValid = false;
+    std::string m_calcPhotoCatalog;
+    std::string m_calcPhotoCatalogPath;
+    double m_calcPhotoMatchRadius = 0.0;
+    int m_calcPhotoMaxCatStars = 0;
+    int m_calcPhotoMaxImgStars = 0;
+    double m_calcPhotoMinMag = 0.0;
+    double m_calcPhotoMaxMag = 0.0;
+
+    // PCC match data for the results window scatter plots
+    std::vector<PCCStarMatch> m_pccStarMatches;
+    QPointer<QMdiSubWindow> m_pccResultsSub;  // tracks the (optional) MDI results window
+
+    QPointer<QMdiSubWindow> m_currentTrackedSub;
+    bool m_ignoreUiUpdates = false;
+};
+
+} // namespace blastro

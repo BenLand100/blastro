@@ -29,6 +29,7 @@
 #include "algorithms/PreprocessingPipeline.h"
 #include "algorithms/PlatesolveAlgorithm.h"
 #include "algorithms/PixelMathAlgorithm.h"
+#include "algorithms/ColorCalibrationAlgorithm.h"
 #include "core/WorkspaceRegistry.h"
 #include "core/ImageBatch.h"
 #include "core/GrayscaleImage.h"
@@ -2389,7 +2390,77 @@ void testPCLUIBridge() {
     std::cout << "[+] PCL UI Bridge Test PASSED." << std::endl << std::endl;
 }
 
+void testColorCalibration() {
+    std::cout << "--- Testing Color Calibration (Manual, Automatic, Photometric) ---" << std::endl;
+
+    int w = 100;
+    int h = 100;
+    auto rgb = std::make_shared<RGBImage>(w, h);
+
+    float* rData = rgb->r()->buffer()->data();
+    float* gData = rgb->g()->buffer()->data();
+    float* bData = rgb->b()->buffer()->data();
+
+    // Fill with background (0.1, 0.15, 0.2)
+    for (int i = 0; i < w * h; ++i) {
+        rData[i] = 0.10f;
+        gData[i] = 0.15f;
+        bData[i] = 0.20f;
+    }
+
+    // 1. Test Manual Calibration
+    auto calibManual = ColorCalibrationAlgorithm::applyCalibration(rgb, 0.10, 0.15, 0.20, 2.0, 1.0, 0.5);
+    assert(calibManual != nullptr);
+    assert(std::abs(calibManual->r()->buffer()->data()[0]) < 1e-4f);
+    assert(std::abs(calibManual->g()->buffer()->data()[0]) < 1e-4f);
+    assert(std::abs(calibManual->b()->buffer()->data()[0]) < 1e-4f);
+
+    // 2. Test Automatic Calibration background offsets
+    double rShift = 0.0, gShift = 0.0, bShift = 0.0;
+    double rScale = 1.0, gScale = 1.0, bScale = 1.0;
+    ColorCalibrationAlgorithm::computeBackgroundOffsets(rgb, rShift, gShift, bShift);
+    assert(std::abs(rShift - 0.10) < 1e-3);
+    assert(std::abs(gShift - 0.15) < 1e-3);
+    assert(std::abs(bShift - 0.20) < 1e-3);
+
+    // 3. Test WCS Pixel to Sky transformation
+    ImageMetadata meta;
+    meta.wcsSolved = true;
+    meta.wcsRaCenter = 180.0;
+    meta.wcsDecCenter = 45.0;
+    meta.wcsPixelScale = 1.0;
+
+    double ra = 0.0, dec = 0.0;
+    bool wcsOk = ColorCalibrationAlgorithm::pixelToSky(50.0, 50.0, meta, w, h, ra, dec);
+    assert(wcsOk == true);
+    assert(std::abs(ra - 180.0) < 1.0);
+    assert(std::abs(dec - 45.0) < 1.0);
+
+    // 4. Test execution via WorkspaceRegistry
+    WorkspaceRegistry workspace;
+    workspace.registerElement("test_rgb", rgb);
+
+    ColorCalibrationAlgorithm alg;
+    std::map<std::string, std::string> cfg = {
+        {"target", "test_rgb"},
+        {"output_name", "test_calibrated"},
+        {"mode", "manual"},
+        {"r_shift", "0.10"},
+        {"g_shift", "0.15"},
+        {"b_shift", "0.20"},
+        {"r_scale", "1.0"},
+        {"g_scale", "1.0"},
+        {"b_scale", "1.0"}
+    };
+
+    alg.execute(workspace, cfg);
+    assert(workspace.contains("test_calibrated") == true);
+
+    std::cout << "[+] Color Calibration Test PASSED." << std::endl << std::endl;
+}
+
 int main(int argc, char** argv) {
+    qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
     originalHandler = qInstallMessageHandler(SilentMessageHandler);
 
@@ -2417,6 +2488,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testPreprocessingPostprocessing);
     RUN_TEST(testAutocropPostprocessing);
     RUN_TEST(testPCLUIBridge);
+    RUN_TEST(testColorCalibration);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Blastro Algorithm Unit Tests PASSED!" << std::endl;

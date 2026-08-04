@@ -59,3 +59,22 @@ PixelMath evaluates arbitrary math expressions on workspace images using ExprTk:
 - **Symbol Precedence**: Active image names take top precedence over coordinates (`x`, `y`, `w`, `h`) or constants.
 - **Dimension Protection**: All referenced images must be verified to have identical dimensions (width and height) prior to execution.
 - **Suffix Namespaces**: Single-character channel suffixes use underscores (`_R`, `_G`, `_B`, `_K`).
+
+---
+
+## 6. Color Calibration (Automatic, Photometric & Manual)
+
+`ColorCalibrationAlgorithm` neutralizes background sky glow and equalizes sensor channel gains via OpenMP-accelerated contiguous memory loops:
+
+$$\text{Pixel}_{\text{out}}(C) = \max\left(0, \left(\text{Pixel}_{\text{in}}(C) - C_{\text{shift}}\right) \times C_{\text{scale}}\right), \quad C \in \{R, G, B\}$$
+
+### Calibration Modes
+1. **Manual Mode**: Directly applies user-configured shift offsets ($R_{\text{shift}}, G_{\text{shift}}, B_{\text{shift}}$) and scale gains ($R_{\text{scale}}, G_{\text{scale}}, B_{\text{scale}}$).
+2. **Automatic Mode**:
+   - **Background Neutralization**: Performs 3-iterative $2.5\sigma$-clipping on sub-sampled non-star background pixels per channel to compute median sky background levels ($C_{\text{shift}}$).
+   - **Star Flux Ratio Balancing**: Detects star centroids using `StarFinder`, measures integrated aperture flux minus background ($\sum (I - C_{\text{shift}})$), and calculates median flux ratios to equalize average star colors to G2V white balance ($R_{\text{scale}} = k_R, G_{\text{scale}} = 1.0, B_{\text{scale}} = k_B$).
+3. **Photometric Mode (PCC)**:
+   - Uses solved WCS astrometric headers (`CRVAL1/2`, `CRPIX1/2`, `CD` matrix) to transform star pixel centroids $(x_i, y_i)$ to sky coordinates $(\text{RA}_i, \text{Dec}_i)$.
+   - Submits ADQL REST queries to VizieR TAP endpoints for Gaia DR3 or APASS DR9 star catalog magnitudes in the field of view.
+   - Cross-matches detected image stars with catalog stars within a 5-arcsecond angular radius.
+   - Fits linear least-squares regression between observed star fluxes and catalog passband fluxes to solve optimal channel gains.

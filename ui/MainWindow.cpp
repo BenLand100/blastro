@@ -43,6 +43,8 @@
 #include "AlgorithmDialog.h"
 #include "PlatesolveDialog.h"
 #include "algorithms/PlatesolveAlgorithm.h"
+#include "ColorCalibrationDialog.h"
+#include "algorithms/ColorCalibrationAlgorithm.h"
 #include "PreferencesWindow.h"
 #include "UpdateManagerDialog.h"
 #include "core/TempDirectory.h"
@@ -247,6 +249,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_pixelMathDlg   = new PixelMathDialog(m_workspace, this);
     m_ppwDlg         = new PreprocessingWizardDialog(m_workspace, this);
     m_platesolveDlg  = new PlatesolveDialog(m_workspace, this);
+    m_colorCalibDlg  = new ColorCalibrationDialog(m_workspace, this);
 
     // Wire persistent dialog signals
     connect(m_stretchingDlg,  &StretchingDialog::algorithmExecuted,          this, &MainWindow::executeAlgorithmSlot);
@@ -259,6 +262,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_calibrationDlg,  &CalibrationDialog::algorithmExecuted,        this, &MainWindow::executeAlgorithmSlot);
     connect(m_pixelMathDlg,    &PixelMathDialog::algorithmExecuted,           this, &MainWindow::executeAlgorithmSlot);
     connect(m_platesolveDlg,   &PlatesolveDialog::algorithmExecuted,          this, &MainWindow::executeAlgorithmSlot);
+    connect(m_colorCalibDlg,   &ColorCalibrationDialog::algorithmExecuted,   this, &MainWindow::executeAlgorithmSlot);
 
     // Add them to MDI area and hide them initially
     m_stretchingSub  = m_workspaceArea->addSubWindow(m_stretchingDlg);  m_stretchingSub->hide();
@@ -272,6 +276,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_pixelMathSub   = m_workspaceArea->addSubWindow(m_pixelMathDlg);   m_pixelMathSub->hide();
     m_ppwSub         = m_workspaceArea->addSubWindow(m_ppwDlg);         m_ppwSub->hide();
     m_platesolveSub  = m_workspaceArea->addSubWindow(m_platesolveDlg);  m_platesolveSub->hide();
+    m_colorCalibSub  = m_workspaceArea->addSubWindow(m_colorCalibDlg);  m_colorCalibSub->hide();
 
     // Disable WA_DeleteOnClose to keep dialog widgets alive on close
     m_stretchingSub->setAttribute(Qt::WA_DeleteOnClose, false);
@@ -285,6 +290,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_pixelMathSub->setAttribute(Qt::WA_DeleteOnClose, false);
     m_ppwSub->setAttribute(Qt::WA_DeleteOnClose, false);
     m_platesolveSub->setAttribute(Qt::WA_DeleteOnClose, false);
+    m_colorCalibSub->setAttribute(Qt::WA_DeleteOnClose, false);
 }
 
 void MainWindow::createMenus() {
@@ -369,6 +375,10 @@ void MainWindow::createMenus() {
     m_redoAct->setShortcut(QKeySequence::Redo);
     connect(m_redoAct, &QAction::triggered, this, &MainWindow::onRedo);
     m_imageMenu->addAction(m_redoAct);
+
+    m_cloneAct = new QAction("&Clone", this);
+    connect(m_cloneAct, &QAction::triggered, this, &MainWindow::onCloneImage);
+    m_imageMenu->addAction(m_cloneAct);
 
     m_imageMenu->addSeparator();
 
@@ -455,6 +465,10 @@ void MainWindow::createMenus() {
     m_backgroundAct = new QAction("&Background Extraction", this);
     connect(m_backgroundAct, &QAction::triggered, this, &MainWindow::onOpenBackgroundExtraction);
     m_algoMenu->addAction(m_backgroundAct);
+
+    m_colorCalibAct = new QAction("&Color Calibration", this);
+    connect(m_colorCalibAct, &QAction::triggered, this, &MainWindow::onOpenColorCalibration);
+    m_algoMenu->addAction(m_colorCalibAct);
 
     m_stretchAct = new QAction("&Stretching", this);
     connect(m_stretchAct, &QAction::triggered, this, &MainWindow::onOpenGhs);
@@ -883,6 +897,14 @@ void MainWindow::onOpenBackgroundExtraction() {
     m_workspaceArea->setActiveSubWindow(m_bgeSub);
 }
 
+void MainWindow::onOpenColorCalibration() {
+    m_colorCalibDlg->refreshWorkspaceElements();
+    m_colorCalibDlg->show();
+    m_colorCalibSub->show();
+    m_colorCalibSub->raise();
+    m_workspaceArea->setActiveSubWindow(m_colorCalibSub);
+}
+
 void MainWindow::onOpenPpw() {
     m_ppwDlg->show();
     m_ppwSub->show();
@@ -920,6 +942,8 @@ void AlgorithmWorker::run() {
             alg = std::make_unique<StretchingAlgorithmWrapper>();
         } else if (m_name == "Platesolve") {
             alg = std::make_unique<PlatesolveAlgorithm>();
+        } else if (m_name == "Color Calibration" || m_name == "ColorCalibration") {
+            alg = std::make_unique<ColorCalibrationAlgorithm>();
         } else {
             throw std::runtime_error("Unknown algorithm: " + m_name);
         }
@@ -1000,10 +1024,15 @@ void MainWindow::executeAlgorithmSlot(const std::string& name, const std::map<st
     }
 
     std::map<std::string, std::string> resolvedConfig = config;
-    if (resolvedConfig.count("output_name")) {
-        std::string outName = resolvedConfig.at("output_name");
-        if (m_workspace.contains(outName)) {
-            std::string base = outName;
+
+    std::string targetName = resolvedConfig.count("target") ? resolvedConfig.at("target") : (resolvedConfig.count("input_name") ? resolvedConfig.at("input_name") : "");
+    std::string outName = resolvedConfig.count("output_name") ? resolvedConfig.at("output_name") : "";
+
+    bool isInPlace = (!targetName.empty() && (outName.empty() || outName == targetName));
+
+    if (!isInPlace && resolvedConfig.count("output_name")) {
+        std::string base = outName;
+        if (m_workspace.contains(base)) {
             int suffix = 1;
             std::string candidate = base + "_" + std::to_string(suffix);
             while (m_workspace.contains(candidate)) {
@@ -1011,6 +1040,13 @@ void MainWindow::executeAlgorithmSlot(const std::string& name, const std::map<st
                 candidate = base + "_" + std::to_string(suffix);
             }
             resolvedConfig["output_name"] = candidate;
+        }
+    }
+
+    if (isInPlace && !targetName.empty()) {
+        WorkspaceImageWindow* win = m_workspaceArea->getImageWindow(QString::fromStdString(targetName));
+        if (win) {
+            win->saveUndoState();
         }
     }
 
@@ -1035,7 +1071,7 @@ void MainWindow::executeAlgorithmSlot(const std::string& name, const std::map<st
 
     // Wire up thread start and finish
     connect(thread, &QThread::started, worker, &AlgorithmWorker::run);
-    connect(worker, &AlgorithmWorker::finished, this, [this, thread, worker, name, resolvedConfig](bool success, const QString& errorMsg) {
+    connect(worker, &AlgorithmWorker::finished, this, [this, thread, worker, name, resolvedConfig, isInPlace, targetName](bool success, const QString& errorMsg) {
         // Stop thread event loop and wait for completion
         thread->quit();
         thread->wait();
@@ -1054,13 +1090,27 @@ void MainWindow::executeAlgorithmSlot(const std::string& name, const std::map<st
 
         if (success) {
             try {
-                if (resolvedConfig.count("input_name")) {
-                    QString qInputName = QString::fromStdString(resolvedConfig.at("input_name"));
-                    WorkspaceImageWindow* win = m_workspaceArea->getImageWindow(qInputName);
-                    if (win) {
-                        win->notifyImageUpdated();
+                if (isInPlace && !targetName.empty()) {
+                    QString qTarget = QString::fromStdString(targetName);
+                    if (m_workspace.contains(targetName)) {
+                        WorkspaceElement updatedElem = m_workspace.getElement(targetName);
+                        WorkspaceImageWindow* win = m_workspaceArea->getImageWindow(qTarget);
+                        if (win) {
+                            win->setElement(updatedElem);
+                            win->notifyImageUpdated();
+                        }
+                    }
+                    updateImageMenuState();
+                } else {
+                    if (resolvedConfig.count("input_name")) {
+                        QString qInputName = QString::fromStdString(resolvedConfig.at("input_name"));
+                        WorkspaceImageWindow* win = m_workspaceArea->getImageWindow(qInputName);
+                        if (win) {
+                            win->notifyImageUpdated();
+                        }
                     }
                 }
+
                 if (resolvedConfig.count("output_name")) {
                     std::string outName = resolvedConfig.at("output_name");
                     QString qOutName = QString::fromStdString(outName);
@@ -2140,11 +2190,48 @@ void MainWindow::onCrop() {
     }
 }
 
+void MainWindow::onCloneImage() {
+    QMdiSubWindow* activeSub = m_workspaceArea->activeSubWindow();
+    if (!activeSub) return;
+
+    WorkspaceImageWindow* win = qobject_cast<WorkspaceImageWindow*>(activeSub->widget());
+    if (!win) return;
+
+    ImageVariant current = win->currentImage();
+    if (!std::holds_alternative<GrayscaleImagePtr>(current) && !std::holds_alternative<RGBImagePtr>(current)) {
+        return;
+    }
+
+    ImageVariant cloned = ImageOperations::cloneImageVariant(current);
+
+    QString baseName = win->name();
+    if (!baseName.endsWith("_clone")) {
+        baseName += "_clone";
+    }
+
+    QString name = baseName;
+    int counter = 1;
+    while (m_workspace.contains(name.toStdString())) {
+        name = QString("%1_%2").arg(baseName).arg(counter++);
+    }
+
+    WorkspaceElement elem;
+    if (std::holds_alternative<GrayscaleImagePtr>(cloned)) {
+        elem = std::get<GrayscaleImagePtr>(cloned);
+    } else {
+        elem = std::get<RGBImagePtr>(cloned);
+    }
+
+    addImageToWorkspace(name, elem);
+    showStatusMessage(QString("Cloned image '%1' as '%2'").arg(win->name()).arg(name), 3000);
+}
+
 void MainWindow::updateImageMenuState() {
     QMdiSubWindow* activeSub = m_workspaceArea->activeSubWindow();
     if (!activeSub) {
         m_undoAct->setEnabled(false);
         m_redoAct->setEnabled(false);
+        m_cloneAct->setEnabled(false);
         m_flipVertAct->setEnabled(false);
         m_mirrorHorizAct->setEnabled(false);
         m_rotate90CWAct->setEnabled(false);
@@ -2161,6 +2248,7 @@ void MainWindow::updateImageMenuState() {
         
         m_undoAct->setEnabled(isSingleImage && wsWindow->canUndo());
         m_redoAct->setEnabled(isSingleImage && wsWindow->canRedo());
+        m_cloneAct->setEnabled(isSingleImage);
         
         m_flipVertAct->setEnabled(isSingleImage);
         m_mirrorHorizAct->setEnabled(isSingleImage);
@@ -2179,6 +2267,7 @@ void MainWindow::updateImageMenuState() {
     } else {
         m_undoAct->setEnabled(false);
         m_redoAct->setEnabled(false);
+        m_cloneAct->setEnabled(false);
         m_flipVertAct->setEnabled(false);
         m_mirrorHorizAct->setEnabled(false);
         m_rotate90CWAct->setEnabled(false);
@@ -2215,6 +2304,7 @@ UIDialogSet MainWindow::buildDialogSet() const {
     ds.pixelMath   = m_pixelMathDlg;
     ds.ppw         = m_ppwDlg;
     ds.platesolve  = m_platesolveDlg;
+    ds.colorCalib  = m_colorCalibDlg;
     ds.logWindow   = LogWindow::instance();
     return ds;
 }

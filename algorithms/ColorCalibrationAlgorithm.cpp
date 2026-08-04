@@ -1,0 +1,824 @@
+/*
+ * BLastro - Astronomical Image Processing Software
+ * Copyright (C) 2026 Benjamin Land
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "ColorCalibrationAlgorithm.h"
+#include "StarFinder.h"
+#include "core/MathUtils.h"
+#include "core/WorkspaceRegistry.h"
+#include "core/Logger.h"
+#include <QProcess>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QByteArray>
+#include <cmath>
+#include <algorithm>
+#include <numeric>
+#include <stdexcept>
+#include <sstream>
+#include <iostream>
+
+namespace blastro {
+
+// ─────────────────────────────────────────────────────────────────────────────
+// File-static helpers (downsample, pixel-to-sky, VizieR fetch)
+// ─────────────────────────────────────────────────────────────────────────────
+
+static GrayscaleImagePtr downsample2x(GrayscaleImagePtr src) {
+    int sw = src->width(), sh = src->height();
+    int dw = sw / 2, dh = sh / 2;
+    auto dst = std::make_shared<GrayscaleImage>(dw, dh);
+    const float* s = src->buffer()->data();
+    float* d = dst->buffer()->data();
+    #pragma omp parallel for schedule(static)
+    for (int y = 0; y < dh; ++y) {
+        for (int x = 0; x < dw; ++x) {
+            d[y * dw + x] = 0.25f * (s[(2*y)*sw+(2*x)] + s[(2*y)*sw+(2*x+1)] + s[(2*y+1)*sw+(2*x)] + s[(2*y+1)*sw+(2*x+1)]);
+        }
+    }
+    return dst;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// pixelToSky, fetchCatalogStars, computeBackgroundOffsets — class member statics
+// ─────────────────────────────────────────────────────────────────────────────
+
+bool ColorCalibrationAlgorithm::pixelToSky(double px, double py,
+                                            const ImageMetadata& meta,
+                                            int width, int height,
+                                            double& ra, double& dec) {
+    double cx = width  / 2.0;
+    double cy = height / 2.0;
+    double dx = px - cx;
+    double dy = cy - py;  // FITS Y coordinate (bottom to top)
+    double scale = meta.wcsPixelScale / 3600.0;  // arcsec/px -> deg/px
+    double rad = meta.wcsRotation * 3.141592653589793 / 180.0;
+    double cosT = std::cos(rad);
+    double sinT = std::sin(rad);
+    double dRa  = scale * (dx * cosT - dy * sinT);
+    double dDec = scale * (dx * sinT + dy * cosT);
+    ra  = meta.wcsRaCenter  - dRa / std::cos(meta.wcsDecCenter * 3.141592653589793 / 180.0);
+    dec = meta.wcsDecCenter + dDec;
+    return true;
+}
+
+std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
+        double raCenter, double decCenter, double radiusDeg,
+        const std::string& catalog, const std::string& catalogPath,
+        std::string& infoMsg, int maxStars, double minMag, double maxMag) {
+    std::vector<CatalogStar> result;
+    if (!catalogPath.empty()) { infoMsg = "Local catalog path not yet supported."; return result; }
+
+    QString vizierUrl, adql;
+    if (catalog == "gaia_dr3") {
+        adql = QString(
+            "SELECT TOP %1 RA_ICRS,DE_ICRS,Gmag,BPmag,RPmag "
+            "FROM \"I/355/gaiadr3\" "
+            "WHERE CONTAINS(POINT('ICRS',RA_ICRS,DE_ICRS),CIRCLE('ICRS',%2,%3,%4))=1 "
+            "AND Gmag>%5 AND Gmag<%6 "
+            "ORDER BY Gmag ASC")
+            .arg(maxStars).arg(raCenter,0,'f',6).arg(decCenter,0,'f',6)
+            .arg(radiusDeg,0,'f',6).arg(minMag,0,'f',2).arg(maxMag,0,'f',2);
+        vizierUrl = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
+    } else if (catalog == "apass") {
+        adql = QString(
+            "SELECT TOP %1 RAJ2000,DEJ2000,Vmag,Bmag,\"r'mag\" FROM \"II/336/apass9\" "
+            "WHERE CONTAINS(POINT('ICRS',RAJ2000,DEJ2000),CIRCLE('ICRS',%2,%3,%4))=1 "
+            "AND Vmag>%5 AND Vmag<%6 ORDER BY Vmag ASC")
+            .arg(maxStars).arg(raCenter,0,'f',6).arg(decCenter,0,'f',6)
+            .arg(radiusDeg,0,'f',6).arg(minMag,0,'f',2).arg(maxMag,0,'f',2);
+        vizierUrl = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
+    } else {
+        infoMsg = "Unknown catalog: " + catalog; return result;
+    }
+    QStringList args;
+    args << "-s" << "-m" << "60"
+         << "--data-urlencode" << ("QUERY=" + adql)
+         << "-d" << "REQUEST=doQuery&LANG=ADQL&FORMAT=json&VERSION=1.0"
+         << vizierUrl;
+    QProcess proc;
+    proc.start("curl", args);
+    if (!proc.waitForFinished(70000)) { infoMsg = "Catalog query timed out."; return result; }
+    QByteArray raw = proc.readAllStandardOutput();
+    if (raw.isEmpty()) {
+        infoMsg = "Catalog query returned no response (Network or service unavailable).";
+        return result;
+    }
+    QJsonParseError parseErr;
+    QJsonDocument doc = QJsonDocument::fromJson(raw, &parseErr);
+    if (doc.isNull() || !doc.isObject()) {
+        QString rawStr = QString::fromUtf8(raw);
+        int infoIdx = rawStr.indexOf("<INFO");
+        if (infoIdx != -1) {
+            int endIdx = rawStr.indexOf("</INFO>", infoIdx);
+            if (endIdx != -1) {
+                infoMsg = "Catalog service error: " + rawStr.mid(infoIdx, endIdx - infoIdx + 7).toStdString();
+                return result;
+            }
+        }
+        infoMsg = "Failed to parse catalog TAP response: " + parseErr.errorString().toStdString();
+        return result;
+    }
+    QJsonObject root = doc.object();
+    if (!root.contains("data") || !root["data"].isArray()) {
+        if (root.contains("errors")) {
+            infoMsg = "Catalog service error: " + root["errors"].toArray().at(0).toString().toStdString();
+        } else {
+            infoMsg = "Catalog response missing data array.";
+        }
+        return result;
+    }
+    QJsonArray  cols = root["metadata"].toArray();
+    QJsonArray  data = root["data"].toArray();
+    if (catalog == "gaia_dr3") {
+        int iRa=-1,iDec=-1,iG=-1,iBP=-1,iRP=-1;
+        for (int i=0;i<cols.size();++i) {
+            QString nm=cols[i].toObject()["name"].toString();
+            if(nm=="ra"||nm=="RA_ICRS")iRa=i; else if(nm=="dec"||nm=="DE_ICRS")iDec=i;
+            else if(nm=="phot_g_mean_mag"||nm=="Gmag")iG=i;
+            else if(nm=="phot_bp_mean_mag"||nm=="BPmag")iBP=i;
+            else if(nm=="phot_rp_mean_mag"||nm=="RPmag")iRP=i;
+        }
+        if(iRa<0||iDec<0||iG<0){infoMsg="Unexpected Gaia DR3 column layout.";return result;}
+        for(const auto& row:data){
+            QJsonArray r=row.toArray();
+            CatalogStar cs;
+            cs.ra=r[iRa].toDouble(); cs.dec=r[iDec].toDouble(); cs.gMag=r[iG].toDouble();
+            cs.bpMag=(iBP>=0&&!r[iBP].isNull())?r[iBP].toDouble():cs.gMag;
+            cs.rpMag=(iRP>=0&&!r[iRP].isNull())?r[iRP].toDouble():cs.gMag;
+            result.push_back(cs);
+        }
+    } else {
+        int iRa=-1,iDec=-1,iV=-1,iB=-1,iR=-1;
+        for(int i=0;i<cols.size();++i){
+            QString nm=cols[i].toObject()["name"].toString();
+            if(nm=="RAJ2000")iRa=i; else if(nm=="DEJ2000")iDec=i;
+            else if(nm=="Vmag")iV=i; else if(nm=="Bmag")iB=i; else if(nm=="r_mag"||nm=="r'mag")iR=i;
+        }
+        if(iRa<0||iDec<0||iV<0){infoMsg="Unexpected APASS column layout.";return result;}
+        for(const auto& row:data){
+            QJsonArray r=row.toArray();
+            CatalogStar cs;
+            cs.ra=r[iRa].toDouble(); cs.dec=r[iDec].toDouble(); cs.gMag=r[iV].toDouble();
+            cs.bpMag=(iB>=0&&!r[iB].isNull())?r[iB].toDouble():cs.gMag;
+            cs.rpMag=(iR>=0&&!r[iR].isNull())?r[iR].toDouble():cs.gMag;
+            result.push_back(cs);
+        }
+    }
+    if (result.empty()) {
+        infoMsg = "No catalog stars matched criteria in search radius.";
+    }
+    return result;
+    return result;
+}
+
+void ColorCalibrationAlgorithm::computeBackgroundOffsets(RGBImagePtr src,
+                                                          double& rShift, double& gShift, double& bShift,
+                                                          const std::string& /*method*/) {
+    if (!src) { rShift = gShift = bShift = 0.0; return; }
+    size_t n = static_cast<size_t>(src->width()) * src->height();
+    size_t step = std::max<size_t>(1, n / 50000);
+
+    auto scMedian = [&](const float* ch) -> double {
+        std::vector<float> v;
+        v.reserve(n / step + 1);
+        for (size_t i = 0; i < n; i += step) {
+            float val = ch[i];
+            if (!std::isnan(val)) {
+                v.push_back(val);
+            }
+        }
+        if (v.empty()) return 0.0;
+
+        float m = MathUtils::computeMedian(v);
+        for (int it = 0; it < 5; ++it) {
+            std::vector<float> ad(v.size());
+            for (size_t i = 0; i < v.size(); ++i) {
+                ad[i] = std::abs(v[i] - m);
+            }
+            float mad = MathUtils::computeMedian(ad);
+            float sigma = 1.4826f * mad;
+            if (sigma < 1e-6f) break;
+
+            std::vector<float> cl;
+            cl.reserve(v.size());
+            for (size_t i = 0; i < v.size(); ++i) {
+                if (std::abs(v[i] - m) < 3.0f * sigma) {
+                    cl.push_back(v[i]);
+                }
+            }
+            if (cl.empty()) break;
+            v = std::move(cl);
+            m = MathUtils::computeMedian(v);
+        }
+        return static_cast<double>(m);
+    };
+
+    rShift = scMedian(src->r()->buffer()->data());
+    gShift = scMedian(src->g()->buffer()->data());
+    bShift = scMedian(src->b()->buffer()->data());
+}
+
+RGBImagePtr ColorCalibrationAlgorithm::applyCalibration(RGBImagePtr src,
+                                                         double rShift, double gShift, double bShift,
+                                                         double rScale, double gScale, double bScale,
+                                                         double targetBg) {
+    if (!src) return nullptr;
+    int w = src->width();
+    int h = src->height();
+    size_t n = static_cast<size_t>(w) * h;
+    auto dst = std::make_shared<RGBImage>(w, h);
+    dst->setMetadata(src->metadata());
+
+    const float* rS = src->r()->buffer()->data();
+    const float* gS = src->g()->buffer()->data();
+    const float* bS = src->b()->buffer()->data();
+
+    float* rD = dst->r()->buffer()->data();
+    float* gD = dst->g()->buffer()->data();
+    float* bD = dst->b()->buffer()->data();
+
+    float rs = static_cast<float>(rScale);
+    float gs = static_cast<float>(gScale);
+    float bs = static_cast<float>(bScale);
+    float rSh = static_cast<float>(rShift);
+    float gSh = static_cast<float>(gShift);
+    float bSh = static_cast<float>(bShift);
+    float tBg = static_cast<float>(targetBg);
+
+    #pragma omp parallel for schedule(static)
+    for (size_t i = 0; i < n; ++i) {
+        rD[i] = std::clamp((rS[i] - rSh) * rs + tBg, 0.0f, 1.0f);
+        gD[i] = std::clamp((gS[i] - gSh) * gs + tBg, 0.0f, 1.0f);
+        bD[i] = std::clamp((bS[i] - bSh) * bs + tBg, 0.0f, 1.0f);
+    }
+    return dst;
+}
+
+bool ColorCalibrationAlgorithm::computeAutomaticCalibration(RGBImagePtr src,
+                                                              double& rShift, double& gShift, double& bShift,
+                                                              double& rScale, double& gScale, double& bScale,
+                                                              const std::string& bgMethod,
+                                                              const std::string& /*wbMethod*/,
+                                                              double minSnr, int maxStars) {
+    if (!src) return false;
+    computeBackgroundOffsets(src, rShift, gShift, bShift, bgMethod);
+    int w=src->width(), h=src->height();
+    auto lum=std::make_shared<GrayscaleImage>(w,h);
+    const float* rD=src->r()->buffer()->data(), *gD=src->g()->buffer()->data(), *bD=src->b()->buffer()->data();
+    float* lumD=lum->buffer()->data();
+    size_t np=static_cast<size_t>(w)*h;
+    #pragma omp parallel for schedule(static)
+    for(size_t i=0;i<np;++i) lumD[i]=0.2126f*rD[i]+0.7152f*gD[i]+0.0722f*bD[i];
+    GrayscaleImagePtr lumProc=lum; double sf=1.0;
+    if(w>2000||h>2000){sf=2.0;lumProc=downsample2x(lum);}
+    std::vector<Star> stars=StarFinder::findStars(lumProc,maxStars,minSnr,"adaptive",8,1.5,0.85,maxStars/2);
+    if(stars.empty()) return false;
+    if(sf>1.0) for(auto& s:stars){s.x=s.x*sf+0.5;s.y=s.y*sf+0.5;s.fwhm*=sf;}
+    float rSh=(float)rShift, gSh=(float)gShift, bSh=(float)bShift;
+    double sumR=0,sumG=0,sumB=0; int count=0;
+    for(const auto& st:stars){
+        int cx=(int)std::round(st.x), cy=(int)std::round(st.y);
+        int rad=std::max(2,(int)std::ceil(st.fwhm*1.5));
+        if(cx-rad<0||cx+rad>=w||cy-rad<0||cy+rad>=h) continue;
+        double sR=0,sG=0,sB=0; bool sat=false;
+        for(int dy=-rad;dy<=rad&&!sat;++dy) for(int dx=-rad;dx<=rad;++dx){
+            if(dx*dx+dy*dy>rad*rad) continue;
+            size_t idx=static_cast<size_t>(cy+dy)*w+(cx+dx);
+            float pR=rD[idx],pG=gD[idx],pB=bD[idx];
+            if(pR>0.95f||pG>0.95f||pB>0.95f){sat=true;break;}
+            sR+=std::max(0.0f,pR-rSh); sG+=std::max(0.0f,pG-gSh); sB+=std::max(0.0f,pB-bSh);
+        }
+        if(!sat&&sR>1e-4&&sG>1e-4&&sB>1e-4){sumR+=sR/sG;sumG+=1.0;sumB+=sB/sG;++count;}
+    }
+    if(count<3) return false;
+    double mRG=sumR/sumG, mBG=sumB/sumG;
+    gScale=1.0; rScale=(mRG>1e-6)?(1.0/mRG):1.0; bScale=(mBG>1e-6)?(1.0/mBG):1.0;
+    return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// computePhotometricCalibration
+// ─────────────────────────────────────────────────────────────────────────────
+
+bool ColorCalibrationAlgorithm::computePhotometricCalibration(RGBImagePtr src,
+                                                               double& rShift, double& gShift, double& bShift,
+                                                               double& rScale, double& gScale, double& bScale,
+                                                               std::string& infoMsg,
+                                                               const std::string& catalog,
+                                                               const std::string& catalogPath,
+                                                               double matchRadiusArcsec,
+                                                               int maxCatalogStars,
+                                                               int maxImgStars,
+                                                               double minMag,
+                                                               double maxMag,
+                                                               std::vector<PCCStarMatch>* starMatches) {
+    if (!src) {
+        infoMsg = "Invalid RGB image.";
+        return false;
+    }
+
+    ImageMetadata meta = src->metadata();
+    if (!meta.wcsSolved) {
+        infoMsg = "Image is not platesolved. Please run Platesolving first.";
+        return false;
+    }
+
+    computeBackgroundOffsets(src, rShift, gShift, bShift);
+
+    int w = src->width();
+    int h = src->height();
+    auto lum = std::make_shared<GrayscaleImage>(w, h);
+    const float* rData = src->r()->buffer()->data();
+    const float* gData = src->g()->buffer()->data();
+    const float* bData = src->b()->buffer()->data();
+    float* lumData = lum->buffer()->data();
+
+    size_t numPixels = static_cast<size_t>(w) * h;
+    #pragma omp parallel for schedule(static)
+    for (size_t i = 0; i < numPixels; ++i) {
+        lumData[i] = 0.2126f * rData[i] + 0.7152f * gData[i] + 0.0722f * bData[i];
+    }
+
+    GrayscaleImagePtr lumProc = lum;
+    double scaleFactor = 1.0;
+    if (w > 2000 || h > 2000) {
+        scaleFactor = 2.0;
+        lumProc = downsample2x(lum);
+    }
+
+    std::vector<Star> imgStars = StarFinder::findStars(lumProc, maxImgStars, 5.0, "adaptive", 8, 1.5, 0.85, maxImgStars / 2);
+    if (imgStars.empty()) {
+        infoMsg = "No stars detected in target image.";
+        return false;
+    }
+
+    if (scaleFactor > 1.0) {
+        for (auto& st : imgStars) {
+            st.x = st.x * scaleFactor + 0.5;
+            st.y = st.y * scaleFactor + 0.5;
+            st.fwhm *= scaleFactor;
+        }
+    }
+
+    double radiusDeg = (std::max(w, h) * (meta.wcsPixelScale > 0 ? meta.wcsPixelScale : 1.0)) / 3600.0 * 0.7;
+    if (radiusDeg < 0.1) radiusDeg = 0.5;
+
+    std::vector<CatalogStar> catStars = fetchCatalogStars(meta.wcsRaCenter, meta.wcsDecCenter, radiusDeg, catalog, catalogPath, infoMsg, maxCatalogStars, minMag, maxMag);
+    if (catStars.empty()) {
+        return false;
+    }
+
+    // ── Aperture photometry + cross-match ────────────────────────────────────
+
+    struct MatchedStar {
+        double obsR    = 0.0;
+        double obsG    = 0.0;
+        double obsB    = 0.0;
+        double catFluxR = 0.0;
+        double catFluxG = 0.0;
+        double catFluxB = 0.0;
+    };
+
+    std::vector<MatchedStar> matched;
+    float rShiftF = static_cast<float>(rShift);
+    float gShiftF = static_cast<float>(gShift);
+    float bShiftF = static_cast<float>(bShift);
+
+    double effectiveMatchArcsec = std::max(45.0, matchRadiusArcsec);
+    double matchRadiusDeg = effectiveMatchArcsec / 3600.0;
+
+    for (const auto& st : imgStars) {
+        double starRa = 0.0, starDec = 0.0;
+        if (!pixelToSky(st.x, st.y, meta, w, h, starRa, starDec)) continue;
+
+        double minDist = matchRadiusDeg;
+        const CatalogStar* bestCat = nullptr;
+
+        for (const auto& cat : catStars) {
+            double dRa = (cat.ra - starRa) * std::cos(starDec * 3.141592653589793 / 180.0);
+            double dDec = cat.dec - starDec;
+            double dist = std::sqrt(dRa * dRa + dDec * dDec);
+            if (dist < minDist) {
+                minDist = dist;
+                bestCat = &cat;
+            }
+        }
+
+        if (bestCat) {
+            int cx = static_cast<int>(std::round(st.x));
+            int cy = static_cast<int>(std::round(st.y));
+            int rad = std::max(2, static_cast<int>(std::ceil(st.fwhm * 1.5)));
+
+            if (cx - rad < 0 || cx + rad >= w || cy - rad < 0 || cy + rad >= h) continue;
+
+            double sumR = 0.0, sumG = 0.0, sumB = 0.0;
+            bool saturated = false;
+
+            for (int dy = -rad; dy <= rad; ++dy) {
+                for (int dx = -rad; dx <= rad; ++dx) {
+                    if (dx * dx + dy * dy > rad * rad) continue;
+                    size_t idx = static_cast<size_t>(cy + dy) * w + (cx + dx);
+
+                    float pR = rData[idx];
+                    float pG = gData[idx];
+                    float pB = bData[idx];
+
+                    if (pR > 0.95f || pG > 0.95f || pB > 0.95f) {
+                        saturated = true;
+                        break;
+                    }
+
+                    sumR += std::max(0.0f, pR - rShiftF);
+                    sumG += std::max(0.0f, pG - gShiftF);
+                    sumB += std::max(0.0f, pB - bShiftF);
+                }
+                if (saturated) break;
+            }
+
+            if (!saturated && sumR > 1e-4 && sumG > 1e-4 && sumB > 1e-4) {
+                double catG  = std::pow(10.0, -0.4 * bestCat->gMag);
+                double catBP = (bestCat->bpMag != 0.0) ? std::pow(10.0, -0.4 * bestCat->bpMag) : catG;
+                double catRP = (bestCat->rpMag != 0.0) ? std::pow(10.0, -0.4 * bestCat->rpMag) : catG;
+
+                MatchedStar ms;
+                ms.obsR     = sumR;
+                ms.obsG     = sumG;
+                ms.obsB     = sumB;
+                ms.catFluxR = catRP;
+                ms.catFluxG = catG;
+                ms.catFluxB = catBP;
+                matched.push_back(ms);
+            }
+        }
+    }
+
+    if (matched.size() < 5) {
+        infoMsg = "Matched only " + std::to_string(matched.size()) + " stars out of "
+                + std::to_string(catStars.size()) + " catalog stars. Requires at least 5.";
+        return false;
+    }
+
+    // ── Ratio-space weighted least squares with first-order color term ────────
+    //
+    // For each matched star i with SNR weight w_i = obsG_i:
+    //
+    //   obsRG_i  ≈  (a0_R + a1_R * colorIdx_i) * catRG_i
+    //   obsBG_i  ≈  (a0_B + a1_B * colorIdx_i) * catBG_i
+    //
+    // where colorIdx_i = BP_mag - RP_mag  (positive for blue stars)
+    //
+    // Expanding:  obsRG_i = a0_R * catRG_i + a1_R * (colorIdx_i * catRG_i)
+    //
+    // This is a 2-parameter weighted regression per channel (no intercept):
+    //   basis vectors: [catRG,  colorIdx * catRG]
+    //   solution via 2x2 normal equations: (Xᵀ W X) a = Xᵀ W y
+    //
+    // a1 ≠ 0 means the scale factor varies with stellar temperature — this is
+    // exactly the color transform error that a simple single-gain fit cannot capture.
+    //
+    // SNR weighting: w_i = obsG_i  (∝ photon count, hence ∝ SNR²) ensures
+    // bright well-measured stars dominate the fit.
+    //
+    // Sigma clipping: up to 5 iterations, rejecting >2.5σ weighted residuals
+    // independently for the R/G and B/G channels.
+    // ─────────────────────────────────────────────────────────────────────────
+
+    struct RatioEntry {
+        double obsRG;     // observed R/G flux ratio
+        double obsBG;     // observed B/G flux ratio
+        double catRG;     // catalog RP/G flux ratio
+        double catBG;     // catalog BP/G flux ratio
+        double colorIdx;  // BP_mag − RP_mag  (positive = bluer star)
+        double weight;    // SNR proxy = observed G flux
+        bool   active;    // survives sigma clipping
+    };
+
+    std::vector<RatioEntry> entries;
+    entries.reserve(matched.size());
+
+    for (const auto& ms : matched) {
+        if (ms.catFluxG < 1e-20 || ms.obsG < 1e-6) continue;
+
+        RatioEntry e;
+        e.obsRG   = ms.obsR / ms.obsG;
+        e.obsBG   = ms.obsB / ms.obsG;
+        e.catRG   = ms.catFluxR / ms.catFluxG;
+        e.catBG   = ms.catFluxB / ms.catFluxG;
+
+        // Color index in magnitude units: BP_mag − RP_mag
+        // Falls back to 0 if either band is missing (no color correction for that star)
+        bool hasBP = (ms.catFluxB > 1e-20);
+        bool hasRP = (ms.catFluxR > 1e-20);
+        if (hasBP && hasRP) {
+            double bpMag = -2.5 * std::log10(ms.catFluxB);
+            double rpMag = -2.5 * std::log10(ms.catFluxR);
+            e.colorIdx = bpMag - rpMag;
+        } else {
+            e.colorIdx = 0.0;
+        }
+
+        e.weight = ms.obsG;   // weight ∝ SNR²
+        e.active = true;
+        entries.push_back(e);
+    }
+
+    if (entries.size() < 5) {
+        infoMsg = "Too few valid ratio entries for regression.";
+        return false;
+    }
+
+    // ── 2-parameter weighted regression (no intercept) ───────────────────────
+    // Fits:  y_i = p0 * x0_i + p1 * x1_i
+    // Normal equations: [A00 A01] [p0]   [b0]
+    //                   [A01 A11] [p1] = [b1]
+    auto fitWeighted2 = [](const std::vector<RatioEntry>& ents,
+                            auto getX0, auto getX1, auto getY,
+                            double& p0, double& p1) -> bool {
+        double A00 = 0, A01 = 0, A11 = 0, b0 = 0, b1 = 0;
+        for (const auto& e : ents) {
+            if (!e.active) continue;
+            double w  = e.weight;
+            double x0 = getX0(e);
+            double x1 = getX1(e);
+            double y  = getY(e);
+            A00 += w * x0 * x0;
+            A01 += w * x0 * x1;
+            A11 += w * x1 * x1;
+            b0  += w * x0 * y;
+            b1  += w * x1 * y;
+        }
+        double det = A00 * A11 - A01 * A01;
+        if (std::abs(det) < 1e-20) return false;
+        p0 = ( A11 * b0 - A01 * b1) / det;
+        p1 = (-A01 * b0 + A00 * b1) / det;
+        return true;
+    };
+
+    // ── Weighted residual RMS ─────────────────────────────────────────────────
+    auto residualRMS = [](const std::vector<RatioEntry>& ents,
+                           auto getX0, auto getX1, auto getY,
+                           double p0, double p1) -> double {
+        double sumW = 0, sumWR2 = 0;
+        for (const auto& e : ents) {
+            if (!e.active) continue;
+            double pred  = p0 * getX0(e) + p1 * getX1(e);
+            double resid = getY(e) - pred;
+            sumW   += e.weight;
+            sumWR2 += e.weight * resid * resid;
+        }
+        return (sumW > 1e-12) ? std::sqrt(sumWR2 / sumW) : 0.0;
+    };
+
+    // ── Iterative sigma-clipping fit ─────────────────────────────────────────
+    auto fitWithSigmaClip = [&](auto getX0, auto getX1, auto getY,
+                                 double& p0, double& p1) -> bool {
+        const int    maxIter     = 5;
+        const double sigmaThresh = 2.5;
+
+        if (!fitWeighted2(entries, getX0, getX1, getY, p0, p1)) return false;
+
+        for (int iter = 0; iter < maxIter; ++iter) {
+            double rms = residualRMS(entries, getX0, getX1, getY, p0, p1);
+            if (rms < 1e-12) break;
+
+            int rejected = 0;
+            for (auto& e : entries) {
+                if (!e.active) continue;
+                double pred  = p0 * getX0(e) + p1 * getX1(e);
+                double resid = std::abs(getY(e) - pred);
+                if (resid > sigmaThresh * rms) {
+                    e.active = false;
+                    ++rejected;
+                }
+            }
+            if (rejected == 0) break;
+
+            // Ensure minimum survivors before re-fitting
+            size_t nActive = std::count_if(entries.begin(), entries.end(),
+                                           [](const RatioEntry& e){ return e.active; });
+            if (nActive < 5) {
+                // Too aggressive — restore all and accept previous fit
+                for (auto& e : entries) e.active = true;
+                fitWeighted2(entries, getX0, getX1, getY, p0, p1);
+                break;
+            }
+
+            if (!fitWeighted2(entries, getX0, getX1, getY, p0, p1)) {
+                for (auto& e : entries) e.active = true;
+                fitWeighted2(entries, getX0, getX1, getY, p0, p1);
+                break;
+            }
+        }
+        return true;
+    };
+
+    // ── Fit R/G channel ───────────────────────────────────────────────────────
+    // basis: [catRG,  colorIdx * catRG]   y: obsRG
+    double a0_R = 1.0, a1_R = 0.0;
+    {
+        auto x0 = [](const RatioEntry& e) { return e.catRG; };
+        auto x1 = [](const RatioEntry& e) { return e.colorIdx * e.catRG; };
+        auto y  = [](const RatioEntry& e) { return e.obsRG; };
+        if (!fitWithSigmaClip(x0, x1, y, a0_R, a1_R)) {
+            infoMsg = "R/G regression failed (degenerate system — check catalog magnitudes).";
+            return false;
+        }
+    }
+    size_t activeR = std::count_if(entries.begin(), entries.end(),
+                                    [](const RatioEntry& e){ return e.active; });
+
+    // Reset active flags — B/G sigma clipping runs independently
+    for (auto& e : entries) e.active = true;
+
+    // ── Fit B/G channel ───────────────────────────────────────────────────────
+    double a0_B = 1.0, a1_B = 0.0;
+    {
+        auto x0 = [](const RatioEntry& e) { return e.catBG; };
+        auto x1 = [](const RatioEntry& e) { return e.colorIdx * e.catBG; };
+        auto y  = [](const RatioEntry& e) { return e.obsBG; };
+        if (!fitWithSigmaClip(x0, x1, y, a0_B, a1_B)) {
+            infoMsg = "B/G regression failed (degenerate system — check catalog magnitudes).";
+            return false;
+        }
+    }
+    size_t activeB = std::count_if(entries.begin(), entries.end(),
+                                    [](const RatioEntry& e){ return e.active; });
+
+    // ── Evaluate scales at the median color index ─────────────────────────────
+    // Using the population median BP-RP avoids bias from outlier spectral types.
+    // This represents the "neutral" star the calibration targets.
+    std::vector<double> allColors;
+    allColors.reserve(entries.size());
+    for (const auto& e : entries) allColors.push_back(e.colorIdx);
+    std::sort(allColors.begin(), allColors.end());
+    double medianColor = allColors[allColors.size() / 2];
+
+    // Scale factor at median color:  obsRG = kR * catRG  →  kR = a0_R + a1_R * medianColor
+    // To calibrate: we want obs/kR = cat  →  multiply channel by 1/kR
+    double kR = a0_R + a1_R * medianColor;
+    double kB = a0_B + a1_B * medianColor;
+
+    gScale = 1.0;
+    rScale = (std::abs(kR) > 1e-6) ? (1.0 / kR) : 1.0;
+    bScale = (std::abs(kB) > 1e-6) ? (1.0 / kB) : 1.0;
+
+    // ── Populate scatter-plot data ────────────────────────────────────────────
+    // Store the color-term-corrected model prediction alongside the observed
+    // ratio so the scatter plot shows the residual after color correction.
+    if (starMatches) {
+        starMatches->clear();
+        for (const auto& ms : matched) {
+            if (ms.catFluxG < 1e-20 || ms.obsG < 1e-6) continue;
+
+            bool hasBP = (ms.catFluxB > 1e-20);
+            bool hasRP = (ms.catFluxR > 1e-20);
+            double ci = 0.0;
+            if (hasBP && hasRP) {
+                ci = (-2.5 * std::log10(ms.catFluxB)) - (-2.5 * std::log10(ms.catFluxR));
+            }
+
+            double kR_i = a0_R + a1_R * ci;  // per-star model prediction scale
+            double kB_i = a0_B + a1_B * ci;
+
+            PCCStarMatch sm;
+            sm.obsRG   = ms.obsR / ms.obsG;
+            sm.obsBG   = ms.obsB / ms.obsG;
+            // Color-corrected model prediction: what our model says obs SHOULD be
+            // A tight scatter around the 45° line here means the color term works
+            sm.catRG   = ms.catFluxR / ms.catFluxG * kR_i;
+            sm.catBG   = ms.catFluxB / ms.catFluxG * kB_i;
+            sm.catGMag = (ms.catFluxG > 1e-20) ? (-2.5 * std::log10(ms.catFluxG)) : 0.0;
+            starMatches->push_back(sm);
+        }
+    }
+
+    infoMsg = "Photometric calibration solved: "
+            + std::to_string(matched.size()) + " stars matched, "
+            + std::to_string(activeR) + "/" + std::to_string(activeB)
+            + " survived R/B sigma clipping. "
+            + "Color terms: dR/G=" + std::to_string(a1_R).substr(0, 7)
+            + " dB/G=" + std::to_string(a1_B).substr(0, 7)
+            + " (median BP-RP=" + std::to_string(medianColor).substr(0, 5) + ").";
+    return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// execute()
+// ─────────────────────────────────────────────────────────────────────────────
+
+void ColorCalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
+                                         const std::map<std::string, std::string>& config,
+                                         ProgressCallback progress) {
+    auto getString = [&](const std::string& key, const std::string& defVal) {
+        auto it = config.find(key);
+        return (it != config.end()) ? it->second : defVal;
+    };
+
+    auto getDouble = [&](const std::string& key, double defVal) {
+        auto it = config.find(key);
+        if (it != config.end()) {
+            try { return std::stod(it->second); } catch (...) {}
+        }
+        return defVal;
+    };
+
+    auto getInt = [&](const std::string& key, int defVal) {
+        auto it = config.find(key);
+        if (it != config.end()) {
+            try { return std::stoi(it->second); } catch (...) {}
+        }
+        return defVal;
+    };
+
+    auto getBool = [&](const std::string& key, bool defVal) {
+        auto it = config.find(key);
+        if (it != config.end()) {
+            return (it->second == "true" || it->second == "1");
+        }
+        return defVal;
+    };
+
+    std::string inputName = getString("target", "");
+    if (inputName.empty() || !workspace.contains(inputName)) {
+        throw std::runtime_error("Color Calibration: Target image '" + inputName + "' not found in workspace.");
+    }
+
+    std::string mode = getString("mode", "automatic");
+    std::string outputName = getString("output_name", inputName);
+
+    WorkspaceElement elem = workspace.getElement(inputName);
+    if (!std::holds_alternative<RGBImagePtr>(elem)) {
+        throw std::runtime_error("Color Calibration requires a 3-channel RGB image.");
+    }
+
+    RGBImagePtr src = std::get<RGBImagePtr>(elem);
+
+    // Make a deep copy via channel-wise reconstruction
+    RGBImagePtr img = std::make_shared<RGBImage>(src->width(), src->height());
+    {
+        size_t np = static_cast<size_t>(src->width()) * src->height();
+        std::copy(src->r()->buffer()->data(), src->r()->buffer()->data()+np, img->r()->buffer()->data());
+        std::copy(src->g()->buffer()->data(), src->g()->buffer()->data()+np, img->g()->buffer()->data());
+        std::copy(src->b()->buffer()->data(), src->b()->buffer()->data()+np, img->b()->buffer()->data());
+        img->setMetadata(src->metadata());
+    }
+
+    double rShift = 0.0, gShift = 0.0, bShift = 0.0;
+    double rScale = 1.0, gScale = 1.0, bScale = 1.0;
+    double targetBg = getBool("preserve_bg", true) ? -1.0 : 0.0; // sentinel; handled below
+
+    if (mode == "automatic") {
+        double minSnr = getDouble("min_snr", 5.0);
+        int maxStars  = getInt("max_stars", 500);
+        if (!computeAutomaticCalibration(src, rShift, gShift, bShift, rScale, gScale, bScale)) {
+            throw std::runtime_error("Automatic Color Calibration failed.");
+        }
+    } else if (mode == "photometric") {
+        std::string catalog     = getString("catalog", "gaia_dr3");
+        std::string catalogPath = getString("catalog_path", "");
+        double matchRadius      = getDouble("match_radius", 5.0);
+        int maxCatStars         = getInt("max_catalog_stars", 2000);
+        int maxImgStars         = getInt("max_img_stars", 2000);
+        double minMag           = getDouble("min_mag", 8.0);
+        double maxMag           = getDouble("max_mag", 16.0);
+        std::string infoMsg;
+        if (!computePhotometricCalibration(src, rShift, gShift, bShift, rScale, gScale, bScale, infoMsg, catalog, catalogPath, matchRadius, maxCatStars, maxImgStars, minMag, maxMag)) {
+            throw std::runtime_error("Photometric Color Calibration failed: " + infoMsg);
+        }
+    } else if (mode == "manual") {
+        rShift = getDouble("r_shift", 0.0);
+        gShift = getDouble("g_shift", 0.0);
+        bShift = getDouble("b_shift", 0.0);
+        rScale = getDouble("r_scale", 1.0);
+        gScale = getDouble("g_scale", 1.0);
+        bScale = getDouble("b_scale", 1.0);
+    } else {
+        throw std::runtime_error("Unknown Color Calibration mode: " + mode);
+    }
+
+    // Apply calibration: if preserve_bg was requested, use the median background as targetBg
+    double bgTarget = (targetBg < 0.0) ? ((rShift + gShift + bShift) / 3.0) : 0.0;
+    applyCalibration(img, rShift, gShift, bShift, rScale, gScale, bScale, bgTarget);
+
+    if (progress) progress(100);
+
+    workspace.registerElement(outputName, img);
+}
+
+} // namespace blastro

@@ -126,3 +126,23 @@ The **Stretching Dialog** contains an interactive **Curves** tab that allows you
 - **Adjusting Points**: Click and drag any existing control point to modify its input/output mapping.
 - **Deleting Points**: Double-click or right-click on an existing control point to remove it from the spline.
 - **Channel Selection**: Apply curves globally to all channels (RGB/K) or to individual Red, Green, or Blue channels independently.
+
+---
+
+## 10. Color Calibration (Automatic, Photometric & Manual)
+
+The **Color Calibration** dialog (**Process -> Color Calibration...**) provides a unified, tabbed interface to neutralize sky background offsets and balance channel gains across three modes:
+
+- **Automatic Tab**:
+  - Uses robust $\sigma$-clipping on non-star background pixels to calculate per-channel background offsets ($R_{\text{shift}}, G_{\text{shift}}, B_{\text{shift}}$).
+  - Detects star populations across the image using `StarFinder` and measures integrated flux to equalize average star colors to G2V white balance.
+  - Click **Calculate Automatic Calibration** to automatically populate shifts and scale gains.
+- **Photometric Tab**:
+  - Leverages WCS astrometric header metadata (RA, Dec, pixel scale).
+  - Directly queries online astronomical TAP services (**Gaia DR3** or **APASS DR9** via VizieR) or local catalog files.
+  - Cross-matches detected image star centroids to catalog stars and fits linear channel gains ($R_{\text{scale}}, G_{\text{scale}}, B_{\text{scale}}$).
+  - Includes a direct **Platesolve Image...** button if the target image is not yet solved.
+- **Manual Tab**:
+  - Interactive sliders and double spinboxes for per-channel shift offsets and scale gains.
+  - Quick action buttons: **Sample Background Neutralization** and **Reset Gains to 1.0**.
+- **Live Preview**: Toggle the **Live Preview** checkbox to dynamically preview calibration changes directly in the workspace viewport when Calculate is pressed before applying.
