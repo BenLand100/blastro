@@ -89,7 +89,7 @@ ColorCalibrationDialog::ColorCalibrationDialog(WorkspaceRegistry& workspace, QWi
 
     m_autoMaxStarsSpin = new QSpinBox(autoTab);
     m_autoMaxStarsSpin->setRange(10, 10000);
-    m_autoMaxStarsSpin->setValue(500);
+    m_autoMaxStarsSpin->setValue(1000);
     m_autoMaxStarsSpin->setSingleStep(50);
     autoForm->addRow("Max Stars:", m_autoMaxStarsSpin);
 

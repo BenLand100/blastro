@@ -85,6 +85,7 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
     if (!catalogPath.empty()) { infoMsg = "Local catalog path not yet supported."; return result; }
 
     QString vizierUrl, adql;
+    double qRadius = std::min(0.5, radiusDeg);
     if (catalog == "gaia_dr3") {
         adql = QString(
             "SELECT TOP %1 RA_ICRS,DE_ICRS,Gmag,BPmag,RPmag "
@@ -93,7 +94,7 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
             "AND Gmag>%5 AND Gmag<%6 "
             "ORDER BY Gmag ASC")
             .arg(maxStars).arg(raCenter,0,'f',6).arg(decCenter,0,'f',6)
-            .arg(radiusDeg,0,'f',6).arg(minMag,0,'f',2).arg(maxMag,0,'f',2);
+            .arg(qRadius,0,'f',6).arg(minMag,0,'f',2).arg(maxMag,0,'f',2);
         vizierUrl = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
     } else if (catalog == "apass") {
         adql = QString(
@@ -101,7 +102,7 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
             "WHERE CONTAINS(POINT('ICRS',RAJ2000,DEJ2000),CIRCLE('ICRS',%2,%3,%4))=1 "
             "AND Vmag>%5 AND Vmag<%6 ORDER BY Vmag ASC")
             .arg(maxStars).arg(raCenter,0,'f',6).arg(decCenter,0,'f',6)
-            .arg(radiusDeg,0,'f',6).arg(minMag,0,'f',2).arg(maxMag,0,'f',2);
+            .arg(qRadius,0,'f',6).arg(minMag,0,'f',2).arg(maxMag,0,'f',2);
         vizierUrl = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
     } else {
         infoMsg = "Unknown catalog: " + catalog; return result;
