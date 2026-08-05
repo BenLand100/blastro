@@ -103,6 +103,8 @@ private:
     QLabel* m_photoStatusLabel;
 
     // Tab 3: Spectral (SPCC)
+    QLabel* m_specWcsStatusLabel;
+    QPushButton* m_specPlatesolveBtn;
     QComboBox* m_spectralCatalogCombo;
     QDoubleSpinBox* m_spectralMatchRadiusSpin;
     QSpinBox* m_spectralMaxCatalogStarsSpin;

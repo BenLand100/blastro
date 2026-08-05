@@ -41,6 +41,7 @@
 #include "io/FitsIO.h"
 #include <CCfits/CCfits>
 #include <QApplication>
+#include <QWidget>
 #include <QFont>
 #include <QDir>
 #include <valarray>

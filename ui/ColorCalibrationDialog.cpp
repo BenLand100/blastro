@@ -181,12 +181,12 @@ ColorCalibrationDialog::ColorCalibrationDialog(WorkspaceRegistry& workspace, QWi
 
     QGroupBox* specWcsGroup = new QGroupBox("Astrometric Status (WCS)", spectralTab);
     QHBoxLayout* specWcsLayout = new QHBoxLayout(specWcsGroup);
-    QLabel* specWcsLabel = new QLabel("WCS: Solved required for SPCC", specWcsGroup);
-    specWcsLabel->setStyleSheet("font-weight: bold;");
-    QPushButton* specPlatesolveBtn = new QPushButton("Platesolve Image...", specWcsGroup);
-    connect(specPlatesolveBtn, &QPushButton::clicked, this, &ColorCalibrationDialog::onPlatesolveClicked);
-    specWcsLayout->addWidget(specWcsLabel, 1);
-    specWcsLayout->addWidget(specPlatesolveBtn);
+    m_specWcsStatusLabel = new QLabel("WCS: Not Solved", specWcsGroup);
+    m_specWcsStatusLabel->setStyleSheet("font-weight: bold;");
+    m_specPlatesolveBtn = new QPushButton("Platesolve Image...", specWcsGroup);
+    connect(m_specPlatesolveBtn, &QPushButton::clicked, this, &ColorCalibrationDialog::onPlatesolveClicked);
+    specWcsLayout->addWidget(m_specWcsStatusLabel, 1);
+    specWcsLayout->addWidget(m_specPlatesolveBtn);
     spectralLayout->addWidget(specWcsGroup);
 
     QFormLayout* spectralForm = new QFormLayout();
@@ -580,17 +580,26 @@ void ColorCalibrationDialog::onActiveSubWindowChanged(QMdiSubWindow* window) {
 }
 
 void ColorCalibrationDialog::updateWcsStatus() {
+    auto setStatus = [this](const QString& text, const QString& style) {
+        if (m_wcsStatusLabel) {
+            m_wcsStatusLabel->setText(text);
+            m_wcsStatusLabel->setStyleSheet(style);
+        }
+        if (m_specWcsStatusLabel) {
+            m_specWcsStatusLabel->setText(text);
+            m_specWcsStatusLabel->setStyleSheet(style);
+        }
+    };
+
     WorkspaceImageWindow* win = getActiveImageWindow();
     if (!win) {
-        m_wcsStatusLabel->setText("WCS: No Active Image");
-        m_wcsStatusLabel->setStyleSheet("color: #aaaaaa; font-weight: bold;");
+        setStatus("WCS: No Active Image", "color: #aaaaaa; font-weight: bold;");
         return;
     }
 
     std::string name = win->name().toStdString();
     if (name.empty() || !m_workspace.contains(name)) {
-        m_wcsStatusLabel->setText("WCS: Target Not In Workspace");
-        m_wcsStatusLabel->setStyleSheet("color: #aaaaaa; font-weight: bold;");
+        setStatus("WCS: Target Not In Workspace", "color: #aaaaaa; font-weight: bold;");
         return;
     }
 
@@ -599,17 +608,15 @@ void ColorCalibrationDialog::updateWcsStatus() {
         auto img = std::get<RGBImagePtr>(elem);
         ImageMetadata meta = img->metadata();
         if (meta.wcsSolved) {
-            m_wcsStatusLabel->setText(QString("WCS Solved (RA: %1 deg, Dec: %2 deg)")
-                                      .arg(meta.wcsRaCenter, 0, 'f', 3)
-                                      .arg(meta.wcsDecCenter, 0, 'f', 3));
-            m_wcsStatusLabel->setStyleSheet("color: #4caf50; font-weight: bold;");
+            setStatus(QString("WCS Solved (RA: %1 deg, Dec: %2 deg)")
+                      .arg(meta.wcsRaCenter, 0, 'f', 3)
+                      .arg(meta.wcsDecCenter, 0, 'f', 3),
+                      "color: #4caf50; font-weight: bold;");
         } else {
-            m_wcsStatusLabel->setText("WCS: Not Solved (Platesolving Required)");
-            m_wcsStatusLabel->setStyleSheet("color: #ff9800; font-weight: bold;");
+            setStatus("WCS: Not Solved (Platesolving Required)", "color: #ff9800; font-weight: bold;");
         }
     } else {
-        m_wcsStatusLabel->setText("WCS: Requires 3-Channel RGB Image");
-        m_wcsStatusLabel->setStyleSheet("color: #ff9800; font-weight: bold;");
+        setStatus("WCS: Requires 3-Channel RGB Image", "color: #ff9800; font-weight: bold;");
     }
 }
 

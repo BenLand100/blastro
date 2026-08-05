@@ -54,9 +54,9 @@ Preferences::Preferences() {
     m_histogramLineWidth = 1.5f;
 
     m_apassPrimaryUrl = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
-    m_apassBackupUrl = "https://vizier.cfa.harvard.edu/TAPVizieR/tap/sync";
+    m_apassBackupUrl = "https://tapvizier.u-strasbg.fr/TAPVizieR/tap/sync";
     m_gaiaPrimaryUrl = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
-    m_gaiaBackupUrl = "https://vizier.cfa.harvard.edu/TAPVizieR/tap/sync";
+    m_gaiaBackupUrl = "https://tapvizier.u-strasbg.fr/TAPVizieR/tap/sync";
     
     load();
 }

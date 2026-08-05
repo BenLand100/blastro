@@ -32,9 +32,13 @@
 #include <numeric>
 #include <stdexcept>
 #include <sstream>
-#include <iostream>
+#include <mutex>
+#include <map>
 
 namespace blastro {
+
+static std::mutex s_catalogCacheMutex;
+static std::map<std::string, std::vector<CatalogStar>> s_catalogCache;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // File-static helpers (downsample, pixel-to-sky, VizieR fetch)
@@ -140,9 +144,26 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
     std::vector<CatalogStar> result;
     (void)catalogPath;
 
+    double qRadius = std::min(0.5, std::max(0.05, radiusDeg));
+    std::string cacheKey = (QString("%1_%2_%3_%4_%5_%6_%7")
+                            .arg(QString::fromStdString(catalog))
+                            .arg(raCenter, 0, 'f', 3)
+                            .arg(decCenter, 0, 'f', 3)
+                            .arg(qRadius, 0, 'f', 3)
+                            .arg(maxStars)
+                            .arg(minMag, 0, 'f', 1)
+                            .arg(maxMag, 0, 'f', 1)).toStdString();
+
+    {
+        std::lock_guard<std::mutex> lock(s_catalogCacheMutex);
+        auto it = s_catalogCache.find(cacheKey);
+        if (it != s_catalogCache.end() && !it->second.empty()) {
+            return it->second;
+        }
+    }
+
     std::string primaryUrl, backupUrl;
     QString adql;
-    double qRadius = std::min(5.0, std::max(0.1, radiusDeg));
     if (catalog == "gaia_dr3") {
         adql = QString(
             "SELECT TOP %1 RA_ICRS,DE_ICRS,Gmag,BPmag,RPmag "
@@ -175,38 +196,70 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
         urlsToTry.push_back("https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync");
     }
 
+    QStringList mirrorErrors;
+
+    auto getShortMirrorName = [](const std::string& url, size_t idx) -> QString {
+        QUrl u(QString::fromStdString(url));
+        QString host = u.host();
+        if (host.isEmpty()) host = QString::fromStdString(url);
+        return (idx == 0) ? QString("Primary (%1)").arg(host) : QString("Backup (%1)").arg(host);
+    };
+
     for (size_t urlIdx = 0; urlIdx < urlsToTry.size(); ++urlIdx) {
         const std::string& vizierUrl = urlsToTry[urlIdx];
+        QString mirrorTag = getShortMirrorName(vizierUrl, urlIdx);
         QStringList args;
-        args << "-s" << "-m" << "60"
+        args << "-s" << "-w" << "\nHTTP_STATUS:%{http_code}" << "-m" << "60"
              << "--data-urlencode" << ("QUERY=" + adql)
              << "-d" << "REQUEST=doQuery&LANG=ADQL&FORMAT=json&VERSION=1.0"
              << QString::fromStdString(vizierUrl);
         QProcess proc;
         proc.start("curl", args);
         if (!proc.waitForFinished(70000)) {
-            if (urlIdx + 1 < urlsToTry.size()) continue;
-            infoMsg = "Catalog query timed out.";
-            return result;
+            mirrorErrors.push_back(QString("[%1: Timeout (60s)]").arg(mirrorTag));
+            continue;
         }
         QByteArray raw = proc.readAllStandardOutput();
         if (raw.isEmpty()) {
-            if (urlIdx + 1 < urlsToTry.size()) continue;
-            infoMsg = "Catalog query returned no response (Network or service unavailable).";
-            return result;
+            mirrorErrors.push_back(QString("[%1: Empty Response]").arg(mirrorTag));
+            continue;
         }
+
+        int statusMarker = raw.lastIndexOf("HTTP_STATUS:");
+        int httpCode = 0;
+        QByteArray jsonPayload = raw;
+        if (statusMarker != -1) {
+            jsonPayload = raw.left(statusMarker).trimmed();
+            QString codeStr = QString::fromUtf8(raw.mid(statusMarker + 12)).trimmed();
+            httpCode = codeStr.toInt();
+        }
+
+        if (httpCode != 200) {
+            std::string codeDesc;
+            if (httpCode == 0) codeDesc = "Connection Failed";
+            else if (httpCode == 429) codeDesc = "HTTP 429 (Rate Limited)";
+            else if (httpCode == 503) codeDesc = "HTTP 503 (Service Overloaded)";
+            else if (httpCode == 500) codeDesc = "HTTP 500 (Server Error)";
+            else codeDesc = "HTTP " + std::to_string(httpCode);
+            mirrorErrors.push_back(QString("[%1: %2]").arg(mirrorTag).arg(QString::fromStdString(codeDesc)));
+            continue;
+        }
+
+        if (jsonPayload.trimmed().startsWith('<')) {
+            mirrorErrors.push_back(QString("[%1: Server Returned HTML Error Page]").arg(mirrorTag));
+            continue;
+        }
+
         QJsonParseError parseErr;
-        QJsonDocument doc = QJsonDocument::fromJson(raw, &parseErr);
+        QJsonDocument doc = QJsonDocument::fromJson(jsonPayload, &parseErr);
         if (doc.isNull() || !doc.isObject()) {
-            if (urlIdx + 1 < urlsToTry.size()) continue;
-            infoMsg = "Failed to parse catalog TAP response.";
-            return result;
+            mirrorErrors.push_back(QString("[%1: JSON Parse Error '%2']").arg(mirrorTag).arg(parseErr.errorString()));
+            continue;
         }
         QJsonObject root = doc.object();
         if (!root.contains("data") || !root["data"].isArray()) {
-            if (urlIdx + 1 < urlsToTry.size()) continue;
-            infoMsg = "Catalog response missing data array.";
-            return result;
+            mirrorErrors.push_back(QString("[%1: Missing Data Array]").arg(mirrorTag));
+            continue;
         }
         QJsonArray cols = root["metadata"].toArray();
         QJsonArray data = root["data"].toArray();
@@ -220,8 +273,8 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
                 else if(nm=="phot_rp_mean_mag"||nm=="RPmag")iRP=i;
             }
             if(iRa<0||iDec<0||iG<0){
-                if (urlIdx + 1 < urlsToTry.size()) continue;
-                infoMsg="Unexpected Gaia DR3 column layout."; return result;
+                mirrorErrors.push_back(QString("[%1: Unexpected Gaia DR3 Layout]").arg(mirrorTag));
+                continue;
             }
             for(const auto& row:data){
                 QJsonArray r=row.toArray();
@@ -239,8 +292,8 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
                 else if(nm=="Vmag")iV=i; else if(nm=="Bmag")iB=i; else if(nm=="r_mag"||nm=="r'mag")iR=i;
             }
             if(iRa<0||iDec<0||iV<0){
-                if (urlIdx + 1 < urlsToTry.size()) continue;
-                infoMsg="Unexpected APASS column layout."; return result;
+                mirrorErrors.push_back(QString("[%1: Unexpected APASS Layout]").arg(mirrorTag));
+                continue;
             }
             for(const auto& row:data){
                 QJsonArray r=row.toArray();
@@ -252,11 +305,94 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
             }
         }
         if (!result.empty()) {
+            std::lock_guard<std::mutex> lock(s_catalogCacheMutex);
+            s_catalogCache[cacheKey] = result;
             return result;
         }
     }
+
+    // Fallback 2: ASU TSV Endpoint if TAP endpoints return HTTP 503 or fail
     if (result.empty()) {
-        infoMsg = "No catalog stars matched criteria in search radius.";
+        Logger::info("ColorCalibration", "TAP database query unavailable/throttled. Falling back to VizieR ASU lightweight REST interface...");
+        std::vector<std::string> asuUrls = {
+            "https://vizier.cds.unistra.fr/viz-bin/asu-tsv",
+            "https://vizier.cfa.harvard.edu/viz-bin/asu-tsv"
+        };
+        for (const auto& asuUrl : asuUrls) {
+            QString srcName = (catalog == "gaia_dr3") ? "I/355/gaiadr3" : "II/336/apass9";
+            QString outCols = (catalog == "gaia_dr3") ? "RA_ICRS,DE_ICRS,Gmag,BPmag,RPmag" : "RAJ2000,DEJ2000,Vmag,Bmag,r'mag";
+            double rArcsec = qRadius * 3600.0;
+
+            QStringList args;
+            args << "-s" << "-w" << "\nHTTP_STATUS:%{http_code}" << "-m" << "30"
+                 << "-G"
+                 << "--data-urlencode" << ("-source=" + srcName)
+                 << "--data-urlencode" << QString("-c=%1 %2").arg(raCenter, 0, 'f', 6).arg(decCenter, 0, 'f', 6)
+                 << "--data-urlencode" << QString("-c.rs=%1").arg(rArcsec, 0, 'f', 1)
+                 << "--data-urlencode" << ("-out=" + outCols)
+                 << "--data-urlencode" << QString("-out.max=%1").arg(maxStars)
+                 << QString::fromStdString(asuUrl);
+
+            QProcess proc;
+            proc.start("curl", args);
+            if (!proc.waitForFinished(35000)) continue;
+            QByteArray raw = proc.readAllStandardOutput();
+            int statusMarker = raw.lastIndexOf("HTTP_STATUS:");
+            int httpCode = 0;
+            if (statusMarker != -1) {
+                QString codeStr = QString::fromUtf8(raw.mid(statusMarker + 12)).trimmed();
+                httpCode = codeStr.toInt();
+                raw = raw.left(statusMarker).trimmed();
+            }
+            if (httpCode != 200 && httpCode != 0) continue;
+
+            QList<QByteArray> lines = raw.split('\n');
+            bool dataStarted = false;
+            for (const auto& line : lines) {
+                QByteArray trimmed = line.trimmed();
+                if (trimmed.startsWith('#') || trimmed.isEmpty()) continue;
+                if (trimmed.startsWith("RA_ICRS") || trimmed.startsWith("RAJ2000") || trimmed.startsWith("---")) {
+                    if (trimmed.startsWith("---")) dataStarted = true;
+                    continue;
+                }
+                if (!dataStarted && !trimmed.contains('\t')) continue;
+
+                QList<QByteArray> tokens = trimmed.split('\t');
+                if (tokens.size() < 3) continue;
+
+                bool ok1=false, ok2=false, ok3=false;
+                double raVal = tokens[0].trimmed().toDouble(&ok1);
+                double decVal = tokens[1].trimmed().toDouble(&ok2);
+                double gVal = tokens[2].trimmed().toDouble(&ok3);
+                if (!ok1 || !ok2 || !ok3) continue;
+
+                if (gVal < minMag || gVal > maxMag) continue;
+
+                CatalogStar cs;
+                cs.ra = raVal;
+                cs.dec = decVal;
+                cs.gMag = gVal;
+                cs.bpMag = (tokens.size() > 3) ? tokens[3].trimmed().toDouble() : gVal;
+                cs.rpMag = (tokens.size() > 4) ? tokens[4].trimmed().toDouble() : gVal;
+                if (cs.bpMag == 0.0) cs.bpMag = cs.gMag;
+                if (cs.rpMag == 0.0) cs.rpMag = cs.gMag;
+
+                result.push_back(cs);
+            }
+
+            if (!result.empty()) {
+                // Do NOT store in s_catalogCache (caching is for TAP database queries only)
+                return result;
+            }
+        }
+    }
+
+    if (result.empty()) {
+        if (!mirrorErrors.isEmpty()) {
+            infoMsg = "Catalog query failed: " + mirrorErrors.join(" | ").toStdString();
+        } else {
+            infoMsg = "No catalog stars matched criteria in search radius.";
+        }
     }
     return result;
 }
