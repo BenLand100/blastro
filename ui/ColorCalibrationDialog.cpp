@@ -537,18 +537,10 @@ void ColorCalibrationDialog::showPccResultsWindow() {
 
 void ColorCalibrationDialog::refreshWorkspaceElements() {
     updateWcsStatus();
-    m_calcAutoValid = false;
-    m_calcPhotoValid = false;
-    m_calcSpectralValid = false;
-    m_hasCalculatedAuto = false;
-    m_hasCalculatedPhoto = false;
-    m_hasCalculatedSpectral = false;
     updateCalculateButtonStates();
     updateApplyButtonState();
     if (m_previewChk->isChecked() && m_previewChk->isEnabled()) {
         m_previewTimer->start(15);
-    } else {
-        clearPreview();
     }
 }
 
@@ -559,6 +551,10 @@ void ColorCalibrationDialog::onActiveSubWindowChanged(QMdiSubWindow* window) {
     if (!imgWin) return;
 
     if (m_currentTrackedSub == window) return;
+
+    if (imgWin->hasPreviewActive() && (!m_previewChk || !m_previewChk->isChecked())) {
+        return;
+    }
 
     if (m_currentTrackedSub) {
         if (auto oldWin = qobject_cast<WorkspaceImageWindow*>(m_currentTrackedSub->widget())) {
@@ -576,12 +572,6 @@ void ColorCalibrationDialog::onActiveSubWindowChanged(QMdiSubWindow* window) {
     }
 
     updateWcsStatus();
-    m_calcAutoValid = false;
-    m_calcPhotoValid = false;
-    m_calcSpectralValid = false;
-    m_hasCalculatedAuto = false;
-    m_hasCalculatedPhoto = false;
-    m_hasCalculatedSpectral = false;
     updateCalculateButtonStates();
     updateApplyButtonState();
     if (m_previewChk->isChecked() && m_previewChk->isEnabled()) {
