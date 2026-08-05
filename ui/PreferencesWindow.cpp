@@ -195,6 +195,47 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     reposLayout->addWidget(reposGroup, 1);
     tabWidget->addTab(reposTab, "PCL Repositories");
 
+    // Tab 3: Catalogs
+    QWidget* catalogsTab = new QWidget(this);
+    QVBoxLayout* catalogsLayout = new QVBoxLayout(catalogsTab);
+    catalogsLayout->setContentsMargins(10, 10, 10, 10);
+    catalogsLayout->setSpacing(10);
+
+    QGroupBox* apassGroup = new QGroupBox("APASS Catalog Mirror Settings", this);
+    QFormLayout* apassForm = new QFormLayout(apassGroup);
+    apassForm->setSpacing(8);
+
+    m_apassPrimaryEdit = new QLineEdit(this);
+    m_apassPrimaryEdit->setPlaceholderText("https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync");
+    apassForm->addRow("Primary Mirror TAP URL:", m_apassPrimaryEdit);
+
+    m_apassBackupEdit = new QLineEdit(this);
+    m_apassBackupEdit->setPlaceholderText("https://vizier.cfa.harvard.edu/TAPVizieR/tap/sync");
+    apassForm->addRow("Backup Mirror TAP URL:", m_apassBackupEdit);
+
+    catalogsLayout->addWidget(apassGroup);
+
+    QGroupBox* gaiaGroup = new QGroupBox("Gaia DR3 Catalog Mirror Settings", this);
+    QFormLayout* gaiaForm = new QFormLayout(gaiaGroup);
+    gaiaForm->setSpacing(8);
+
+    m_gaiaPrimaryEdit = new QLineEdit(this);
+    m_gaiaPrimaryEdit->setPlaceholderText("https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync");
+    gaiaForm->addRow("Primary Mirror TAP URL:", m_gaiaPrimaryEdit);
+
+    m_gaiaBackupEdit = new QLineEdit(this);
+    m_gaiaBackupEdit->setPlaceholderText("https://vizier.cfa.harvard.edu/TAPVizieR/tap/sync");
+    gaiaForm->addRow("Backup Mirror TAP URL:", m_gaiaBackupEdit);
+
+    catalogsLayout->addWidget(gaiaGroup);
+
+    QPushButton* resetMirrorsBtn = new QPushButton("Reset Catalog Mirrors to Default", this);
+    connect(resetMirrorsBtn, &QPushButton::clicked, this, &PreferencesWindow::onResetCatalogMirrors);
+    catalogsLayout->addWidget(resetMirrorsBtn);
+    catalogsLayout->addStretch(1);
+
+    tabWidget->addTab(catalogsTab, "Catalogs");
+
     mainLayout->addWidget(tabWidget, 1);
 
     // Bottom buttons
@@ -236,6 +277,11 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     m_threadSpin->setValue(prefs.getThreadCount());
     m_ramSpin->setValue(prefs.getMaxRamUsage());
     m_histLineWidthSpin->setValue(prefs.getHistogramLineWidth());
+
+    m_apassPrimaryEdit->setText(QString::fromStdString(prefs.getApassPrimaryUrl()));
+    m_apassBackupEdit->setText(QString::fromStdString(prefs.getApassBackupUrl()));
+    m_gaiaPrimaryEdit->setText(QString::fromStdString(prefs.getGaiaPrimaryUrl()));
+    m_gaiaBackupEdit->setText(QString::fromStdString(prefs.getGaiaBackupUrl()));
 
     m_reposListWidget->clear();
     for (const auto& repo : prefs.getUpdateRepositories()) {
@@ -302,6 +348,11 @@ void PreferencesWindow::onSaveClicked() {
     prefs.setMaxRamUsage(m_ramSpin->value());
     prefs.setHistogramLineWidth(m_histLineWidthSpin->value());
 
+    prefs.setApassPrimaryUrl(m_apassPrimaryEdit->text().trimmed().toStdString());
+    prefs.setApassBackupUrl(m_apassBackupEdit->text().trimmed().toStdString());
+    prefs.setGaiaPrimaryUrl(m_gaiaPrimaryEdit->text().trimmed().toStdString());
+    prefs.setGaiaBackupUrl(m_gaiaBackupEdit->text().trimmed().toStdString());
+
     std::vector<std::string> repos;
     for (int i = 0; i < m_reposListWidget->count(); ++i) {
         repos.push_back(m_reposListWidget->item(i)->text().trimmed().toStdString());
@@ -351,6 +402,13 @@ void PreferencesWindow::onRemoveRepo() {
     if (item) {
         delete m_reposListWidget->takeItem(m_reposListWidget->row(item));
     }
+}
+
+void PreferencesWindow::onResetCatalogMirrors() {
+    m_apassPrimaryEdit->setText("https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync");
+    m_apassBackupEdit->setText("https://vizier.cfa.harvard.edu/TAPVizieR/tap/sync");
+    m_gaiaPrimaryEdit->setText("https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync");
+    m_gaiaBackupEdit->setText("https://vizier.cfa.harvard.edu/TAPVizieR/tap/sync");
 }
 
 } // namespace blastro

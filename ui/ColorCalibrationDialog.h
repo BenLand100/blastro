@@ -61,8 +61,8 @@ private slots:
     void onResetClicked();
     void onCalculateAutoClicked();
     void onCalculatePhotometricClicked();
+    void onCalculateSpectralClicked();
     void onPlatesolveClicked();
-    void onBrowseCatalogClicked();
     void onSampleBackgroundClicked();
     void updatePreview();
     void onActiveSubWindowChanged(QMdiSubWindow* window);
@@ -94,8 +94,6 @@ private:
     QLabel* m_wcsStatusLabel;
     QPushButton* m_platesolveBtn;
     QComboBox* m_catalogCombo;
-    QLineEdit* m_catalogPathEdit;
-    QPushButton* m_browseCatalogBtn;
     QDoubleSpinBox* m_photoMatchRadiusSpin;
     QSpinBox* m_photoMaxCatalogStarsSpin;  // Max stars fetched from catalog
     QSpinBox* m_photoMaxImgStarsSpin;      // Max stars detected in image
@@ -104,7 +102,20 @@ private:
     QPushButton* m_calcPhotoBtn;
     QLabel* m_photoStatusLabel;
 
-    // Tab 3: Manual
+    // Tab 3: Spectral (SPCC)
+    QComboBox* m_spectralCatalogCombo;
+    QDoubleSpinBox* m_spectralMatchRadiusSpin;
+    QSpinBox* m_spectralMaxCatalogStarsSpin;
+    QSpinBox* m_spectralMaxImgStarsSpin;
+    QDoubleSpinBox* m_spectralMinMagSpin;
+    QDoubleSpinBox* m_spectralMaxMagSpin;
+    QComboBox* m_spectralSensorCombo;
+    QComboBox* m_spectralFilterCombo;
+    QComboBox* m_spectralWhiteRefCombo;
+    QPushButton* m_calcSpectralBtn;
+    QLabel* m_spectralStatusLabel;
+
+    // Tab 4: Manual
     QSlider* m_rShiftSlider;
     QDoubleSpinBox* m_rShiftSpin;
     QSlider* m_gShiftSlider;
@@ -123,7 +134,7 @@ private:
     QPushButton* m_resetGainsBtn;
 
     // Parameters
-    int m_modeIndex = 0; // 0: Auto, 1: Photometric, 2: Manual
+    int m_modeIndex = 0; // 0: Auto, 1: Photometric, 2: Spectral, 3: Manual
     double m_rShift = 0.0;
     double m_gShift = 0.0;
     double m_bShift = 0.0;
@@ -133,6 +144,7 @@ private:
 
     bool m_hasCalculatedAuto = false;
     bool m_hasCalculatedPhoto = false;
+    bool m_hasCalculatedSpectral = false;
 
     // Track parameter values used for the last calculation to control Calculate button states
     bool m_calcAutoValid = false;
@@ -143,12 +155,22 @@ private:
 
     bool m_calcPhotoValid = false;
     std::string m_calcPhotoCatalog;
-    std::string m_calcPhotoCatalogPath;
     double m_calcPhotoMatchRadius = 0.0;
     int m_calcPhotoMaxCatStars = 0;
     int m_calcPhotoMaxImgStars = 0;
     double m_calcPhotoMinMag = 0.0;
     double m_calcPhotoMaxMag = 0.0;
+
+    bool m_calcSpectralValid = false;
+    std::string m_calcSpectralCatalog;
+    double m_calcSpectralMatchRadius = 0.0;
+    int m_calcSpectralMaxCatStars = 0;
+    int m_calcSpectralMaxImgStars = 0;
+    double m_calcSpectralMinMag = 0.0;
+    double m_calcSpectralMaxMag = 0.0;
+    std::string m_calcSpectralSensor;
+    std::string m_calcSpectralFilter;
+    std::string m_calcSpectralWhiteRef;
 
     // PCC match data for the results window scatter plots
     std::vector<PCCStarMatch> m_pccStarMatches;

@@ -43,7 +43,7 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
-find_package(Qt6 COMPONENTS Core Gui Widgets REQUIRED)
+find_package(Qt6 COMPONENTS Core Gui Widgets Network REQUIRED)
 find_package(OpenMP REQUIRED)
 
 # Try to find CCfits using find_library/find_path
@@ -73,7 +73,7 @@ target_link_libraries(blastro PRIVATE
     blastro_io
     blastro_algorithms
     blastro_ui
-    Qt6::Core Qt6::Gui Qt6::Widgets
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network
     ${CCFITS_LIBRARY}
     ${CFITSIO_LIBRARY}
     OpenMP::OpenMP_CXX
@@ -84,6 +84,18 @@ target_link_libraries(test_algorithms PRIVATE
     blastro_core
     blastro_ui
     blastro_algorithms
-    Qt6::Core Qt6::Gui Qt6::Widgets
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network
+    OpenMP::OpenMP_CXX
+)
+
+add_executable(test_pcc tests/test_pcc.cpp)
+target_link_libraries(test_pcc PRIVATE
+    blastro_core
+    blastro_ui
+    blastro_algorithms
+    blastro_io
+    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network
+    ${CCFITS_LIBRARY}
+    ${CFITSIO_LIBRARY}
     OpenMP::OpenMP_CXX
 )

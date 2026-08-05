@@ -8,9 +8,6 @@
 ## Core
 
 * Double check pixel rejection when drizzle is enabled (satellite trail in lion nebula Sii data 18 frames 2.5 sigma)
-* Implement color calibration -- manually, and then star based (will need SP data)
-    a) manually using robust scale and median for background neutralization and then whatever is traditional for equalizing the non background bits
-    b) star based using the platesolve info and starfinder to extract SP metrics to compare to SP data (from somewhere)
 * Need to get really crisp on the way algorithm settings are handled, which ones exist, and descriptions for usage docs. 
     a) need to make sure it is a core drive to keep this documentation up to date with changes
 

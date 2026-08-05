@@ -126,16 +126,7 @@ ColorCalibrationDialog::ColorCalibrationDialog(WorkspaceRegistry& workspace, QWi
     m_catalogCombo = new QComboBox(photoTab);
     m_catalogCombo->addItem("Gaia DR3 (Online VizieR)", "gaia_dr3");
     m_catalogCombo->addItem("APASS DR9 (Online VizieR)", "apass");
-    m_catalogCombo->addItem("Local Catalog File", "local");
     photoForm->addRow("Catalog Source:", m_catalogCombo);
-
-    QHBoxLayout* pathRow = new QHBoxLayout();
-    m_catalogPathEdit = new QLineEdit(photoTab);
-    m_catalogPathEdit->setPlaceholderText("Optional path to local catalog file...");
-    m_browseCatalogBtn = new QPushButton("Browse...", photoTab);
-    pathRow->addWidget(m_catalogPathEdit, 1);
-    pathRow->addWidget(m_browseCatalogBtn);
-    photoForm->addRow("Local Path:", pathRow);
 
     m_photoMatchRadiusSpin = new QDoubleSpinBox(photoTab);
     m_photoMatchRadiusSpin->setRange(0.5, 30.0);
@@ -182,7 +173,95 @@ ColorCalibrationDialog::ColorCalibrationDialog(WorkspaceRegistry& workspace, QWi
 
     m_tabWidget->addTab(photoTab, "Photometric");
 
-    // --- Tab 3: Manual ---
+    // --- Tab 3: Spectral (SPCC) ---
+    QWidget* spectralTab = new QWidget(this);
+    QVBoxLayout* spectralLayout = new QVBoxLayout(spectralTab);
+    spectralLayout->setContentsMargins(10, 10, 10, 10);
+    spectralLayout->setSpacing(10);
+
+    QGroupBox* specWcsGroup = new QGroupBox("Astrometric Status (WCS)", spectralTab);
+    QHBoxLayout* specWcsLayout = new QHBoxLayout(specWcsGroup);
+    QLabel* specWcsLabel = new QLabel("WCS: Solved required for SPCC", specWcsGroup);
+    specWcsLabel->setStyleSheet("font-weight: bold;");
+    QPushButton* specPlatesolveBtn = new QPushButton("Platesolve Image...", specWcsGroup);
+    connect(specPlatesolveBtn, &QPushButton::clicked, this, &ColorCalibrationDialog::onPlatesolveClicked);
+    specWcsLayout->addWidget(specWcsLabel, 1);
+    specWcsLayout->addWidget(specPlatesolveBtn);
+    spectralLayout->addWidget(specWcsGroup);
+
+    QFormLayout* spectralForm = new QFormLayout();
+    m_spectralCatalogCombo = new QComboBox(spectralTab);
+    m_spectralCatalogCombo->addItem("Gaia DR3 (Online VizieR)", "gaia_dr3");
+    m_spectralCatalogCombo->addItem("APASS DR9 (Online VizieR)", "apass");
+    spectralForm->addRow("Catalog Source:", m_spectralCatalogCombo);
+
+    m_spectralMatchRadiusSpin = new QDoubleSpinBox(spectralTab);
+    m_spectralMatchRadiusSpin->setRange(0.5, 30.0);
+    m_spectralMatchRadiusSpin->setValue(5.0);
+    m_spectralMatchRadiusSpin->setSuffix(" arcsec");
+    spectralForm->addRow("Match Radius:", m_spectralMatchRadiusSpin);
+
+    m_spectralMaxCatalogStarsSpin = new QSpinBox(spectralTab);
+    m_spectralMaxCatalogStarsSpin->setRange(10, 50000);
+    m_spectralMaxCatalogStarsSpin->setValue(2000);
+    m_spectralMaxCatalogStarsSpin->setToolTip("Maximum number of catalog stars to fetch for SPCC.");
+    spectralForm->addRow("Max Catalog Stars:", m_spectralMaxCatalogStarsSpin);
+
+    m_spectralMaxImgStarsSpin = new QSpinBox(spectralTab);
+    m_spectralMaxImgStarsSpin->setRange(10, 20000);
+    m_spectralMaxImgStarsSpin->setValue(2000);
+    spectralForm->addRow("Max Image Stars:", m_spectralMaxImgStarsSpin);
+
+    QHBoxLayout* specMagRow = new QHBoxLayout();
+    m_spectralMinMagSpin = new QDoubleSpinBox(spectralTab);
+    m_spectralMinMagSpin->setRange(0.0, 30.0);
+    m_spectralMinMagSpin->setValue(8.0);
+    m_spectralMaxMagSpin = new QDoubleSpinBox(spectralTab);
+    m_spectralMaxMagSpin->setRange(0.0, 30.0);
+    m_spectralMaxMagSpin->setValue(16.0);
+    specMagRow->addWidget(new QLabel("Min Mag:", spectralTab));
+    specMagRow->addWidget(m_spectralMinMagSpin);
+    specMagRow->addWidget(new QLabel("Max Mag:", spectralTab));
+    specMagRow->addWidget(m_spectralMaxMagSpin);
+    spectralForm->addRow("Magnitude Limit:", specMagRow);
+
+    m_spectralSensorCombo = new QComboBox(spectralTab);
+    m_spectralSensorCombo->addItem("Sony IMX571 / IMX455 (BSI CMOS)", "imx571");
+    m_spectralSensorCombo->addItem("Sony IMX294 / IMX071 (CMOS)", "imx294");
+    m_spectralSensorCombo->addItem("KAF-8300 (CCD)", "kaf8300");
+    m_spectralSensorCombo->addItem("Ideal Flat Response (100% QE)", "flat");
+    spectralForm->addRow("Sensor QE Curve:", m_spectralSensorCombo);
+
+    m_spectralFilterCombo = new QComboBox(spectralTab);
+    m_spectralFilterCombo->addItem("Baader LRGB Filters", "baader_lrgb");
+    m_spectralFilterCombo->addItem("Astrodon LRGB Filters", "astrodon_lrgb");
+    m_spectralFilterCombo->addItem("Optolong LRGB Filters", "optolong_lrgb");
+    m_spectralFilterCombo->addItem("ZWO LRGB Filters", "zwo_lrgb");
+    m_spectralFilterCombo->addItem("Antlia LRGB Filters", "antlia_lrgb");
+    m_spectralFilterCombo->addItem("Ideal Square / Boxcar Filters", "boxcar");
+    spectralForm->addRow("Filter Bandpass:", m_spectralFilterCombo);
+
+    m_spectralWhiteRefCombo = new QComboBox(spectralTab);
+    m_spectralWhiteRefCombo->addItem("Average Spiral Galaxy (Default)", "avg_spiral");
+    m_spectralWhiteRefCombo->addItem("G2V Star (Sun-like)", "g2v");
+    m_spectralWhiteRefCombo->addItem("Ideal Equal Energy SED", "equal_energy");
+    spectralForm->addRow("White Reference SED:", m_spectralWhiteRefCombo);
+
+    spectralLayout->addLayout(spectralForm);
+
+    m_calcSpectralBtn = new QPushButton("Calculate Spectral Calibration (SPCC)", spectralTab);
+    m_calcSpectralBtn->setStyleSheet("font-weight: bold; padding: 6px;");
+    spectralLayout->addWidget(m_calcSpectralBtn);
+
+    m_spectralStatusLabel = new QLabel("SPCC calculates channel gains using sensor quantum efficiency and filter transmission curves.", spectralTab);
+    m_spectralStatusLabel->setWordWrap(true);
+    m_spectralStatusLabel->setStyleSheet("color: #aaaaaa;");
+    spectralLayout->addWidget(m_spectralStatusLabel);
+    spectralLayout->addStretch(1);
+
+    m_tabWidget->addTab(spectralTab, "Spectral");
+
+    // --- Tab 4: Manual ---
     QWidget* manualTab = new QWidget(this);
     QVBoxLayout* manualLayout = new QVBoxLayout(manualTab);
     manualLayout->setContentsMargins(10, 10, 10, 10);
@@ -306,12 +385,21 @@ ColorCalibrationDialog::ColorCalibrationDialog(WorkspaceRegistry& workspace, QWi
     connect(m_autoMaxStarsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, updateCalcStates);
 
     connect(m_catalogCombo, &QComboBox::currentIndexChanged, this, updateCalcStates);
-    connect(m_catalogPathEdit, &QLineEdit::textChanged, this, updateCalcStates);
     connect(m_photoMatchRadiusSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, updateCalcStates);
     connect(m_photoMaxCatalogStarsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, updateCalcStates);
     connect(m_photoMaxImgStarsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, updateCalcStates);
     connect(m_photoMinMagSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, updateCalcStates);
     connect(m_photoMaxMagSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, updateCalcStates);
+
+    connect(m_spectralCatalogCombo, &QComboBox::currentIndexChanged, this, updateCalcStates);
+    connect(m_spectralMatchRadiusSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, updateCalcStates);
+    connect(m_spectralMaxCatalogStarsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, updateCalcStates);
+    connect(m_spectralMaxImgStarsSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, updateCalcStates);
+    connect(m_spectralMinMagSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, updateCalcStates);
+    connect(m_spectralMaxMagSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, updateCalcStates);
+    connect(m_spectralSensorCombo, &QComboBox::currentIndexChanged, this, updateCalcStates);
+    connect(m_spectralFilterCombo, &QComboBox::currentIndexChanged, this, updateCalcStates);
+    connect(m_spectralWhiteRefCombo, &QComboBox::currentIndexChanged, this, updateCalcStates);
 
     connect(m_previewChk, &QCheckBox::toggled, this, [this](bool checked) {
         if (checked && m_previewChk->isEnabled()) {
@@ -329,8 +417,8 @@ ColorCalibrationDialog::ColorCalibrationDialog(WorkspaceRegistry& workspace, QWi
 
     connect(m_calcAutoBtn, &QPushButton::clicked, this, &ColorCalibrationDialog::onCalculateAutoClicked);
     connect(m_calcPhotoBtn, &QPushButton::clicked, this, &ColorCalibrationDialog::onCalculatePhotometricClicked);
+    connect(m_calcSpectralBtn, &QPushButton::clicked, this, &ColorCalibrationDialog::onCalculateSpectralClicked);
     connect(m_platesolveBtn, &QPushButton::clicked, this, &ColorCalibrationDialog::onPlatesolveClicked);
-    connect(m_browseCatalogBtn, &QPushButton::clicked, this, &ColorCalibrationDialog::onBrowseCatalogClicked);
     connect(m_sampleBgBtn, &QPushButton::clicked, this, &ColorCalibrationDialog::onSampleBackgroundClicked);
     connect(m_resetGainsBtn, &QPushButton::clicked, this, [this]() {
         m_rScale = 1.0; m_gScale = 1.0; m_bScale = 1.0;
@@ -342,15 +430,15 @@ ColorCalibrationDialog::ColorCalibrationDialog(WorkspaceRegistry& workspace, QWi
 
     connect(m_tabWidget, &QTabWidget::currentChanged, this, [this](int index) {
         m_modeIndex = index;
-        if (index == 2) {
-            // Manual tab gets updated to last calculated auto/photometric calibration values
+        if (index == 3) {
+            // Manual tab gets updated to last calculated auto/photometric/spectral calibration values
             syncUiFromValues();
             updateApplyButtonState();
             if (m_previewChk->isChecked()) {
                 m_previewTimer->start(15);
             }
         } else {
-            // Switching to Automatic or Photometric updates button state without wiping preview
+            // Switching to Automatic, Photometric, or Spectral updates button state
             updateApplyButtonState();
         }
     });
@@ -372,7 +460,7 @@ void ColorCalibrationDialog::updateApplyButtonState() {
     if (!m_applyBtn || !m_previewChk) return;
     int mode = m_tabWidget ? m_tabWidget->currentIndex() : 0;
 
-    if (mode == 2) { // Manual
+    if (mode == 3) { // Manual
         m_applyBtn->setEnabled(true);
         m_previewChk->setEnabled(true);
     } else if (mode == 0) { // Automatic
@@ -381,11 +469,14 @@ void ColorCalibrationDialog::updateApplyButtonState() {
     } else if (mode == 1) { // Photometric
         m_applyBtn->setEnabled(m_hasCalculatedPhoto);
         m_previewChk->setEnabled(m_hasCalculatedPhoto);
+    } else if (mode == 2) { // Spectral
+        m_applyBtn->setEnabled(m_hasCalculatedSpectral);
+        m_previewChk->setEnabled(m_hasCalculatedSpectral);
     }
 }
 
 void ColorCalibrationDialog::updateCalculateButtonStates() {
-    if (!m_calcAutoBtn || !m_calcPhotoBtn) return;
+    if (!m_calcAutoBtn || !m_calcPhotoBtn || !m_calcSpectralBtn) return;
 
     bool autoMatch = m_calcAutoValid &&
                      m_autoBgCombo->currentData().toString().toStdString() == m_calcAutoBgMethod &&
@@ -396,28 +487,38 @@ void ColorCalibrationDialog::updateCalculateButtonStates() {
 
     bool photoMatch = m_calcPhotoValid &&
                       m_catalogCombo->currentData().toString().toStdString() == m_calcPhotoCatalog &&
-                      m_catalogPathEdit->text().toStdString() == m_calcPhotoCatalogPath &&
                       std::abs(m_photoMatchRadiusSpin->value() - m_calcPhotoMatchRadius) < 1e-6 &&
                       m_photoMaxCatalogStarsSpin->value() == m_calcPhotoMaxCatStars &&
                       m_photoMaxImgStarsSpin->value() == m_calcPhotoMaxImgStars &&
                       std::abs(m_photoMinMagSpin->value() - m_calcPhotoMinMag) < 1e-6 &&
                       std::abs(m_photoMaxMagSpin->value() - m_calcPhotoMaxMag) < 1e-6;
     m_calcPhotoBtn->setEnabled(!photoMatch);
+
+    bool specMatch = m_calcSpectralValid &&
+                     m_spectralCatalogCombo->currentData().toString().toStdString() == m_calcSpectralCatalog &&
+                     std::abs(m_spectralMatchRadiusSpin->value() - m_calcSpectralMatchRadius) < 1e-6 &&
+                     m_spectralMaxCatalogStarsSpin->value() == m_calcSpectralMaxCatStars &&
+                     m_spectralMaxImgStarsSpin->value() == m_calcSpectralMaxImgStars &&
+                     std::abs(m_spectralMinMagSpin->value() - m_calcSpectralMinMag) < 1e-6 &&
+                     std::abs(m_spectralMaxMagSpin->value() - m_calcSpectralMaxMag) < 1e-6 &&
+                     m_spectralSensorCombo->currentData().toString().toStdString() == m_calcSpectralSensor &&
+                     m_spectralFilterCombo->currentData().toString().toStdString() == m_calcSpectralFilter &&
+                     m_spectralWhiteRefCombo->currentData().toString().toStdString() == m_calcSpectralWhiteRef;
+    m_calcSpectralBtn->setEnabled(!specMatch);
 }
 
 void ColorCalibrationDialog::showPccResultsWindow() {
-    if (!m_hasCalculatedPhoto) return;
+    if (!m_hasCalculatedPhoto && !m_hasCalculatedSpectral) return;
     WorkspaceArea* area = findWorkspaceArea();
     if (!area) return;
 
-    // If a previous results window is still open, close it first
     if (m_pccResultsSub) {
         m_pccResultsSub->close();
     }
 
     WorkspaceImageWindow* win = getActiveImageWindow();
     std::string targetName = win ? win->name().toStdString() : "";
-    std::string catalogName = m_catalogCombo->currentText().toStdString();
+    std::string catalogName = (m_tabWidget && m_tabWidget->currentIndex() == 2) ? m_spectralCatalogCombo->currentText().toStdString() : m_catalogCombo->currentText().toStdString();
 
     auto* resultsWidget = new PCCResultsWindow();
     resultsWidget->setResults(m_pccStarMatches,
@@ -426,7 +527,7 @@ void ColorCalibrationDialog::showPccResultsWindow() {
                               catalogName, targetName);
 
     QMdiSubWindow* sub = area->addSubWindow(resultsWidget);
-    sub->setWindowTitle("Photometric Results");
+    sub->setWindowTitle((m_tabWidget && m_tabWidget->currentIndex() == 2) ? "Spectral Calibration Results" : "Photometric Results");
     sub->setAttribute(Qt::WA_DeleteOnClose);
     sub->resize(720, 580);
     sub->show();
@@ -438,8 +539,10 @@ void ColorCalibrationDialog::refreshWorkspaceElements() {
     updateWcsStatus();
     m_calcAutoValid = false;
     m_calcPhotoValid = false;
+    m_calcSpectralValid = false;
     m_hasCalculatedAuto = false;
     m_hasCalculatedPhoto = false;
+    m_hasCalculatedSpectral = false;
     updateCalculateButtonStates();
     updateApplyButtonState();
     if (m_previewChk->isChecked() && m_previewChk->isEnabled()) {
@@ -452,7 +555,6 @@ void ColorCalibrationDialog::refreshWorkspaceElements() {
 void ColorCalibrationDialog::onActiveSubWindowChanged(QMdiSubWindow* window) {
     if (!window) return;
 
-    // Ignore subwindow activations that belong to non-image windows (e.g. this dialog!)
     auto imgWin = qobject_cast<WorkspaceImageWindow*>(window->widget());
     if (!imgWin) return;
 
@@ -476,8 +578,10 @@ void ColorCalibrationDialog::onActiveSubWindowChanged(QMdiSubWindow* window) {
     updateWcsStatus();
     m_calcAutoValid = false;
     m_calcPhotoValid = false;
+    m_calcSpectralValid = false;
     m_hasCalculatedAuto = false;
     m_hasCalculatedPhoto = false;
+    m_hasCalculatedSpectral = false;
     updateCalculateButtonStates();
     updateApplyButtonState();
     if (m_previewChk->isChecked() && m_previewChk->isEnabled()) {
@@ -633,7 +737,6 @@ void ColorCalibrationDialog::onCalculatePhotometricClicked() {
 
     auto img = std::get<RGBImagePtr>(elem);
     std::string catalog = m_catalogCombo->currentData().toString().toStdString();
-    std::string catalogPath = m_catalogPathEdit->text().toStdString();
     double matchRadius = m_photoMatchRadiusSpin->value();
     int maxCatalogStars = m_photoMaxCatalogStarsSpin->value();
     int maxImgStars = m_photoMaxImgStarsSpin->value();
@@ -643,7 +746,7 @@ void ColorCalibrationDialog::onCalculatePhotometricClicked() {
     m_pccStarMatches.clear();
 
     QApplication::setOverrideCursor(Qt::WaitCursor);
-    bool ok = ColorCalibrationAlgorithm::computePhotometricCalibration(img, m_rShift, m_gShift, m_bShift, m_rScale, m_gScale, m_bScale, infoMsg, catalog, catalogPath, matchRadius, maxCatalogStars, maxImgStars, minMag, maxMag, &m_pccStarMatches);
+    bool ok = ColorCalibrationAlgorithm::computePhotometricCalibration(img, m_rShift, m_gShift, m_bShift, m_rScale, m_gScale, m_bScale, infoMsg, catalog, "", matchRadius, maxCatalogStars, maxImgStars, minMag, maxMag, &m_pccStarMatches);
     QApplication::restoreOverrideCursor();
 
     if (ok) {
@@ -653,7 +756,6 @@ void ColorCalibrationDialog::onCalculatePhotometricClicked() {
         m_hasCalculatedPhoto = true;
         m_calcPhotoValid = true;
         m_calcPhotoCatalog = catalog;
-        m_calcPhotoCatalogPath = catalogPath;
         m_calcPhotoMatchRadius = matchRadius;
         m_calcPhotoMaxCatStars = maxCatalogStars;
         m_calcPhotoMaxImgStars = maxImgStars;
@@ -661,7 +763,7 @@ void ColorCalibrationDialog::onCalculatePhotometricClicked() {
         m_calcPhotoMaxMag = maxMag;
         updateCalculateButtonStates();
         updateApplyButtonState();
-        showPccResultsWindow(); // Pop up results scatter plot window immediately!
+        showPccResultsWindow();
         if (m_previewChk->isChecked() && m_previewChk->isEnabled()) {
             m_previewTimer->start(15);
         }
@@ -675,6 +777,80 @@ void ColorCalibrationDialog::onCalculatePhotometricClicked() {
     }
 }
 
+void ColorCalibrationDialog::onCalculateSpectralClicked() {
+    WorkspaceImageWindow* win = getActiveImageWindow();
+    if (!win) {
+        m_spectralStatusLabel->setText("No active workspace window selected.");
+        m_spectralStatusLabel->setStyleSheet("color: #f44336; font-weight: bold;");
+        m_hasCalculatedSpectral = false;
+        m_calcSpectralValid = false;
+        updateCalculateButtonStates();
+        updateApplyButtonState();
+        return;
+    }
+
+    std::string name = win->name().toStdString();
+    if (!m_workspace.contains(name)) return;
+
+    auto elem = m_workspace.getElement(name);
+    if (!std::holds_alternative<RGBImagePtr>(elem)) {
+        m_spectralStatusLabel->setText("Spectral Color Calibration requires an RGB Image.");
+        m_spectralStatusLabel->setStyleSheet("color: #f44336; font-weight: bold;");
+        m_hasCalculatedSpectral = false;
+        m_calcSpectralValid = false;
+        updateCalculateButtonStates();
+        updateApplyButtonState();
+        return;
+    }
+
+    auto img = std::get<RGBImagePtr>(elem);
+    std::string catalog = m_spectralCatalogCombo->currentData().toString().toStdString();
+    double matchRadius = m_spectralMatchRadiusSpin->value();
+    int maxCatalogStars = m_spectralMaxCatalogStarsSpin->value();
+    int maxImgStars = m_spectralMaxImgStarsSpin->value();
+    double minMag = m_spectralMinMagSpin->value();
+    double maxMag = m_spectralMaxMagSpin->value();
+    std::string sensor = m_spectralSensorCombo->currentData().toString().toStdString();
+    std::string filter = m_spectralFilterCombo->currentData().toString().toStdString();
+    std::string whiteRef = m_spectralWhiteRefCombo->currentData().toString().toStdString();
+    std::string infoMsg;
+    m_pccStarMatches.clear();
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    bool ok = ColorCalibrationAlgorithm::computeSpectralCalibration(img, m_rShift, m_gShift, m_bShift, m_rScale, m_gScale, m_bScale, infoMsg, catalog, matchRadius, maxCatalogStars, maxImgStars, minMag, maxMag, sensor, filter, whiteRef, &m_pccStarMatches);
+    QApplication::restoreOverrideCursor();
+
+    if (ok) {
+        syncUiFromValues();
+        m_spectralStatusLabel->setText(QString::fromStdString(infoMsg));
+        m_spectralStatusLabel->setStyleSheet("color: #4caf50; font-weight: bold;");
+        m_hasCalculatedSpectral = true;
+        m_calcSpectralValid = true;
+        m_calcSpectralCatalog = catalog;
+        m_calcSpectralMatchRadius = matchRadius;
+        m_calcSpectralMaxCatStars = maxCatalogStars;
+        m_calcSpectralMaxImgStars = maxImgStars;
+        m_calcSpectralMinMag = minMag;
+        m_calcSpectralMaxMag = maxMag;
+        m_calcSpectralSensor = sensor;
+        m_calcSpectralFilter = filter;
+        m_calcSpectralWhiteRef = whiteRef;
+        updateCalculateButtonStates();
+        updateApplyButtonState();
+        showPccResultsWindow();
+        if (m_previewChk->isChecked() && m_previewChk->isEnabled()) {
+            m_previewTimer->start(15);
+        }
+    } else {
+        m_spectralStatusLabel->setText(QString::fromStdString(infoMsg));
+        m_spectralStatusLabel->setStyleSheet("color: #f44336; font-weight: bold;");
+        m_hasCalculatedSpectral = false;
+        m_calcSpectralValid = false;
+        updateCalculateButtonStates();
+        updateApplyButtonState();
+    }
+}
+
 void ColorCalibrationDialog::onPlatesolveClicked() {
     WorkspaceArea* area = findWorkspaceArea();
     if (area) {
@@ -682,15 +858,6 @@ void ColorCalibrationDialog::onPlatesolveClicked() {
         if (mainWin) {
             mainWin->onOpenPlatesolve();
         }
-    }
-}
-
-void ColorCalibrationDialog::onBrowseCatalogClicked() {
-    QString filter = "Catalog Files (*.dat *.csv *.txt *.cat);;All Files (*.*)";
-    QString path = QFileDialog::getOpenFileName(this, "Select Local Catalog File", "", filter);
-    if (!path.isEmpty()) {
-        m_catalogPathEdit->setText(path);
-        m_catalogCombo->setCurrentIndex(m_catalogCombo->findData("local"));
     }
 }
 
@@ -769,8 +936,10 @@ std::map<std::string, std::string> ColorCalibrationDialog::getConfig() const {
     cfg["output_name"] = targetName;
 
     std::string mode = "automatic";
-    if (m_tabWidget->currentIndex() == 1) mode = "photometric";
-    else if (m_tabWidget->currentIndex() == 2) mode = "manual";
+    int currentIdx = m_tabWidget->currentIndex();
+    if (currentIdx == 1) mode = "photometric";
+    else if (currentIdx == 2) mode = "spectral";
+    else if (currentIdx == 3) mode = "manual";
 
     cfg["mode"] = mode;
     cfg["r_shift"] = std::to_string(m_rShift);
@@ -785,14 +954,25 @@ std::map<std::string, std::string> ColorCalibrationDialog::getConfig() const {
 
     cfg["min_snr"] = std::to_string(m_autoMinSnrSpin->value());
     cfg["max_stars"] = std::to_string(m_autoMaxStarsSpin->value());
-    cfg["max_catalog_stars"] = std::to_string(m_photoMaxCatalogStarsSpin->value());
-    cfg["max_img_stars"] = std::to_string(m_photoMaxImgStarsSpin->value());
 
-    cfg["catalog"] = m_catalogCombo->currentData().toString().toStdString();
-    cfg["catalog_path"] = m_catalogPathEdit->text().toStdString();
-    cfg["match_radius"] = std::to_string(m_photoMatchRadiusSpin->value());
-    cfg["min_mag"] = std::to_string(m_photoMinMagSpin->value());
-    cfg["max_mag"] = std::to_string(m_photoMaxMagSpin->value());
+    if (currentIdx == 2) {
+        cfg["catalog"] = m_spectralCatalogCombo->currentData().toString().toStdString();
+        cfg["match_radius"] = std::to_string(m_spectralMatchRadiusSpin->value());
+        cfg["max_catalog_stars"] = std::to_string(m_spectralMaxCatalogStarsSpin->value());
+        cfg["max_img_stars"] = std::to_string(m_spectralMaxImgStarsSpin->value());
+        cfg["min_mag"] = std::to_string(m_spectralMinMagSpin->value());
+        cfg["max_mag"] = std::to_string(m_spectralMaxMagSpin->value());
+        cfg["sensor_profile"] = m_spectralSensorCombo->currentData().toString().toStdString();
+        cfg["filter_profile"] = m_spectralFilterCombo->currentData().toString().toStdString();
+        cfg["white_ref_profile"] = m_spectralWhiteRefCombo->currentData().toString().toStdString();
+    } else {
+        cfg["catalog"] = m_catalogCombo->currentData().toString().toStdString();
+        cfg["match_radius"] = std::to_string(m_photoMatchRadiusSpin->value());
+        cfg["max_catalog_stars"] = std::to_string(m_photoMaxCatalogStarsSpin->value());
+        cfg["max_img_stars"] = std::to_string(m_photoMaxImgStarsSpin->value());
+        cfg["min_mag"] = std::to_string(m_photoMinMagSpin->value());
+        cfg["max_mag"] = std::to_string(m_photoMaxMagSpin->value());
+    }
 
     return cfg;
 }
@@ -808,8 +988,10 @@ void ColorCalibrationDialog::onResetClicked() {
     m_rScale = 1.0; m_gScale = 1.0; m_bScale = 1.0;
     m_hasCalculatedAuto = false;
     m_hasCalculatedPhoto = false;
+    m_hasCalculatedSpectral = false;
     m_calcAutoValid = false;
     m_calcPhotoValid = false;
+    m_calcSpectralValid = false;
     m_preserveBgChk->setChecked(true);
     m_autoMinSnrSpin->setValue(5.0);
     m_autoMaxStarsSpin->setValue(500);
@@ -818,6 +1000,11 @@ void ColorCalibrationDialog::onResetClicked() {
     m_photoMaxImgStarsSpin->setValue(2000);
     m_photoMinMagSpin->setValue(8.0);
     m_photoMaxMagSpin->setValue(16.0);
+    m_spectralMatchRadiusSpin->setValue(5.0);
+    m_spectralMaxCatalogStarsSpin->setValue(2000);
+    m_spectralMaxImgStarsSpin->setValue(2000);
+    m_spectralMinMagSpin->setValue(8.0);
+    m_spectralMaxMagSpin->setValue(16.0);
     syncUiFromValues();
     updateCalculateButtonStates();
     updateApplyButtonState();
@@ -845,12 +1032,20 @@ QJsonObject ColorCalibrationDialog::serializeState() const {
     obj["min_snr"] = m_autoMinSnrSpin->value();
     obj["auto_max_stars"] = m_autoMaxStarsSpin->value();
     obj["catalog_index"] = m_catalogCombo->currentIndex();
-    obj["catalog_path"] = m_catalogPathEdit->text();
     obj["match_radius"] = m_photoMatchRadiusSpin->value();
     obj["photo_max_catalog_stars"] = m_photoMaxCatalogStarsSpin->value();
     obj["photo_max_img_stars"] = m_photoMaxImgStarsSpin->value();
     obj["min_mag"] = m_photoMinMagSpin->value();
     obj["max_mag"] = m_photoMaxMagSpin->value();
+    obj["spectral_catalog_index"] = m_spectralCatalogCombo->currentIndex();
+    obj["spectral_match_radius"] = m_spectralMatchRadiusSpin->value();
+    obj["spectral_max_catalog_stars"] = m_spectralMaxCatalogStarsSpin->value();
+    obj["spectral_max_img_stars"] = m_spectralMaxImgStarsSpin->value();
+    obj["spectral_min_mag"] = m_spectralMinMagSpin->value();
+    obj["spectral_max_mag"] = m_spectralMaxMagSpin->value();
+    obj["spectral_sensor_index"] = m_spectralSensorCombo->currentIndex();
+    obj["spectral_filter_index"] = m_spectralFilterCombo->currentIndex();
+    obj["spectral_white_ref_index"] = m_spectralWhiteRefCombo->currentIndex();
     obj["preview"] = m_previewChk->isChecked();
     return obj;
 }
@@ -867,17 +1062,18 @@ void ColorCalibrationDialog::restoreState(const QJsonObject& obj) {
     if (obj.contains("min_snr")) m_autoMinSnrSpin->setValue(obj["min_snr"].toDouble());
     if (obj.contains("auto_max_stars")) m_autoMaxStarsSpin->setValue(obj["auto_max_stars"].toInt());
     if (obj.contains("catalog_index")) m_catalogCombo->setCurrentIndex(obj["catalog_index"].toInt());
-    if (obj.contains("catalog_path")) m_catalogPathEdit->setText(obj["catalog_path"].toString());
     if (obj.contains("match_radius")) m_photoMatchRadiusSpin->setValue(obj["match_radius"].toDouble());
     if (obj.contains("photo_max_catalog_stars")) m_photoMaxCatalogStarsSpin->setValue(obj["photo_max_catalog_stars"].toInt());
     if (obj.contains("photo_max_img_stars")) m_photoMaxImgStarsSpin->setValue(obj["photo_max_img_stars"].toInt());
-    // Legacy: restore from old single field if new fields absent
-    if (!obj.contains("photo_max_catalog_stars") && obj.contains("photo_max_stars")) {
-        m_photoMaxCatalogStarsSpin->setValue(obj["photo_max_stars"].toInt());
-        m_photoMaxImgStarsSpin->setValue(obj["photo_max_stars"].toInt());
-    }
-    if (obj.contains("min_mag")) m_photoMinMagSpin->setValue(obj["min_mag"].toDouble());
-    if (obj.contains("max_mag")) m_photoMaxMagSpin->setValue(obj["max_mag"].toDouble());
+    if (obj.contains("spectral_catalog_index")) m_spectralCatalogCombo->setCurrentIndex(obj["spectral_catalog_index"].toInt());
+    if (obj.contains("spectral_match_radius")) m_spectralMatchRadiusSpin->setValue(obj["spectral_match_radius"].toDouble());
+    if (obj.contains("spectral_max_catalog_stars")) m_spectralMaxCatalogStarsSpin->setValue(obj["spectral_max_catalog_stars"].toInt());
+    if (obj.contains("spectral_max_img_stars")) m_spectralMaxImgStarsSpin->setValue(obj["spectral_max_img_stars"].toInt());
+    if (obj.contains("spectral_min_mag")) m_spectralMinMagSpin->setValue(obj["spectral_min_mag"].toDouble());
+    if (obj.contains("spectral_max_mag")) m_spectralMaxMagSpin->setValue(obj["spectral_max_mag"].toDouble());
+    if (obj.contains("spectral_sensor_index")) m_spectralSensorCombo->setCurrentIndex(obj["spectral_sensor_index"].toInt());
+    if (obj.contains("spectral_filter_index")) m_spectralFilterCombo->setCurrentIndex(obj["spectral_filter_index"].toInt());
+    if (obj.contains("spectral_white_ref_index")) m_spectralWhiteRefCombo->setCurrentIndex(obj["spectral_white_ref_index"].toInt());
     if (obj.contains("preview")) m_previewChk->setChecked(obj["preview"].toBool());
 
     syncUiFromValues();

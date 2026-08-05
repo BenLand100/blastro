@@ -21,6 +21,7 @@
 #include "core/MathUtils.h"
 #include "core/WorkspaceRegistry.h"
 #include "core/Logger.h"
+#include "core/Preferences.h"
 #include <QProcess>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -62,6 +63,61 @@ bool ColorCalibrationAlgorithm::pixelToSky(double px, double py,
                                             const ImageMetadata& meta,
                                             int width, int height,
                                             double& ra, double& dec) {
+    auto getDouble = [&](const std::string& key, double& outVal) {
+        auto it = meta.fitsKeywords.find(key);
+        if (it != meta.fitsKeywords.end()) {
+            try { outVal = std::stod(it->second); return true; } catch (...) {}
+        }
+        return false;
+    };
+
+    double crval1 = meta.wcsRaCenter;
+    double crval2 = meta.wcsDecCenter;
+    double crpix1 = width / 2.0;
+    double crpix2 = height / 2.0;
+    getDouble("CRPIX1", crpix1);
+    getDouble("CRPIX2", crpix2);
+
+    double cd11 = 0.0, cd12 = 0.0, cd21 = 0.0, cd22 = 0.0;
+    bool hasCD = getDouble("CD1_1", cd11) && getDouble("CD1_2", cd12) &&
+                 getDouble("CD2_1", cd21) && getDouble("CD2_2", cd22);
+
+    if (hasCD) {
+        double dx = px - crpix1;
+        double dy = py - crpix2;
+        double xiDeg  = cd11 * dx + cd12 * dy;
+        double etaDeg = cd21 * dx + cd22 * dy;
+
+        double radConv = 3.14159265358979323846 / 180.0;
+        double xi = xiDeg * radConv;
+        double eta = etaDeg * radConv;
+        double ra0 = crval1 * radConv;
+        double dec0 = crval2 * radConv;
+
+        double r = std::sqrt(xi * xi + eta * eta);
+        if (r < 1e-10) {
+            ra = crval1;
+            dec = crval2;
+            return true;
+        }
+
+        double sinDec0 = std::sin(dec0);
+        double cosDec0 = std::cos(dec0);
+        double atanR = std::atan(r);
+        double sinAtanR = std::sin(atanR);
+        double cosAtanR = std::cos(atanR);
+
+        double decRad = std::asin(cosAtanR * sinDec0 + (eta * sinAtanR * cosDec0) / r);
+        double raRad = ra0 + std::atan2(xi * sinAtanR, r * cosDec0 * cosAtanR - eta * sinDec0 * sinAtanR);
+
+        ra = raRad / radConv;
+        dec = decRad / radConv;
+
+        while (ra < 0.0) ra += 360.0;
+        while (ra >= 360.0) ra -= 360.0;
+        return true;
+    }
+
     double cx = width  / 2.0;
     double cy = height / 2.0;
     double dx = px - cx;
@@ -82,10 +138,11 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
         const std::string& catalog, const std::string& catalogPath,
         std::string& infoMsg, int maxStars, double minMag, double maxMag) {
     std::vector<CatalogStar> result;
-    if (!catalogPath.empty()) { infoMsg = "Local catalog path not yet supported."; return result; }
+    (void)catalogPath;
 
-    QString vizierUrl, adql;
-    double qRadius = std::min(0.5, radiusDeg);
+    std::string primaryUrl, backupUrl;
+    QString adql;
+    double qRadius = std::min(5.0, std::max(0.1, radiusDeg));
     if (catalog == "gaia_dr3") {
         adql = QString(
             "SELECT TOP %1 RA_ICRS,DE_ICRS,Gmag,BPmag,RPmag "
@@ -95,7 +152,8 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
             "ORDER BY Gmag ASC")
             .arg(maxStars).arg(raCenter,0,'f',6).arg(decCenter,0,'f',6)
             .arg(qRadius,0,'f',6).arg(minMag,0,'f',2).arg(maxMag,0,'f',2);
-        vizierUrl = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
+        primaryUrl = Preferences::instance().getGaiaPrimaryUrl();
+        backupUrl  = Preferences::instance().getGaiaBackupUrl();
     } else if (catalog == "apass") {
         adql = QString(
             "SELECT TOP %1 RAJ2000,DEJ2000,Vmag,Bmag,\"r'mag\" FROM \"II/336/apass9\" "
@@ -103,88 +161,103 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
             "AND Vmag>%5 AND Vmag<%6 ORDER BY Vmag ASC")
             .arg(maxStars).arg(raCenter,0,'f',6).arg(decCenter,0,'f',6)
             .arg(qRadius,0,'f',6).arg(minMag,0,'f',2).arg(maxMag,0,'f',2);
-        vizierUrl = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
+        primaryUrl = Preferences::instance().getApassPrimaryUrl();
+        backupUrl  = Preferences::instance().getApassBackupUrl();
     } else {
-        infoMsg = "Unknown catalog: " + catalog; return result;
-    }
-    QStringList args;
-    args << "-s" << "-m" << "60"
-         << "--data-urlencode" << ("QUERY=" + adql)
-         << "-d" << "REQUEST=doQuery&LANG=ADQL&FORMAT=json&VERSION=1.0"
-         << vizierUrl;
-    QProcess proc;
-    proc.start("curl", args);
-    if (!proc.waitForFinished(70000)) { infoMsg = "Catalog query timed out."; return result; }
-    QByteArray raw = proc.readAllStandardOutput();
-    if (raw.isEmpty()) {
-        infoMsg = "Catalog query returned no response (Network or service unavailable).";
+        infoMsg = "Unknown catalog: " + catalog;
         return result;
     }
-    QJsonParseError parseErr;
-    QJsonDocument doc = QJsonDocument::fromJson(raw, &parseErr);
-    if (doc.isNull() || !doc.isObject()) {
-        QString rawStr = QString::fromUtf8(raw);
-        int infoIdx = rawStr.indexOf("<INFO");
-        if (infoIdx != -1) {
-            int endIdx = rawStr.indexOf("</INFO>", infoIdx);
-            if (endIdx != -1) {
-                infoMsg = "Catalog service error: " + rawStr.mid(infoIdx, endIdx - infoIdx + 7).toStdString();
-                return result;
+
+    std::vector<std::string> urlsToTry;
+    if (!primaryUrl.empty()) urlsToTry.push_back(primaryUrl);
+    if (!backupUrl.empty() && backupUrl != primaryUrl) urlsToTry.push_back(backupUrl);
+    if (urlsToTry.empty()) {
+        urlsToTry.push_back("https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync");
+    }
+
+    for (size_t urlIdx = 0; urlIdx < urlsToTry.size(); ++urlIdx) {
+        const std::string& vizierUrl = urlsToTry[urlIdx];
+        QStringList args;
+        args << "-s" << "-m" << "60"
+             << "--data-urlencode" << ("QUERY=" + adql)
+             << "-d" << "REQUEST=doQuery&LANG=ADQL&FORMAT=json&VERSION=1.0"
+             << QString::fromStdString(vizierUrl);
+        QProcess proc;
+        proc.start("curl", args);
+        if (!proc.waitForFinished(70000)) {
+            if (urlIdx + 1 < urlsToTry.size()) continue;
+            infoMsg = "Catalog query timed out.";
+            return result;
+        }
+        QByteArray raw = proc.readAllStandardOutput();
+        if (raw.isEmpty()) {
+            if (urlIdx + 1 < urlsToTry.size()) continue;
+            infoMsg = "Catalog query returned no response (Network or service unavailable).";
+            return result;
+        }
+        QJsonParseError parseErr;
+        QJsonDocument doc = QJsonDocument::fromJson(raw, &parseErr);
+        if (doc.isNull() || !doc.isObject()) {
+            if (urlIdx + 1 < urlsToTry.size()) continue;
+            infoMsg = "Failed to parse catalog TAP response.";
+            return result;
+        }
+        QJsonObject root = doc.object();
+        if (!root.contains("data") || !root["data"].isArray()) {
+            if (urlIdx + 1 < urlsToTry.size()) continue;
+            infoMsg = "Catalog response missing data array.";
+            return result;
+        }
+        QJsonArray cols = root["metadata"].toArray();
+        QJsonArray data = root["data"].toArray();
+        if (catalog == "gaia_dr3") {
+            int iRa=-1,iDec=-1,iG=-1,iBP=-1,iRP=-1;
+            for (int i=0;i<cols.size();++i) {
+                QString nm=cols[i].toObject()["name"].toString();
+                if(nm=="ra"||nm=="RA_ICRS")iRa=i; else if(nm=="dec"||nm=="DE_ICRS")iDec=i;
+                else if(nm=="phot_g_mean_mag"||nm=="Gmag")iG=i;
+                else if(nm=="phot_bp_mean_mag"||nm=="BPmag")iBP=i;
+                else if(nm=="phot_rp_mean_mag"||nm=="RPmag")iRP=i;
+            }
+            if(iRa<0||iDec<0||iG<0){
+                if (urlIdx + 1 < urlsToTry.size()) continue;
+                infoMsg="Unexpected Gaia DR3 column layout."; return result;
+            }
+            for(const auto& row:data){
+                QJsonArray r=row.toArray();
+                CatalogStar cs;
+                cs.ra=r[iRa].toDouble(); cs.dec=r[iDec].toDouble(); cs.gMag=r[iG].toDouble();
+                cs.bpMag=(iBP>=0&&!r[iBP].isNull())?r[iBP].toDouble():cs.gMag;
+                cs.rpMag=(iRP>=0&&!r[iRP].isNull())?r[iRP].toDouble():cs.gMag;
+                result.push_back(cs);
+            }
+        } else {
+            int iRa=-1,iDec=-1,iV=-1,iB=-1,iR=-1;
+            for(int i=0;i<cols.size();++i){
+                QString nm=cols[i].toObject()["name"].toString();
+                if(nm=="RAJ2000")iRa=i; else if(nm=="DEJ2000")iDec=i;
+                else if(nm=="Vmag")iV=i; else if(nm=="Bmag")iB=i; else if(nm=="r_mag"||nm=="r'mag")iR=i;
+            }
+            if(iRa<0||iDec<0||iV<0){
+                if (urlIdx + 1 < urlsToTry.size()) continue;
+                infoMsg="Unexpected APASS column layout."; return result;
+            }
+            for(const auto& row:data){
+                QJsonArray r=row.toArray();
+                CatalogStar cs;
+                cs.ra=r[iRa].toDouble(); cs.dec=r[iDec].toDouble(); cs.gMag=r[iV].toDouble();
+                cs.bpMag=(iB>=0&&!r[iB].isNull())?r[iB].toDouble():cs.gMag;
+                cs.rpMag=(iR>=0&&!r[iR].isNull())?r[iR].toDouble():cs.gMag;
+                result.push_back(cs);
             }
         }
-        infoMsg = "Failed to parse catalog TAP response: " + parseErr.errorString().toStdString();
-        return result;
-    }
-    QJsonObject root = doc.object();
-    if (!root.contains("data") || !root["data"].isArray()) {
-        if (root.contains("errors")) {
-            infoMsg = "Catalog service error: " + root["errors"].toArray().at(0).toString().toStdString();
-        } else {
-            infoMsg = "Catalog response missing data array.";
-        }
-        return result;
-    }
-    QJsonArray  cols = root["metadata"].toArray();
-    QJsonArray  data = root["data"].toArray();
-    if (catalog == "gaia_dr3") {
-        int iRa=-1,iDec=-1,iG=-1,iBP=-1,iRP=-1;
-        for (int i=0;i<cols.size();++i) {
-            QString nm=cols[i].toObject()["name"].toString();
-            if(nm=="ra"||nm=="RA_ICRS")iRa=i; else if(nm=="dec"||nm=="DE_ICRS")iDec=i;
-            else if(nm=="phot_g_mean_mag"||nm=="Gmag")iG=i;
-            else if(nm=="phot_bp_mean_mag"||nm=="BPmag")iBP=i;
-            else if(nm=="phot_rp_mean_mag"||nm=="RPmag")iRP=i;
-        }
-        if(iRa<0||iDec<0||iG<0){infoMsg="Unexpected Gaia DR3 column layout.";return result;}
-        for(const auto& row:data){
-            QJsonArray r=row.toArray();
-            CatalogStar cs;
-            cs.ra=r[iRa].toDouble(); cs.dec=r[iDec].toDouble(); cs.gMag=r[iG].toDouble();
-            cs.bpMag=(iBP>=0&&!r[iBP].isNull())?r[iBP].toDouble():cs.gMag;
-            cs.rpMag=(iRP>=0&&!r[iRP].isNull())?r[iRP].toDouble():cs.gMag;
-            result.push_back(cs);
-        }
-    } else {
-        int iRa=-1,iDec=-1,iV=-1,iB=-1,iR=-1;
-        for(int i=0;i<cols.size();++i){
-            QString nm=cols[i].toObject()["name"].toString();
-            if(nm=="RAJ2000")iRa=i; else if(nm=="DEJ2000")iDec=i;
-            else if(nm=="Vmag")iV=i; else if(nm=="Bmag")iB=i; else if(nm=="r_mag"||nm=="r'mag")iR=i;
-        }
-        if(iRa<0||iDec<0||iV<0){infoMsg="Unexpected APASS column layout.";return result;}
-        for(const auto& row:data){
-            QJsonArray r=row.toArray();
-            CatalogStar cs;
-            cs.ra=r[iRa].toDouble(); cs.dec=r[iDec].toDouble(); cs.gMag=r[iV].toDouble();
-            cs.bpMag=(iB>=0&&!r[iB].isNull())?r[iB].toDouble():cs.gMag;
-            cs.rpMag=(iR>=0&&!r[iR].isNull())?r[iR].toDouble():cs.gMag;
-            result.push_back(cs);
+        if (!result.empty()) {
+            return result;
         }
     }
     if (result.empty()) {
         infoMsg = "No catalog stars matched criteria in search radius.";
     }
-    return result;
     return result;
 }
 
@@ -377,10 +450,13 @@ bool ColorCalibrationAlgorithm::computePhotometricCalibration(RGBImagePtr src,
         }
     }
 
+    double centerRa = meta.wcsRaCenter, centerDec = meta.wcsDecCenter;
+    pixelToSky(w / 2.0, h / 2.0, meta, w, h, centerRa, centerDec);
+
     double radiusDeg = (std::max(w, h) * (meta.wcsPixelScale > 0 ? meta.wcsPixelScale : 1.0)) / 3600.0 * 0.7;
     if (radiusDeg < 0.1) radiusDeg = 0.5;
 
-    std::vector<CatalogStar> catStars = fetchCatalogStars(meta.wcsRaCenter, meta.wcsDecCenter, radiusDeg, catalog, catalogPath, infoMsg, maxCatalogStars, minMag, maxMag);
+    std::vector<CatalogStar> catStars = fetchCatalogStars(centerRa, centerDec, radiusDeg, catalog, catalogPath, infoMsg, maxCatalogStars, minMag, maxMag);
     if (catStars.empty()) {
         return false;
     }
@@ -720,6 +796,312 @@ bool ColorCalibrationAlgorithm::computePhotometricCalibration(RGBImagePtr src,
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// computeSpectralCalibration (SPCC)
+// ─────────────────────────────────────────────────────────────────────────────
+
+static double getSensorQEProfile(const std::string& sensor, double lambdaNm) {
+    if (sensor == "imx294") {
+        double mu = 535.0, sig = 85.0;
+        return 0.82 * std::exp(-0.5 * std::pow((lambdaNm - mu)/sig, 2));
+    } else if (sensor == "kaf8300") {
+        double mu = 550.0, sig = 70.0;
+        return 0.58 * std::exp(-0.5 * std::pow((lambdaNm - mu)/sig, 2));
+    } else if (sensor == "flat") {
+        return 1.0;
+    }
+    // Default: imx571 (BSI CMOS)
+    double mu = 530.0, sig = 95.0;
+    return 0.90 * std::exp(-0.5 * std::pow((lambdaNm - mu)/sig, 2));
+}
+
+static double getFilterTransmissionProfile(const std::string& filter, int channel, double lambdaNm) {
+    if (filter == "astrodon_lrgb") {
+        if (channel == 0) return (lambdaNm >= 595.0 && lambdaNm <= 710.0) ? 0.96 : 0.0;
+        if (channel == 1) return (lambdaNm >= 495.0 && lambdaNm <= 575.0) ? 0.95 : 0.0;
+        if (channel == 2) return (lambdaNm >= 390.0 && lambdaNm <= 510.0) ? 0.95 : 0.0;
+    } else if (filter == "optolong_lrgb") {
+        if (channel == 0) return (lambdaNm >= 605.0 && lambdaNm <= 700.0) ? 0.92 : 0.0;
+        if (channel == 1) return (lambdaNm >= 500.0 && lambdaNm <= 570.0) ? 0.93 : 0.0;
+        if (channel == 2) return (lambdaNm >= 400.0 && lambdaNm <= 500.0) ? 0.93 : 0.0;
+    } else if (filter == "zwo_lrgb") {
+        if (channel == 0) return (lambdaNm >= 600.0 && lambdaNm <= 700.0) ? 0.90 : 0.0;
+        if (channel == 1) return (lambdaNm >= 500.0 && lambdaNm <= 580.0) ? 0.90 : 0.0;
+        if (channel == 2) return (lambdaNm >= 400.0 && lambdaNm <= 510.0) ? 0.90 : 0.0;
+    } else if (filter == "antlia_lrgb") {
+        if (channel == 0) return (lambdaNm >= 600.0 && lambdaNm <= 710.0) ? 0.95 : 0.0;
+        if (channel == 1) return (lambdaNm >= 500.0 && lambdaNm <= 580.0) ? 0.95 : 0.0;
+        if (channel == 2) return (lambdaNm >= 400.0 && lambdaNm <= 505.0) ? 0.95 : 0.0;
+    } else if (filter == "boxcar") {
+        if (channel == 0) return (lambdaNm >= 600.0 && lambdaNm <= 700.0) ? 1.0 : 0.0;
+        if (channel == 1) return (lambdaNm >= 500.0 && lambdaNm <= 600.0) ? 1.0 : 0.0;
+        if (channel == 2) return (lambdaNm >= 400.0 && lambdaNm <= 500.0) ? 1.0 : 0.0;
+    }
+    // Default: baader_lrgb
+    if (channel == 0) return (lambdaNm >= 590.0 && lambdaNm <= 690.0) ? 0.95 : 0.0;
+    if (channel == 1) return (lambdaNm >= 490.0 && lambdaNm <= 580.0) ? 0.95 : 0.0;
+    if (channel == 2) return (lambdaNm >= 400.0 && lambdaNm <= 510.0) ? 0.95 : 0.0;
+    return 0.0;
+}
+
+static double getWhiteReferenceSedProfile(const std::string& whiteRef, double lambdaNm) {
+    if (whiteRef == "g2v") {
+        double T = 5778.0;
+        double lamM = lambdaNm * 1e-9;
+        return 1.0 / (std::pow(lamM, 5) * (std::exp(1.438777e-2 / (lamM * T)) - 1.0));
+    } else if (whiteRef == "equal_energy") {
+        return 1.0;
+    }
+    // Default: avg_spiral
+    double T = 5500.0;
+    double lamM = lambdaNm * 1e-9;
+    return 1.0 / (std::pow(lamM, 5) * (std::exp(1.438777e-2 / (lamM * T)) - 1.0));
+}
+
+static double planckSedProfile(double lambdaNm, double tempK) {
+    double lamM = lambdaNm * 1e-9;
+    return 1.0 / (std::pow(lamM, 5) * (std::exp(1.438777e-2 / (lamM * tempK)) - 1.0));
+}
+
+bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
+                                                            double& rShift, double& gShift, double& bShift,
+                                                            double& rScale, double& gScale, double& bScale,
+                                                            std::string& infoMsg,
+                                                            const std::string& catalog,
+                                                            double matchRadiusArcsec,
+                                                            int maxCatalogStars,
+                                                            int maxImgStars,
+                                                            double minMag,
+                                                            double maxMag,
+                                                            const std::string& sensorProfile,
+                                                            const std::string& filterProfile,
+                                                            const std::string& whiteRefProfile,
+                                                            std::vector<PCCStarMatch>* starMatches) {
+    if (!src) {
+        infoMsg = "Invalid RGB image.";
+        return false;
+    }
+
+    ImageMetadata meta = src->metadata();
+    if (!meta.wcsSolved) {
+        infoMsg = "Image is not platesolved. Please run Platesolving first.";
+        return false;
+    }
+
+    computeBackgroundOffsets(src, rShift, gShift, bShift);
+
+    int w = src->width();
+    int h = src->height();
+    auto lum = std::make_shared<GrayscaleImage>(w, h);
+    const float* rData = src->r()->buffer()->data();
+    const float* gData = src->g()->buffer()->data();
+    const float* bData = src->b()->buffer()->data();
+    float* lumData = lum->buffer()->data();
+
+    size_t numPixels = static_cast<size_t>(w) * h;
+    #pragma omp parallel for schedule(static)
+    for (size_t i = 0; i < numPixels; ++i) {
+        lumData[i] = 0.2126f * rData[i] + 0.7152f * gData[i] + 0.0722f * bData[i];
+    }
+
+    GrayscaleImagePtr lumProc = lum;
+    double scaleFactor = 1.0;
+    if (w > 2000 || h > 2000) {
+        scaleFactor = 2.0;
+        lumProc = downsample2x(lum);
+    }
+
+    std::vector<Star> imgStars = StarFinder::findStars(lumProc, maxImgStars, 5.0, "adaptive", 8, 1.5, 0.85, maxImgStars / 2);
+    if (imgStars.empty()) {
+        infoMsg = "No stars detected in target image.";
+        return false;
+    }
+
+    if (scaleFactor > 1.0) {
+        for (auto& st : imgStars) {
+            st.x = st.x * scaleFactor + 0.5;
+            st.y = st.y * scaleFactor + 0.5;
+            st.fwhm *= scaleFactor;
+        }
+    }
+
+    double centerRa = meta.wcsRaCenter, centerDec = meta.wcsDecCenter;
+    pixelToSky(w / 2.0, h / 2.0, meta, w, h, centerRa, centerDec);
+
+    double radiusDeg = (std::max(w, h) * (meta.wcsPixelScale > 0 ? meta.wcsPixelScale : 1.0)) / 3600.0 * 0.7;
+    if (radiusDeg < 0.1) radiusDeg = 0.5;
+
+    std::vector<CatalogStar> catStars = fetchCatalogStars(centerRa, centerDec, radiusDeg, catalog, "", infoMsg, maxCatalogStars, minMag, maxMag);
+    if (catStars.empty()) {
+        return false;
+    }
+
+    // Integrate White Reference SED across response curves
+    double whiteIntR = 0.0, whiteIntG = 0.0, whiteIntB = 0.0;
+    for (double lam = 380.0; lam <= 750.0; lam += 2.0) {
+        double qe = getSensorQEProfile(sensorProfile, lam);
+        double wSed = getWhiteReferenceSedProfile(whiteRefProfile, lam);
+        double tR = getFilterTransmissionProfile(filterProfile, 0, lam);
+        double tG = getFilterTransmissionProfile(filterProfile, 1, lam);
+        double tB = getFilterTransmissionProfile(filterProfile, 2, lam);
+        whiteIntR += wSed * qe * tR;
+        whiteIntG += wSed * qe * tG;
+        whiteIntB += wSed * qe * tB;
+    }
+    if (whiteIntG <= 1e-12) whiteIntG = 1.0;
+    if (whiteIntR <= 1e-12) whiteIntR = 1.0;
+    if (whiteIntB <= 1e-12) whiteIntB = 1.0;
+
+    double whiteNormR = whiteIntR / whiteIntG;
+    double whiteNormB = whiteIntB / whiteIntG;
+
+    // Cross-match image stars with catalog stars & calculate synthetic SED integrals
+    struct SpccMatch {
+        double obsR = 0.0;
+        double obsG = 0.0;
+        double obsB = 0.0;
+        double synR = 0.0;
+        double synG = 0.0;
+        double synB = 0.0;
+        double catGMag = 0.0;
+    };
+
+    std::vector<SpccMatch> matches;
+    float rShiftF = static_cast<float>(rShift);
+    float gShiftF = static_cast<float>(gShift);
+    float bShiftF = static_cast<float>(bShift);
+
+    double matchRadiusDeg = std::max(45.0, matchRadiusArcsec) / 3600.0;
+
+    for (const auto& st : imgStars) {
+        double starRa = 0.0, starDec = 0.0;
+        if (!pixelToSky(st.x, st.y, meta, w, h, starRa, starDec)) continue;
+
+        double minDist = matchRadiusDeg;
+        const CatalogStar* bestCat = nullptr;
+
+        for (const auto& cat : catStars) {
+            double dRa = (cat.ra - starRa) * std::cos(starDec * 3.141592653589793 / 180.0);
+            double dDec = cat.dec - starDec;
+            double dist = std::sqrt(dRa * dRa + dDec * dDec);
+            if (dist < minDist) {
+                minDist = dist;
+                bestCat = &cat;
+            }
+        }
+
+        if (bestCat) {
+            int cx = static_cast<int>(std::round(st.x));
+            int cy = static_cast<int>(std::round(st.y));
+            int rad = std::max(2, static_cast<int>(std::ceil(st.fwhm * 1.5)));
+
+            if (cx - rad < 0 || cx + rad >= w || cy - rad < 0 || cy + rad >= h) continue;
+
+            double sumR = 0.0, sumG = 0.0, sumB = 0.0;
+            bool saturated = false;
+
+            for (int dy = -rad; dy <= rad; ++dy) {
+                for (int dx = -rad; dx <= rad; ++dx) {
+                    if (dx * dx + dy * dy > rad * rad) continue;
+                    size_t idx = static_cast<size_t>(cy + dy) * w + (cx + dx);
+
+                    float pR = rData[idx];
+                    float pG = gData[idx];
+                    float pB = bData[idx];
+
+                    if (pR > 0.95f || pG > 0.95f || pB > 0.95f) {
+                        saturated = true;
+                        break;
+                    }
+
+                    sumR += std::max(0.0f, pR - rShiftF);
+                    sumG += std::max(0.0f, pG - gShiftF);
+                    sumB += std::max(0.0f, pB - bShiftF);
+                }
+                if (saturated) break;
+            }
+
+            if (saturated || sumG < 1e-5 || sumR < 1e-5 || sumB < 1e-5) continue;
+
+            // Estimate star effective temperature from catalog color
+            double colorIdx = bestCat->bpMag - bestCat->rpMag;
+            // Ballesteros / Planck color-temperature relation
+            double teff = 4600.0 / (0.92 * colorIdx + 1.70) + 3000.0;
+            teff = std::clamp(teff, 2500.0, 30000.0);
+
+            // Compute synthetic flux for star using sensor QE + filter transmission
+            double synIntR = 0.0, synIntG = 0.0, synIntB = 0.0;
+            for (double lam = 380.0; lam <= 750.0; lam += 2.0) {
+                double qe = getSensorQEProfile(sensorProfile, lam);
+                double sSed = planckSedProfile(lam, teff);
+                synIntR += sSed * qe * getFilterTransmissionProfile(filterProfile, 0, lam);
+                synIntG += sSed * qe * getFilterTransmissionProfile(filterProfile, 1, lam);
+                synIntB += sSed * qe * getFilterTransmissionProfile(filterProfile, 2, lam);
+            }
+            if (synIntG <= 1e-12) synIntG = 1.0;
+
+            SpccMatch m;
+            m.obsR = sumR;
+            m.obsG = sumG;
+            m.obsB = sumB;
+            m.synR = (synIntR / synIntG) / whiteNormR;
+            m.synB = (synIntB / synIntG) / whiteNormB;
+            m.synG = 1.0;
+            m.catGMag = bestCat->gMag;
+            matches.push_back(m);
+        }
+    }
+
+    if (matches.size() < 3) {
+        infoMsg = "Insufficient matching unsaturated stars found for SPCC (" + std::to_string(matches.size()) + " matched).";
+        return false;
+    }
+
+    // Compute channel scale factors via robust median ratios
+    std::vector<double> rScaleRatios, bScaleRatios;
+    rScaleRatios.reserve(matches.size());
+    bScaleRatios.reserve(matches.size());
+
+    for (const auto& m : matches) {
+        double obsRatioR = m.obsR / m.obsG;
+        double obsRatioB = m.obsB / m.obsG;
+        if (m.synR > 1e-6 && obsRatioR > 1e-6) {
+            rScaleRatios.push_back(m.synR / obsRatioR);
+        }
+        if (m.synB > 1e-6 && obsRatioB > 1e-6) {
+            bScaleRatios.push_back(m.synB / obsRatioB);
+        }
+    }
+
+    if (rScaleRatios.empty() || bScaleRatios.empty()) {
+        infoMsg = "Failed to calculate SPCC channel gains.";
+        return false;
+    }
+
+    std::sort(rScaleRatios.begin(), rScaleRatios.end());
+    std::sort(bScaleRatios.begin(), bScaleRatios.end());
+
+    rScale = rScaleRatios[rScaleRatios.size() / 2];
+    gScale = 1.0;
+    bScale = bScaleRatios[bScaleRatios.size() / 2];
+
+    if (starMatches) {
+        starMatches->clear();
+        for (const auto& m : matches) {
+            PCCStarMatch sm;
+            sm.obsRG = m.obsR / m.obsG;
+            sm.obsBG = m.obsB / m.obsG;
+            sm.catRG = m.synR;
+            sm.catBG = m.synB;
+            sm.catGMag = m.catGMag;
+            starMatches->push_back(sm);
+        }
+    }
+
+    infoMsg = "SPCC calibration solved: " + std::to_string(matches.size()) + " stars matched using Sensor: " + sensorProfile + ", Filter: " + filterProfile + ", WhiteRef: " + whiteRefProfile + ".";
+    return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // execute()
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -787,7 +1169,7 @@ void ColorCalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
     if (mode == "automatic") {
         double minSnr = getDouble("min_snr", 5.0);
         int maxStars  = getInt("max_stars", 500);
-        if (!computeAutomaticCalibration(src, rShift, gShift, bShift, rScale, gScale, bScale)) {
+        if (!computeAutomaticCalibration(src, rShift, gShift, bShift, rScale, gScale, bScale, "median", "star_average", minSnr, maxStars)) {
             throw std::runtime_error("Automatic Color Calibration failed.");
         }
     } else if (mode == "photometric") {
@@ -801,6 +1183,20 @@ void ColorCalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
         std::string infoMsg;
         if (!computePhotometricCalibration(src, rShift, gShift, bShift, rScale, gScale, bScale, infoMsg, catalog, catalogPath, matchRadius, maxCatStars, maxImgStars, minMag, maxMag)) {
             throw std::runtime_error("Photometric Color Calibration failed: " + infoMsg);
+        }
+    } else if (mode == "spectral") {
+        std::string catalog     = getString("catalog", "gaia_dr3");
+        double matchRadius      = getDouble("match_radius", 5.0);
+        int maxCatStars         = getInt("max_catalog_stars", 2000);
+        int maxImgStars         = getInt("max_img_stars", 2000);
+        double minMag           = getDouble("min_mag", 8.0);
+        double maxMag           = getDouble("max_mag", 16.0);
+        std::string sensor      = getString("sensor_profile", "imx571");
+        std::string filter      = getString("filter_profile", "baader_lrgb");
+        std::string whiteRef    = getString("white_ref_profile", "avg_spiral");
+        std::string infoMsg;
+        if (!computeSpectralCalibration(src, rShift, gShift, bShift, rScale, gScale, bScale, infoMsg, catalog, matchRadius, maxCatStars, maxImgStars, minMag, maxMag, sensor, filter, whiteRef)) {
+            throw std::runtime_error("Spectral Color Calibration failed: " + infoMsg);
         }
     } else if (mode == "manual") {
         rShift = getDouble("r_shift", 0.0);

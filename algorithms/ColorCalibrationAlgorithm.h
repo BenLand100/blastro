@@ -87,6 +87,22 @@ public:
                                                double maxMag = 16.0,
                                                std::vector<PCCStarMatch>* starMatches = nullptr);
 
+    // Compute spectrophotometric color calibration (SPCC) using sensor QE + filter transmission profiles + white reference SED
+    static bool computeSpectralCalibration(RGBImagePtr src,
+                                            double& rShift, double& gShift, double& bShift,
+                                            double& rScale, double& gScale, double& bScale,
+                                            std::string& infoMsg,
+                                            const std::string& catalog = "gaia_dr3",
+                                            double matchRadiusArcsec = 5.0,
+                                            int maxCatalogStars = 500,
+                                            int maxImgStars = 500,
+                                            double minMag = 8.0,
+                                            double maxMag = 16.0,
+                                            const std::string& sensorProfile = "imx571",
+                                            const std::string& filterProfile = "baader_lrgb",
+                                            const std::string& whiteRefProfile = "avg_spiral",
+                                            std::vector<PCCStarMatch>* starMatches = nullptr);
+
     // Compute background offsets for R, G, B
     static void computeBackgroundOffsets(RGBImagePtr src,
                                           double& rShift, double& gShift, double& bShift,

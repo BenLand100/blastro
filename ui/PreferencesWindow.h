@@ -43,6 +43,7 @@ private slots:
     void onBrowseSolveField();
     void onAddRepo();
     void onRemoveRepo();
+    void onResetCatalogMirrors();
 
 private:
     QLineEdit* m_moduleEdit;
@@ -59,6 +60,12 @@ private:
     QDoubleSpinBox* m_histLineWidthSpin;
     QListWidget* m_reposListWidget;
     QLineEdit* m_newRepoEdit;
+
+    // Catalogs tab
+    QLineEdit* m_apassPrimaryEdit;
+    QLineEdit* m_apassBackupEdit;
+    QLineEdit* m_gaiaPrimaryEdit;
+    QLineEdit* m_gaiaBackupEdit;
 };
 
 } // namespace blastro

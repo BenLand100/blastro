@@ -38,6 +38,7 @@ class CalibrationDialog;
 class PixelMathDialog;
 class PreprocessingWizardDialog;
 class PlatesolveDialog;
+class ColorCalibrationDialog;
 class LogWindow;
 
 /// Struct holding concrete dialog pointers for UI serialization.
@@ -53,6 +54,7 @@ struct UIDialogSet {
     PixelMathDialog*            pixelMath   = nullptr;
     PreprocessingWizardDialog*  ppw         = nullptr;
     PlatesolveDialog*           platesolve  = nullptr;
+    ColorCalibrationDialog*    colorCalib  = nullptr;
     LogWindow*                  logWindow   = nullptr;
 };
 

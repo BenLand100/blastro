@@ -25,6 +25,8 @@
 #include <QSpinBox>
 #include <QCheckBox>
 
+#include <QLabel>
+
 namespace blastro {
 
 class PlatesolveDialog : public AlgorithmDialog {
@@ -52,6 +54,7 @@ private:
     QDoubleSpinBox* m_focalLengthSpin;
     QDoubleSpinBox* m_pixelSizeSpin;
     QCheckBox* m_blindSolveChk;
+    QLabel* m_infoLabel;
 };
 
 } // namespace blastro

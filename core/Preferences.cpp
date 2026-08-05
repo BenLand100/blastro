@@ -52,6 +52,11 @@ Preferences::Preferences() {
     m_astapBinaryPath = "/usr/bin/astap";
     m_solveFieldBinaryPath = "/usr/bin/solve-field";
     m_histogramLineWidth = 1.5f;
+
+    m_apassPrimaryUrl = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
+    m_apassBackupUrl = "https://vizier.cfa.harvard.edu/TAPVizieR/tap/sync";
+    m_gaiaPrimaryUrl = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
+    m_gaiaBackupUrl = "https://vizier.cfa.harvard.edu/TAPVizieR/tap/sync";
     
     load();
 }
@@ -196,6 +201,46 @@ void Preferences::setHistogramLineWidth(float width) {
     m_histogramLineWidth = width;
 }
 
+std::string Preferences::getApassPrimaryUrl() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_apassPrimaryUrl;
+}
+
+void Preferences::setApassPrimaryUrl(const std::string& url) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_apassPrimaryUrl = url;
+}
+
+std::string Preferences::getApassBackupUrl() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_apassBackupUrl;
+}
+
+void Preferences::setApassBackupUrl(const std::string& url) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_apassBackupUrl = url;
+}
+
+std::string Preferences::getGaiaPrimaryUrl() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_gaiaPrimaryUrl;
+}
+
+void Preferences::setGaiaPrimaryUrl(const std::string& url) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_gaiaPrimaryUrl = url;
+}
+
+std::string Preferences::getGaiaBackupUrl() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_gaiaBackupUrl;
+}
+
+void Preferences::setGaiaBackupUrl(const std::string& url) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_gaiaBackupUrl = url;
+}
+
 void Preferences::load() {
     std::lock_guard<std::mutex> lock(m_mutex);
     QSettings settings("BLastro", "BLastro");
@@ -212,7 +257,11 @@ void Preferences::load() {
     m_astapBinaryPath = settings.value("Preferences/AstapBinaryPath", QString::fromStdString(m_astapBinaryPath)).toString().toStdString();
     m_solveFieldBinaryPath = settings.value("Preferences/SolveFieldBinaryPath", QString::fromStdString(m_solveFieldBinaryPath)).toString().toStdString();
 
-    QStringList defaultRepos;
+    m_apassPrimaryUrl = settings.value("Preferences/ApassPrimaryUrl", QString::fromStdString(m_apassPrimaryUrl)).toString().toStdString();
+    m_apassBackupUrl = settings.value("Preferences/ApassBackupUrl", QString::fromStdString(m_apassBackupUrl)).toString().toStdString();
+    m_gaiaPrimaryUrl = settings.value("Preferences/GaiaPrimaryUrl", QString::fromStdString(m_gaiaPrimaryUrl)).toString().toStdString();
+    m_gaiaBackupUrl = settings.value("Preferences/GaiaBackupUrl", QString::fromStdString(m_gaiaBackupUrl)).toString().toStdString();
+
     m_astapBinaryPath = settings.value("astrometry/astap_binary", QString::fromStdString(m_astapBinaryPath)).toString().toStdString();
     m_solveFieldBinaryPath = settings.value("astrometry/solve_field_binary", QString::fromStdString(m_solveFieldBinaryPath)).toString().toStdString();
 
@@ -242,6 +291,11 @@ void Preferences::save() {
     settings.setValue("Preferences/MaxRamUsage", m_maxRamUsage);
     settings.setValue("astrometry/astap_binary", QString::fromStdString(m_astapBinaryPath));
     settings.setValue("astrometry/solve_field_binary", QString::fromStdString(m_solveFieldBinaryPath));
+
+    settings.setValue("Preferences/ApassPrimaryUrl", QString::fromStdString(m_apassPrimaryUrl));
+    settings.setValue("Preferences/ApassBackupUrl", QString::fromStdString(m_apassBackupUrl));
+    settings.setValue("Preferences/GaiaPrimaryUrl", QString::fromStdString(m_gaiaPrimaryUrl));
+    settings.setValue("Preferences/GaiaBackupUrl", QString::fromStdString(m_gaiaBackupUrl));
 
     QVariantList reposList;
     for (const auto& r : m_updateRepositories) {

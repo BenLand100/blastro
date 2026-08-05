@@ -129,6 +129,46 @@ void PlatesolveAlgorithm::execute(WorkspaceRegistry& workspace,
         throw std::runtime_error("Platesolver binary not found at path: " + binaryPath);
     }
 
+    // 1. Initial process logging
+    Logger::header("Platesolve", QString("Starting platesolving execution for '%1' using %2 engine")
+                    .arg(QString::fromStdString(inputName))
+                    .arg(QString::fromStdString(solver)));
+
+    Logger::info("Platesolve", QString("Solver executable binary: %1").arg(QString::fromStdString(binaryPath)));
+
+    if (raHint >= 0.0 && decHint >= -90.0) {
+        Logger::info("Platesolve", QString("Search mode: Hinted (RA = %1 deg, DEC = %2 deg)")
+                     .arg(raHint, 0, 'f', 4).arg(decHint, 0, 'f', 4));
+    } else {
+        Logger::info("Platesolve", "Search mode: Blind solve (no sky coordinate hints specified)");
+    }
+
+    if (focalLength > 0.0 && pixelSize > 0.0) {
+        double calcScale = (pixelSize / focalLength) * 206.265;
+        Logger::info("Platesolve", QString("Optical setup: Focal length = %1 mm, Pixel size = %2 um (Scale ~ %3 arcsec/px)")
+                     .arg(focalLength, 0, 'f', 1)
+                     .arg(pixelSize, 0, 'f', 2)
+                     .arg(calcScale, 0, 'f', 2));
+    } else {
+        Logger::info("Platesolve", "Optical setup: Auto scale (focal length or pixel size not provided)");
+    }
+
+    if (std::holds_alternative<GrayscaleImagePtr>(elem)) {
+        auto img = std::get<GrayscaleImagePtr>(elem);
+        Logger::info("Platesolve", QString("Target element type: Grayscale Image (%1 x %2)")
+                     .arg(img->width()).arg(img->height()));
+    } else if (std::holds_alternative<RGBImagePtr>(elem)) {
+        auto img = std::get<RGBImagePtr>(elem);
+        Logger::info("Platesolve", QString("Target element type: RGB Image (%1 x %2)")
+                     .arg(img->width()).arg(img->height()));
+    } else if (std::holds_alternative<ImageBatchPtr>(elem)) {
+        auto batch = std::get<ImageBatchPtr>(elem);
+        int threads = Preferences::instance().getThreadCount();
+        if (threads <= 0) threads = 4;
+        Logger::info("Platesolve", QString("Target element type: Image Batch (%1 frames, %2 parallel threads)")
+                     .arg(batch->count()).arg(threads));
+    }
+
     auto solveFile = [&](const std::string& fitsPath, ImageMetadata& metadata) -> bool {
         QFileInfo fi(QString::fromStdString(fitsPath));
         QString tempDir = fi.absolutePath();
@@ -170,23 +210,57 @@ void PlatesolveAlgorithm::execute(WorkspaceRegistry& workspace,
             }
         }
 
+        Logger::info("Platesolve", QString("Invoking %1 solver on '%2'...").arg(QString::fromStdString(solver)).arg(fi.fileName()));
+        Logger::info("Platesolve", QString("Command parameters: %1 %2").arg(QString::fromStdString(binaryPath)).arg(args.join(" ")));
+
         QProcess proc;
         proc.start(QString::fromStdString(binaryPath), args);
         if (!proc.waitForFinished(45000)) {
             proc.kill();
-            Logger::error("Platesolve", "Platesolver timed out (45s limit)");
+            Logger::error("Platesolve", QString("Platesolver process timed out after 45s limit on '%1'").arg(fi.fileName()));
             return false;
         }
 
+        QString stdoutOutput = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
+        QString stderrOutput = QString::fromUtf8(proc.readAllStandardError()).trimmed();
+
         if (proc.exitCode() != 0 && solver != "astap") {
-            Logger::error("Platesolve", QString("Platesolver exited with code %1").arg(proc.exitCode()));
+            Logger::error("Platesolve", QString("Platesolver exited with code %1 on '%2'").arg(proc.exitCode()).arg(fi.fileName()));
+            if (!stderrOutput.isEmpty()) {
+                Logger::error("Platesolve", QString("Solver stderr: %1").arg(stderrOutput));
+            }
+            if (!stdoutOutput.isEmpty()) {
+                Logger::info("Platesolve", QString("Solver stdout: %1").arg(stdoutOutput));
+            }
             return false;
         }
 
         if (QFile::exists(wcsPath)) {
             if (readWcsFile(wcsPath.toStdString(), metadata)) {
                 QFile::remove(wcsPath);
+                Logger::info("Platesolve", QString("Extracted WCS for '%1' (RA: %2 deg, DEC: %3 deg, Scale: %4 arcsec/px, Rot: %5 deg)")
+                             .arg(fi.fileName())
+                             .arg(metadata.wcsRaCenter, 0, 'f', 4)
+                             .arg(metadata.wcsDecCenter, 0, 'f', 4)
+                             .arg(metadata.wcsPixelScale, 0, 'f', 2)
+                             .arg(metadata.wcsRotation, 0, 'f', 2));
                 return true;
+            } else {
+                Logger::warning("Platesolve", QString("WCS output file '%1' was created but contained unparseable header keys.").arg(wcsPath));
+            }
+        } else {
+            Logger::warning("Platesolve", QString("Solver finished but did not generate a .wcs solution file for '%1'").arg(fi.fileName()));
+            if (!stdoutOutput.isEmpty()) {
+                QStringList lines = stdoutOutput.split('\n');
+                int maxLines = std::min<int>(lines.size(), 5);
+                QString trimmedLog;
+                for (int i = 0; i < maxLines; ++i) {
+                    trimmedLog += lines[i].trimmed() + " ";
+                }
+                Logger::info("Platesolve", QString("Solver diagnostic stdout: %1").arg(trimmedLog.trimmed()));
+            }
+            if (!stderrOutput.isEmpty()) {
+                Logger::warning("Platesolve", QString("Solver diagnostic stderr: %1").arg(stderrOutput));
             }
         }
         return false;
@@ -209,7 +283,7 @@ void PlatesolveAlgorithm::execute(WorkspaceRegistry& workspace,
                                 .arg(meta.wcsDecCenter, 0, 'f', 4)
                                 .arg(timer.elapsed()));
             } else {
-                throw std::runtime_error("Platesolver failed to solve image.");
+                throw std::runtime_error("Platesolver failed to solve grayscale image.");
             }
         }
     } else if (std::holds_alternative<RGBImagePtr>(elem)) {
@@ -229,7 +303,7 @@ void PlatesolveAlgorithm::execute(WorkspaceRegistry& workspace,
                                 .arg(meta.wcsDecCenter, 0, 'f', 4)
                                 .arg(timer.elapsed()));
             } else {
-                throw std::runtime_error("Platesolver failed to solve image.");
+                throw std::runtime_error("Platesolver failed to solve RGB image.");
             }
         }
     } else if (std::holds_alternative<ImageBatchPtr>(elem)) {

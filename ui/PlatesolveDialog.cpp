@@ -103,6 +103,13 @@ PlatesolveDialog::PlatesolveDialog(WorkspaceRegistry& workspace, QWidget* parent
     formLayout->addRow("Pixel Size:", m_pixelSizeSpin);
 
     mainLayout->addLayout(formLayout);
+
+    // 5. Dynamic Target Information Box
+    m_infoLabel = new QLabel(this);
+    m_infoLabel->setWordWrap(true);
+    m_infoLabel->setStyleSheet("QLabel { background-color: rgba(0, 0, 0, 0.2); border: 1px solid rgba(255, 255, 255, 0.15); border-radius: 4px; padding: 10px; font-size: 11px; color: #ddd; }");
+    mainLayout->addWidget(m_infoLabel);
+
     mainLayout->addStretch(1);
 
     // Buttons Box
@@ -178,27 +185,37 @@ void PlatesolveDialog::refreshWorkspaceElements() {
 
 void PlatesolveDialog::populateHintsFromElement(const QString& name) {
     if (name.isEmpty() || !m_workspace.contains(name.toStdString())) {
+        m_infoLabel->setText("<i>No target element selected.</i>");
         return;
     }
 
     // Retrieve the metadata for the selected element.
-    // For batches, use the first frame's baseMetadata.
     const ImageMetadata* meta = nullptr;
     WorkspaceElement elem = m_workspace.getElement(name.toStdString());
     ImageMetadata batchMeta;
+    QString targetType;
+
     if (std::holds_alternative<GrayscaleImagePtr>(elem)) {
-        meta = &std::get<GrayscaleImagePtr>(elem)->metadata();
+        auto img = std::get<GrayscaleImagePtr>(elem);
+        meta = &img->metadata();
+        targetType = QString("Grayscale Image (%1 x %2)").arg(img->width()).arg(img->height());
     } else if (std::holds_alternative<RGBImagePtr>(elem)) {
-        meta = &std::get<RGBImagePtr>(elem)->metadata();
+        auto img = std::get<RGBImagePtr>(elem);
+        meta = &img->metadata();
+        targetType = QString("RGB Image (%1 x %2)").arg(img->width()).arg(img->height());
     } else if (std::holds_alternative<ImageBatchPtr>(elem)) {
         auto batch = std::get<ImageBatchPtr>(elem);
+        targetType = QString("Image Batch (%1 frames)").arg(batch->count());
         if (batch->count() > 0) {
             batchMeta = batch->frameMetadata(0).baseMetadata;
             meta = &batchMeta;
         }
     }
 
-    if (!meta) return;
+    if (!meta) {
+        m_infoLabel->setText(QString("<b>Target:</b> %1<br/><b>Type:</b> %2").arg(name).arg(targetType));
+        return;
+    }
 
     // Helper: look up a numeric FITS keyword, return true if found and parseable
     auto getDouble = [&](const std::string& key, double& out) -> bool {
@@ -214,26 +231,30 @@ void PlatesolveDialog::populateHintsFromElement(const QString& name) {
 
     // Focal length: standard FITS keyword FOCALLEN (mm)
     double focalLen = 0.0;
-    if (getDouble("FOCALLEN", focalLen) && focalLen > 0.0) {
+    bool hasFocalLen = getDouble("FOCALLEN", focalLen) && focalLen > 0.0;
+    if (hasFocalLen) {
         m_focalLengthSpin->setValue(focalLen);
     }
 
     // Pixel size: XPIXSZ preferred, fallback to YPIXSZ (micrometers)
     double pixSz = 0.0;
-    if ((getDouble("XPIXSZ", pixSz) || getDouble("YPIXSZ", pixSz)) && pixSz > 0.0) {
+    bool hasPixSz = (getDouble("XPIXSZ", pixSz) || getDouble("YPIXSZ", pixSz)) && pixSz > 0.0;
+    if (hasPixSz) {
         m_pixelSizeSpin->setValue(pixSz);
     }
 
     // RA/Dec: prefer already-solved WCS center; fallback to RA/DEC FITS keywords
     double ra = -1.0, dec = -99.0;
+    bool hasRaDec = false;
     if (meta->wcsSolved) {
         ra = meta->wcsRaCenter;
         dec = meta->wcsDecCenter;
+        hasRaDec = true;
     } else {
-        getDouble("RA", ra);
-        getDouble("DEC", dec);
+        hasRaDec = getDouble("RA", ra) && getDouble("DEC", dec);
     }
-    if (ra >= 0.0 && dec >= -90.0) {
+
+    if (hasRaDec && ra >= 0.0 && dec >= -90.0) {
         m_raHintSpin->setValue(ra);
         m_decHintSpin->setValue(dec);
         m_blindSolveChk->setChecked(false);
@@ -242,6 +263,28 @@ void PlatesolveDialog::populateHintsFromElement(const QString& name) {
         m_decHintSpin->setValue(0.0);
         m_blindSolveChk->setChecked(true);
     }
+
+    // Build status description HTML
+    QString statusStr;
+    if (meta->wcsSolved) {
+        statusStr = QString("<span style='color: #4CAF50;'><b>Solved</b></span> (RA: %1°, DEC: %2°, Scale: %3\"/px, Rot: %4°)")
+                    .arg(meta->wcsRaCenter, 0, 'f', 4)
+                    .arg(meta->wcsDecCenter, 0, 'f', 4)
+                    .arg(meta->wcsPixelScale, 0, 'f', 2)
+                    .arg(meta->wcsRotation, 0, 'f', 2);
+    } else {
+        statusStr = "<span style='color: #FFC107;'><b>Unsolved</b></span>";
+    }
+
+    QStringList hints;
+    if (hasFocalLen) hints << QString("Focal Len: %1 mm").arg(focalLen, 0, 'f', 1);
+    if (hasPixSz) hints << QString("Pixel Size: %1 um").arg(pixSz, 0, 'f', 2);
+    if (hasRaDec && ra >= 0.0 && dec >= -90.0) hints << QString("Coordinates: RA %1°, DEC %2°").arg(ra, 0, 'f', 4).arg(dec, 0, 'f', 4);
+
+    QString hintsStr = hints.isEmpty() ? "<i>No position/optic hints in FITS header</i>" : hints.join(" | ");
+
+    m_infoLabel->setText(QString("<b>Target:</b> %1 (%2)<br/><b>Status:</b> %3<br/><b>Detected Hints:</b> %4")
+                         .arg(name).arg(targetType).arg(statusStr).arg(hintsStr));
 }
 
 QJsonObject PlatesolveDialog::serializeState() const {

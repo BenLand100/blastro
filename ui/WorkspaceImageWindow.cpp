@@ -641,7 +641,6 @@ void WorkspaceImageWindow::setPreviewImage(const ImageVariant& previewImage) {
     if (m_imageView) {
         m_imageView->setPreviewImage(previewImage);
     }
-    notifyImageUpdated();
     updateNameLabelText();
 }
 
@@ -659,7 +658,6 @@ void WorkspaceImageWindow::restoreOriginalImage() {
         m_imageView->clearPreviewImage();
         m_imageView->clearLivePreview();
     }
-    notifyImageUpdated();
     updateNameLabelText();
 }
 

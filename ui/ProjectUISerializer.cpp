@@ -32,6 +32,7 @@
 #include "ui/PixelMathDialog.h"
 #include "ui/PreprocessingWizardDialog.h"
 #include "ui/PlatesolveDialog.h"
+#include "ui/ColorCalibrationDialog.h"
 #include "ui/LogWindow.h"
 
 #include <QMdiSubWindow>
@@ -62,6 +63,7 @@ static QJsonObject serializeDialogs(const UIDialogSet& dialogs) {
     if (dialogs.pixelMath)   obj["pixel_math"]            = dialogs.pixelMath->serializeState();
     if (dialogs.ppw)         obj["ppw_control"]           = dialogs.ppw->serializeControlState();
     if (dialogs.platesolve)  obj["platesolve"]            = dialogs.platesolve->serializeState();
+    if (dialogs.colorCalib)  obj["color_calibration"]     = dialogs.colorCalib->serializeState();
     return obj;
 }
 
@@ -88,6 +90,8 @@ static void restoreDialogs(const QJsonObject& obj, const UIDialogSet& dialogs) {
         dialogs.ppw->restoreControlState(obj["ppw_control"].toObject());
     if (dialogs.platesolve  && obj.contains("platesolve"))
         dialogs.platesolve->restoreState(obj["platesolve"].toObject());
+    if (dialogs.colorCalib  && obj.contains("color_calibration"))
+        dialogs.colorCalib->restoreState(obj["color_calibration"].toObject());
 }
 
 // ─── tool window serialization ────────────────────────────────────────────────
@@ -110,6 +114,7 @@ static QList<ToolWindowDef> toolWindowDefs(const UIDialogSet& dialogs) {
         { "PixelMathDialog",           dialogs.pixelMath },
         { "PreprocessingWizardDialog", dialogs.ppw },
         { "PlatesolveDialog",          dialogs.platesolve },
+        { "ColorCalibrationDialog",    dialogs.colorCalib },
         { "LogWindow",                 dialogs.logWindow }
     };
 }

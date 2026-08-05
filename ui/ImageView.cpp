@@ -831,6 +831,15 @@ void ImageView::mousePressEvent(QMouseEvent* event) {
     }
 }
 
+void ImageView::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (event->button() == Qt::LeftButton) {
+        fitToWindow();
+        event->accept();
+        return;
+    }
+    QGraphicsView::mouseDoubleClickEvent(event);
+}
+
 void ImageView::mouseReleaseEvent(QMouseEvent* event) {
     if (m_isSelecting) {
         m_isSelecting = false;
@@ -1246,21 +1255,85 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
     QRgb bgRgb = qRgb(30, 30, 30);
 
     // 4. Render loop
-    double sy = p0.y();
+    int stepX = std::max(1, static_cast<int>(dx));
+    int stepY = std::max(1, static_cast<int>(dy));
+
+    #pragma omp parallel for schedule(static)
     for (int vy = 0; vy < vpH; ++vy) {
         QRgb* line = reinterpret_cast<QRgb*>(vpImg.scanLine(vy));
+        double sy = p0.y() + vy * dy;
         double sx = p0.x();
-        for (int vx = 0; vx < vpW; ++vx) {
+        for (int vx = 0; vx < vpW; ++vx, sx += dx) {
             int isx = static_cast<int>(sx);
             int isy = static_cast<int>(sy);
 
             if (isx >= 0 && isx < imgW && isy >= 0 && isy < imgH) {
-                int idx = isy * imgW + isx;
-                if (isRGB) {
-                    float r = bufR[idx];
-                    float g = bufG[idx];
-                    float b = bufB[idx];
+                float r = 0.0f, g = 0.0f, b = 0.0f, val = 0.0f;
+                if (stepX > 1 || stepY > 1) {
+                    int xMax = std::min(imgW, isx + stepX);
+                    int yMax = std::min(imgH, isy + stepY);
+                    float sumR = 0.0f, sumG = 0.0f, sumB = 0.0f, sumV = 0.0f;
+                    int cnt = 0;
+                    for (int py = isy; py < yMax; ++py) {
+                        int rOff = py * imgW;
+                        for (int px = isx; px < xMax; ++px) {
+                            int pIdx = rOff + px;
+                            if (isRGB) {
+                                sumR += bufR[pIdx];
+                                sumG += bufG[pIdx];
+                                sumB += bufB[pIdx];
+                            } else {
+                                sumV += bufGray[pIdx];
+                            }
+                            cnt++;
+                        }
+                    }
+                    if (cnt > 0) {
+                        if (isRGB) {
+                            r = sumR / cnt;
+                            g = sumG / cnt;
+                            b = sumB / cnt;
+                        } else {
+                            val = sumV / cnt;
+                        }
+                    }
+                } else if (dx < 1.0 && dy < 1.0 && isx + 1 < imgW && isy + 1 < imgH) {
+                    int x0 = isx;
+                    int y0 = isy;
+                    int x1 = x0 + 1;
+                    int y1 = y0 + 1;
+                    float fx = static_cast<float>(sx - x0);
+                    float fy = static_cast<float>(sy - y0);
 
+                    float w00 = (1.0f - fx) * (1.0f - fy);
+                    float w10 = fx * (1.0f - fy);
+                    float w01 = (1.0f - fx) * fy;
+                    float w11 = fx * fy;
+
+                    int i00 = y0 * imgW + x0;
+                    int i10 = y0 * imgW + x1;
+                    int i01 = y1 * imgW + x0;
+                    int i11 = y1 * imgW + x1;
+
+                    if (isRGB) {
+                        r = bufR[i00] * w00 + bufR[i10] * w10 + bufR[i01] * w01 + bufR[i11] * w11;
+                        g = bufG[i00] * w00 + bufG[i10] * w10 + bufG[i01] * w01 + bufG[i11] * w11;
+                        b = bufB[i00] * w00 + bufB[i10] * w10 + bufB[i01] * w01 + bufB[i11] * w11;
+                    } else {
+                        val = bufGray[i00] * w00 + bufGray[i10] * w10 + bufGray[i01] * w01 + bufGray[i11] * w11;
+                    }
+                } else {
+                    int idx = isy * imgW + isx;
+                    if (isRGB) {
+                        r = bufR[idx];
+                        g = bufG[idx];
+                        b = bufB[idx];
+                    } else {
+                        val = bufGray[idx];
+                    }
+                }
+
+                if (isRGB) {
                     bool hasPreview = hasLivePreview();
                     if (m_displayMode == LocalHist) {
                         int rVal = qBound(0, static_cast<int>(r * 255.0f), 255);
@@ -1317,7 +1390,6 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
                         line[vx] = qRgb(rVal, gVal, bVal);
                     }
                 } else {
-                    float val = bufGray[idx];
                     bool hasPreview = hasLivePreview();
 
                     if (m_displayMode == LocalHist) {
@@ -1346,9 +1418,7 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
             } else {
                 line[vx] = bgRgb;
             }
-            sx += dx;
         }
-        sy += dy;
     }
 
     // 5. Draw the viewport image directly on the viewport (identity transform)

@@ -88,7 +88,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::cout << "\n[2/2] Testing PCC with APASS DR9 catalog..." << std::endl;
+    std::cout << "\n[2/3] Testing PCC with APASS DR9 catalog..." << std::endl;
     bool okApass = ColorCalibrationAlgorithm::computePhotometricCalibration(img, rShift, gShift, bShift, rScale, gScale, bScale, infoMsg, "apass", "", 5.0, 500, 500, 7.0, 16.0);
     std::cout << "Result: " << (okApass ? "SUCCESS" : "FAILED") << " (" << infoMsg << ")" << std::endl;
 
@@ -97,8 +97,17 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    std::cout << "\n[3/3] Testing SPCC (Spectrophotometric Color Calibration)..." << std::endl;
+    bool okSpcc = ColorCalibrationAlgorithm::computeSpectralCalibration(img, rShift, gShift, bShift, rScale, gScale, bScale, infoMsg, "gaia_dr3", 5.0, 500, 500, 7.0, 16.0, "imx571", "baader_lrgb", "avg_spiral");
+    std::cout << "Result: " << (okSpcc ? "SUCCESS" : "FAILED") << " (" << infoMsg << ")" << std::endl;
+
+    if (!okSpcc) {
+        std::cerr << "Spectrophotometric Color Calibration (SPCC) failed!" << std::endl;
+        return 1;
+    }
+
     std::cout << "\n========================================" << std::endl;
-    std::cout << "Photometric Color Calibration Test PASSED!" << std::endl;
+    std::cout << "Photometric & SPCC Color Calibration Test PASSED!" << std::endl;
     std::cout << "========================================" << std::endl;
 
     return 0;

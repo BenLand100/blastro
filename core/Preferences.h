@@ -70,6 +70,19 @@ public:
     float getHistogramLineWidth() const;
     void setHistogramLineWidth(float width);
 
+    // Catalog mirror configurations
+    std::string getApassPrimaryUrl() const;
+    void setApassPrimaryUrl(const std::string& url);
+
+    std::string getApassBackupUrl() const;
+    void setApassBackupUrl(const std::string& url);
+
+    std::string getGaiaPrimaryUrl() const;
+    void setGaiaPrimaryUrl(const std::string& url);
+
+    std::string getGaiaBackupUrl() const;
+    void setGaiaBackupUrl(const std::string& url);
+
     // Save and load
     void load();
     void save();
@@ -92,6 +105,11 @@ private:
     std::string m_astapBinaryPath;
     std::string m_solveFieldBinaryPath;
     float m_histogramLineWidth;
+
+    std::string m_apassPrimaryUrl;
+    std::string m_apassBackupUrl;
+    std::string m_gaiaPrimaryUrl;
+    std::string m_gaiaBackupUrl;
 
     mutable std::mutex m_mutex;
 };
