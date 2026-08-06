@@ -1,6 +1,5 @@
 # TODO
 
-* Using a huge amount of (GPU) memory, likely related to number of images and image size. Need to explore, and fix. 
 * Test OSC workflow
 * Scripting interface -- algorithms, other manipulations, need a way to chain with logic
 
@@ -21,7 +20,7 @@
     e) so that things like Preprocessing Wizard that integrate algoithms can also choose from the presets. 
     f) probably also add a presets menu item with options to save and load just the presets and configuration for algorithms/processes, separately from images.
 * Undo and Redo need some attention, especially when PCL is involved
-* There is an occasional segfault on program exit. Need to trace that down.
+* There is an occasional segfault/stall on program exit. Need to trace that down.
 * Program open "jumps" from default to serialized -- smooth it out
 
 ## PCL Bridge

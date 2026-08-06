@@ -27,8 +27,9 @@
 *.out
 *.app
 
-# CMake build directories and files
-/build/
+# CMake build directories and release packages
+/build*/
+/release/
 /CMakeUserPresets.json
 CMakeFiles/
 CMakeCache.txt
@@ -54,6 +55,7 @@ install_manifest.txt
 
 # Thirdparty dependencies
 /thirdparty/PCL/
+/thirdparty/appimagetool
 /plugins/
 /lib/
 

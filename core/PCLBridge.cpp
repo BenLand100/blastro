@@ -55,12 +55,48 @@
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
 #include <QVariant>
-#include <QWidget>
 #include <algorithm>
 #include <chrono>
 #include <cstring>
-#include <dlfcn.h>
 #include <iostream>
+
+#if defined(_WIN32) || defined(_WIN64)
+#include <windows.h>
+
+#ifndef RTLD_LAZY
+#define RTLD_LAZY 0
+#endif
+#ifndef RTLD_GLOBAL
+#define RTLD_GLOBAL 0
+#endif
+
+static thread_local char win32_dlerror_buf[512] = {0};
+
+inline void* dlopen(const char* filename, int) {
+    HMODULE h = LoadLibraryA(filename);
+    if (!h) {
+        DWORD err = GetLastError();
+        snprintf(win32_dlerror_buf, sizeof(win32_dlerror_buf), "LoadLibraryA failed with error code %lu", (unsigned long)err);
+    }
+    return reinterpret_cast<void*>(h);
+}
+
+inline void* dlsym(void* handle, const char* symbol) {
+    if (!handle) return nullptr;
+    return reinterpret_cast<void*>(GetProcAddress(reinterpret_cast<HMODULE>(handle), symbol));
+}
+
+inline int dlclose(void* handle) {
+    if (!handle) return 0;
+    return FreeLibrary(reinterpret_cast<HMODULE>(handle)) ? 0 : -1;
+}
+
+inline const char* dlerror() {
+    return win32_dlerror_buf;
+}
+#else
+#include <dlfcn.h>
+#endif
 #include <mutex>
 #include <optional>
 #include <pcl/api/APIInterface.h>

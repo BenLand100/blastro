@@ -22,6 +22,9 @@
 #include <memory>
 #include <cstdlib>
 #include <new>
+#if defined(_WIN32) || defined(_WIN64)
+#include <malloc.h>
+#endif
 
 namespace blastro {
 
@@ -47,14 +50,26 @@ struct AlignedAllocator {
     T* allocate(size_t n) {
         if (n == 0) return nullptr;
         void* ptr = nullptr;
+#if defined(_WIN32) || defined(_WIN64)
+        ptr = _aligned_malloc(n * sizeof(T), Alignment);
+        if (!ptr) {
+            throw std::bad_alloc();
+        }
+#else
         if (posix_memalign(&ptr, Alignment, n * sizeof(T)) != 0) {
             throw std::bad_alloc();
         }
+#endif
         return reinterpret_cast<T*>(ptr);
     }
 
     void deallocate(T* p, size_t) noexcept {
+        if (!p) return;
+#if defined(_WIN32) || defined(_WIN64)
+        _aligned_free(p);
+#else
         free(p);
+#endif
     }
 
     bool operator==(const AlignedAllocator&) const noexcept { return true; }

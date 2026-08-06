@@ -61,6 +61,9 @@ make -j$(nproc)
 
 # Launch the application
 ./blastro
+
+# Generate complete release packages (Linux Tarball, AppImage, & Windows MinGW)
+./scripts/build_releases.sh
 ```
 
 ### Compile Commands Export
