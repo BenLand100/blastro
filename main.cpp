@@ -64,11 +64,18 @@ void blastroMessageHandler(QtMsgType type, const QMessageLogContext& context, co
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
+    app.setApplicationName("BLastro");
+#ifdef BLASTRO_VERSION
+    app.setApplicationVersion(BLASTRO_VERSION);
+#else
+    app.setApplicationVersion("0.4.0");
+#endif
     app.setWindowIcon(QIcon(":/icons/bl_spacey_icon.png"));
 
     QCommandLineParser parser;
-    parser.setApplicationDescription("BLastro - Astronomical Image Processing Software");
+    parser.setApplicationDescription(QString("BLastro - Astronomical Image Processing Software (v%1)").arg(app.applicationVersion()));
     parser.addHelpOption();
+    parser.addVersionOption();
 
     QCommandLineOption noRestoreOption(QStringList() << "n" << "no-restore", "Do not restore the last session on startup.");
     parser.addOption(noRestoreOption);

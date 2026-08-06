@@ -87,7 +87,7 @@ public:
                                                double maxMag = 16.0,
                                                std::vector<PCCStarMatch>* starMatches = nullptr);
 
-    // Compute spectrophotometric color calibration (SPCC) using sensor QE + filter transmission profiles + white reference SED
+    // Compute spectrophotometric color calibration (Spectral calibration) using sensor QE + filter transmission profiles + white reference SED
     static bool computeSpectralCalibration(RGBImagePtr src,
                                             double& rShift, double& gShift, double& bShift,
                                             double& rScale, double& gScale, double& bScale,

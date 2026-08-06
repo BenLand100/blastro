@@ -74,7 +74,7 @@ RegisterDialog::RegisterDialog(WorkspaceRegistry& workspace, QWidget* parent)
     // Buttons Box
     QHBoxLayout* btnLayout = new QHBoxLayout();
     
-    QPushButton* prefsBtn = new QPushButton("Preferences...", this);
+    QPushButton* prefsBtn = new QPushButton("Preferences", this);
     connect(prefsBtn, &QPushButton::clicked, this, &RegisterDialog::onPrefsClicked);
     btnLayout->addWidget(prefsBtn);
 

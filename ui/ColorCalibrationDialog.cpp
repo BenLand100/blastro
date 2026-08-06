@@ -117,7 +117,7 @@ ColorCalibrationDialog::ColorCalibrationDialog(WorkspaceRegistry& workspace, QWi
     QHBoxLayout* wcsLayout = new QHBoxLayout(wcsGroup);
     m_wcsStatusLabel = new QLabel("WCS: Not Solved", wcsGroup);
     m_wcsStatusLabel->setStyleSheet("font-weight: bold;");
-    m_platesolveBtn = new QPushButton("Platesolve Image...", wcsGroup);
+    m_platesolveBtn = new QPushButton("Platesolve Image", wcsGroup);
     wcsLayout->addWidget(m_wcsStatusLabel, 1);
     wcsLayout->addWidget(m_platesolveBtn);
     photoLayout->addWidget(wcsGroup);
@@ -173,7 +173,7 @@ ColorCalibrationDialog::ColorCalibrationDialog(WorkspaceRegistry& workspace, QWi
 
     m_tabWidget->addTab(photoTab, "Photometric");
 
-    // --- Tab 3: Spectral (SPCC) ---
+    // --- Tab 3: Spectral ---
     QWidget* spectralTab = new QWidget(this);
     QVBoxLayout* spectralLayout = new QVBoxLayout(spectralTab);
     spectralLayout->setContentsMargins(10, 10, 10, 10);
@@ -183,7 +183,7 @@ ColorCalibrationDialog::ColorCalibrationDialog(WorkspaceRegistry& workspace, QWi
     QHBoxLayout* specWcsLayout = new QHBoxLayout(specWcsGroup);
     m_specWcsStatusLabel = new QLabel("WCS: Not Solved", specWcsGroup);
     m_specWcsStatusLabel->setStyleSheet("font-weight: bold;");
-    m_specPlatesolveBtn = new QPushButton("Platesolve Image...", specWcsGroup);
+    m_specPlatesolveBtn = new QPushButton("Platesolve Image", specWcsGroup);
     connect(m_specPlatesolveBtn, &QPushButton::clicked, this, &ColorCalibrationDialog::onPlatesolveClicked);
     specWcsLayout->addWidget(m_specWcsStatusLabel, 1);
     specWcsLayout->addWidget(m_specPlatesolveBtn);
@@ -204,7 +204,7 @@ ColorCalibrationDialog::ColorCalibrationDialog(WorkspaceRegistry& workspace, QWi
     m_spectralMaxCatalogStarsSpin = new QSpinBox(spectralTab);
     m_spectralMaxCatalogStarsSpin->setRange(10, 50000);
     m_spectralMaxCatalogStarsSpin->setValue(2000);
-    m_spectralMaxCatalogStarsSpin->setToolTip("Maximum number of catalog stars to fetch for SPCC.");
+    m_spectralMaxCatalogStarsSpin->setToolTip("Maximum number of catalog stars to fetch for Spectral calibration.");
     spectralForm->addRow("Max Catalog Stars:", m_spectralMaxCatalogStarsSpin);
 
     m_spectralMaxImgStarsSpin = new QSpinBox(spectralTab);
@@ -249,11 +249,11 @@ ColorCalibrationDialog::ColorCalibrationDialog(WorkspaceRegistry& workspace, QWi
 
     spectralLayout->addLayout(spectralForm);
 
-    m_calcSpectralBtn = new QPushButton("Calculate Spectral Calibration (SPCC)", spectralTab);
+    m_calcSpectralBtn = new QPushButton("Calculate Spectral Calibration", spectralTab);
     m_calcSpectralBtn->setStyleSheet("font-weight: bold; padding: 6px;");
     spectralLayout->addWidget(m_calcSpectralBtn);
 
-    m_spectralStatusLabel = new QLabel("SPCC calculates channel gains using sensor quantum efficiency and filter transmission curves.", spectralTab);
+    m_spectralStatusLabel = new QLabel("Spectral calibration calculates channel gains using sensor quantum efficiency and filter transmission curves.", spectralTab);
     m_spectralStatusLabel->setWordWrap(true);
     m_spectralStatusLabel->setStyleSheet("color: #aaaaaa;");
     spectralLayout->addWidget(m_spectralStatusLabel);
@@ -430,16 +430,51 @@ ColorCalibrationDialog::ColorCalibrationDialog(WorkspaceRegistry& workspace, QWi
 
     connect(m_tabWidget, &QTabWidget::currentChanged, this, [this](int index) {
         m_modeIndex = index;
-        if (index == 3) {
-            // Manual tab gets updated to last calculated auto/photometric/spectral calibration values
+        if (index == 0) { // Automatic
+            if (m_hasCalculatedAuto) {
+                m_rShift = m_calcAutoRShift; m_gShift = m_calcAutoGShift; m_bShift = m_calcAutoBShift;
+                m_rScale = m_calcAutoRScale; m_gScale = m_calcAutoGScale; m_bScale = m_calcAutoBScale;
+                syncUiFromValues();
+                updateApplyButtonState();
+                if (m_previewChk->isChecked() && m_previewChk->isEnabled()) {
+                    m_previewTimer->start(15);
+                }
+            } else {
+                updateApplyButtonState();
+                clearPreview();
+            }
+        } else if (index == 1) { // Photometric
+            if (m_hasCalculatedPhoto) {
+                m_rShift = m_calcPhotoRShift; m_gShift = m_calcPhotoGShift; m_bShift = m_calcPhotoBShift;
+                m_rScale = m_calcPhotoRScale; m_gScale = m_calcPhotoGScale; m_bScale = m_calcPhotoBScale;
+                syncUiFromValues();
+                updateApplyButtonState();
+                if (m_previewChk->isChecked() && m_previewChk->isEnabled()) {
+                    m_previewTimer->start(15);
+                }
+            } else {
+                updateApplyButtonState();
+                clearPreview();
+            }
+        } else if (index == 2) { // Spectral
+            if (m_hasCalculatedSpectral) {
+                m_rShift = m_calcSpectralRShift; m_gShift = m_calcSpectralGShift; m_bShift = m_calcSpectralBShift;
+                m_rScale = m_calcSpectralRScale; m_gScale = m_calcSpectralGScale; m_bScale = m_calcSpectralBScale;
+                syncUiFromValues();
+                updateApplyButtonState();
+                if (m_previewChk->isChecked() && m_previewChk->isEnabled()) {
+                    m_previewTimer->start(15);
+                }
+            } else {
+                updateApplyButtonState();
+                clearPreview();
+            }
+        } else if (index == 3) { // Manual
             syncUiFromValues();
             updateApplyButtonState();
-            if (m_previewChk->isChecked()) {
+            if (m_previewChk->isChecked() && m_previewChk->isEnabled()) {
                 m_previewTimer->start(15);
             }
-        } else {
-            // Switching to Automatic, Photometric, or Spectral updates button state
-            updateApplyButtonState();
         }
     });
 
@@ -477,34 +512,12 @@ void ColorCalibrationDialog::updateApplyButtonState() {
 
 void ColorCalibrationDialog::updateCalculateButtonStates() {
     if (!m_calcAutoBtn || !m_calcPhotoBtn || !m_calcSpectralBtn) return;
+    WorkspaceImageWindow* win = getActiveImageWindow();
+    bool hasTarget = (win != nullptr);
 
-    bool autoMatch = m_calcAutoValid &&
-                     m_autoBgCombo->currentData().toString().toStdString() == m_calcAutoBgMethod &&
-                     m_autoWbCombo->currentData().toString().toStdString() == m_calcAutoWbMethod &&
-                     std::abs(m_autoMinSnrSpin->value() - m_calcAutoMinSnr) < 1e-6 &&
-                     m_autoMaxStarsSpin->value() == m_calcAutoMaxStars;
-    m_calcAutoBtn->setEnabled(!autoMatch);
-
-    bool photoMatch = m_calcPhotoValid &&
-                      m_catalogCombo->currentData().toString().toStdString() == m_calcPhotoCatalog &&
-                      std::abs(m_photoMatchRadiusSpin->value() - m_calcPhotoMatchRadius) < 1e-6 &&
-                      m_photoMaxCatalogStarsSpin->value() == m_calcPhotoMaxCatStars &&
-                      m_photoMaxImgStarsSpin->value() == m_calcPhotoMaxImgStars &&
-                      std::abs(m_photoMinMagSpin->value() - m_calcPhotoMinMag) < 1e-6 &&
-                      std::abs(m_photoMaxMagSpin->value() - m_calcPhotoMaxMag) < 1e-6;
-    m_calcPhotoBtn->setEnabled(!photoMatch);
-
-    bool specMatch = m_calcSpectralValid &&
-                     m_spectralCatalogCombo->currentData().toString().toStdString() == m_calcSpectralCatalog &&
-                     std::abs(m_spectralMatchRadiusSpin->value() - m_calcSpectralMatchRadius) < 1e-6 &&
-                     m_spectralMaxCatalogStarsSpin->value() == m_calcSpectralMaxCatStars &&
-                     m_spectralMaxImgStarsSpin->value() == m_calcSpectralMaxImgStars &&
-                     std::abs(m_spectralMinMagSpin->value() - m_calcSpectralMinMag) < 1e-6 &&
-                     std::abs(m_spectralMaxMagSpin->value() - m_calcSpectralMaxMag) < 1e-6 &&
-                     m_spectralSensorCombo->currentData().toString().toStdString() == m_calcSpectralSensor &&
-                     m_spectralFilterCombo->currentData().toString().toStdString() == m_calcSpectralFilter &&
-                     m_spectralWhiteRefCombo->currentData().toString().toStdString() == m_calcSpectralWhiteRef;
-    m_calcSpectralBtn->setEnabled(!specMatch);
+    m_calcAutoBtn->setEnabled(hasTarget);
+    m_calcPhotoBtn->setEnabled(hasTarget);
+    m_calcSpectralBtn->setEnabled(hasTarget);
 }
 
 void ColorCalibrationDialog::showPccResultsWindow() {
@@ -518,16 +531,17 @@ void ColorCalibrationDialog::showPccResultsWindow() {
 
     WorkspaceImageWindow* win = getActiveImageWindow();
     std::string targetName = win ? win->name().toStdString() : "";
-    std::string catalogName = (m_tabWidget && m_tabWidget->currentIndex() == 2) ? m_spectralCatalogCombo->currentText().toStdString() : m_catalogCombo->currentText().toStdString();
+    bool isSpectral = (m_tabWidget && m_tabWidget->currentIndex() == 2);
+    std::string catalogName = isSpectral ? m_spectralCatalogCombo->currentText().toStdString() : m_catalogCombo->currentText().toStdString();
 
     auto* resultsWidget = new PCCResultsWindow();
     resultsWidget->setResults(m_pccStarMatches,
                               m_rShift, m_gShift, m_bShift,
                               m_rScale, m_gScale, m_bScale,
-                              catalogName, targetName);
+                              catalogName, targetName, isSpectral);
 
     QMdiSubWindow* sub = area->addSubWindow(resultsWidget);
-    sub->setWindowTitle((m_tabWidget && m_tabWidget->currentIndex() == 2) ? "Spectral Calibration Results" : "Photometric Results");
+    sub->setWindowTitle(isSpectral ? "Spectral Calibration Results" : "Photometric Calibration Results");
     sub->setAttribute(Qt::WA_DeleteOnClose);
     sub->resize(720, 580);
     sub->show();
@@ -677,6 +691,8 @@ void ColorCalibrationDialog::onCalculateAutoClicked() {
     QApplication::restoreOverrideCursor();
 
     if (ok) {
+        m_calcAutoRShift = m_rShift; m_calcAutoGShift = m_gShift; m_calcAutoBShift = m_bShift;
+        m_calcAutoRScale = m_rScale; m_calcAutoGScale = m_gScale; m_calcAutoBScale = m_bScale;
         syncUiFromValues();
         m_autoStatusLabel->setText(QString("Calculated Offsets (R: %1, G: %2, B: %3) | Gains (R: %4, B: %5)")
                                    .arg(m_rShift, 0, 'f', 4)
@@ -747,6 +763,8 @@ void ColorCalibrationDialog::onCalculatePhotometricClicked() {
     QApplication::restoreOverrideCursor();
 
     if (ok) {
+        m_calcPhotoRShift = m_rShift; m_calcPhotoGShift = m_gShift; m_calcPhotoBShift = m_bShift;
+        m_calcPhotoRScale = m_rScale; m_calcPhotoGScale = m_gScale; m_calcPhotoBScale = m_bScale;
         syncUiFromValues();
         m_photoStatusLabel->setText(QString::fromStdString(infoMsg));
         m_photoStatusLabel->setStyleSheet("color: #4caf50; font-weight: bold;");
@@ -818,6 +836,8 @@ void ColorCalibrationDialog::onCalculateSpectralClicked() {
     QApplication::restoreOverrideCursor();
 
     if (ok) {
+        m_calcSpectralRShift = m_rShift; m_calcSpectralGShift = m_gShift; m_calcSpectralBShift = m_bShift;
+        m_calcSpectralRScale = m_rScale; m_calcSpectralGScale = m_gScale; m_calcSpectralBScale = m_bScale;
         syncUiFromValues();
         m_spectralStatusLabel->setText(QString::fromStdString(infoMsg));
         m_spectralStatusLabel->setStyleSheet("color: #4caf50; font-weight: bold;");
@@ -891,6 +911,10 @@ void ColorCalibrationDialog::clearPreview() {
 
 QMdiSubWindow* ColorCalibrationDialog::getTargetWindow() const {
     return m_currentTrackedSub;
+}
+
+bool ColorCalibrationDialog::isAssociatedSubWindow(QMdiSubWindow* window) const {
+    return window != nullptr && window == m_pccResultsSub;
 }
 
 ImageVariant ColorCalibrationDialog::applyPreview(const ImageVariant& baseImg) {

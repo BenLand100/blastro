@@ -70,7 +70,7 @@ StarFindingDialog::StarFindingDialog(WorkspaceRegistry& workspace, QWidget* pare
     // Buttons Box
     QHBoxLayout* btnLayout = new QHBoxLayout();
     
-    QPushButton* prefsBtn = new QPushButton("Preferences...", this);
+    QPushButton* prefsBtn = new QPushButton("Preferences", this);
     connect(prefsBtn, &QPushButton::clicked, this, &StarFindingDialog::onPrefsClicked);
     btnLayout->addWidget(prefsBtn);
 

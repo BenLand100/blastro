@@ -49,6 +49,7 @@ public:
     virtual bool hasActivePreview() const { return false; }
     virtual void clearPreview() {}
     virtual QMdiSubWindow* getTargetWindow() const { return nullptr; }
+    virtual bool isAssociatedSubWindow(QMdiSubWindow* /*window*/) const { return false; }
 
 
     // Project / session persistence

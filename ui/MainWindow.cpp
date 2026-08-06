@@ -152,7 +152,7 @@ MainWindow::MainWindow(QWidget* parent)
         " |____/|_____\\__,_||___/\\__|_|  \\___/ \n";
     logWindow->appendRawText(welcomeArt, "#00bcd4");
     logWindow->appendRawText(" Welcome to BLastro - Astronomical Image Processing Platform\n"
-                             " Version 0.3.0\n"
+                             " Version 0.4.0\n"
                              "----------------------------------------------------------------\n", "#a0a0a0");
 
     // Position log window near the bottom right by default
@@ -340,7 +340,7 @@ void MainWindow::createMenus() {
     connect(m_saveProjectAct, &QAction::triggered, this, &MainWindow::onSaveProject);
     m_fileMenu->addAction(m_saveProjectAct);
 
-    m_saveProjectAsAct = new QAction("Save Project As...", this);
+    m_saveProjectAsAct = new QAction("Save Project As", this);
     connect(m_saveProjectAsAct, &QAction::triggered, this, &MainWindow::onSaveProjectAs);
     m_fileMenu->addAction(m_saveProjectAsAct);
 
@@ -482,13 +482,25 @@ void MainWindow::createMenus() {
 
     // Automation Menu
     QMenu* automationMenu = menuBar()->addMenu("&Automation");
-    QAction* wbppAct = new QAction("&Preprocessing Wizard...", this);
+    QAction* wbppAct = new QAction("&Preprocessing Wizard", this);
     connect(wbppAct, &QAction::triggered, this, &MainWindow::onOpenPpw);
     automationMenu->addAction(wbppAct);
 
     // Window Menu
     m_windowMenu = menuBar()->addMenu("&Window");
     connect(m_windowMenu, &QMenu::aboutToShow, this, &MainWindow::updateWindowMenu);
+
+    // Help Menu
+    QMenu* helpMenu = menuBar()->addMenu("&Help");
+    QAction* aboutAct = helpMenu->addAction("&About BLastro");
+    connect(aboutAct, &QAction::triggered, this, [this]() {
+        QMessageBox::about(this, "About BLastro",
+            "<h3>BLastro v0.4.0</h3>"
+            "<p>Astronomical Image Processing Software</p>"
+            "<p>Copyright &copy; 2026 Benjamin Land</p>"
+            "<p>Built with C++17, Qt6, CCfits, cfitsio, and OpenMP.</p>"
+            "<p>Licensed under GNU General Public License v3.0.</p>");
+    });
 }
 
 void MainWindow::onOpenImage() {
@@ -1160,7 +1172,7 @@ void MainWindow::onSubWindowActivated(QMdiSubWindow* window) {
     for (auto* sub : m_workspaceArea->subWindowList()) {
         if (auto* dlg = qobject_cast<AlgorithmDialog*>(sub->widget())) {
             if (dlg->hasActivePreview()) {
-                if (window != sub && window != dlg->getTargetWindow()) {
+                if (window != sub && window != dlg->getTargetWindow() && !dlg->isAssociatedSubWindow(window)) {
                     dlg->clearPreview();
                 }
             }

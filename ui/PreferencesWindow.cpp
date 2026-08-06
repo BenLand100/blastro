@@ -76,7 +76,7 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     pclForm->setSpacing(8);
 
     m_moduleEdit = new QLineEdit(this);
-    QPushButton* btnBrowseModule = new QPushButton("Browse...", this);
+    QPushButton* btnBrowseModule = new QPushButton("Browse", this);
     connect(btnBrowseModule, &QPushButton::clicked, this, &PreferencesWindow::onBrowseModule);
     QHBoxLayout* layoutModule = new QHBoxLayout();
     layoutModule->addWidget(m_moduleEdit, 1);
@@ -84,7 +84,7 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     pclForm->addRow("PCL Module Folder (bin):", layoutModule);
 
     m_libEdit = new QLineEdit(this);
-    QPushButton* btnBrowseLib = new QPushButton("Browse...", this);
+    QPushButton* btnBrowseLib = new QPushButton("Browse", this);
     connect(btnBrowseLib, &QPushButton::clicked, this, &PreferencesWindow::onBrowseLib);
     QHBoxLayout* layoutLib = new QHBoxLayout();
     layoutLib->addWidget(m_libEdit, 1);
@@ -92,7 +92,7 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     pclForm->addRow("PCL Lib Folder (shared libs):", layoutLib);
 
     m_libraryEdit = new QLineEdit(this);
-    QPushButton* btnBrowseLibrary = new QPushButton("Browse...", this);
+    QPushButton* btnBrowseLibrary = new QPushButton("Browse", this);
     connect(btnBrowseLibrary, &QPushButton::clicked, this, &PreferencesWindow::onBrowseLibrary);
     QHBoxLayout* layoutLibrary = new QHBoxLayout();
     layoutLibrary->addWidget(m_libraryEdit, 1);
@@ -112,7 +112,7 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     pathsForm->setSpacing(8);
 
     m_tempEdit = new QLineEdit(this);
-    QPushButton* btnBrowseTemp = new QPushButton("Browse...", this);
+    QPushButton* btnBrowseTemp = new QPushButton("Browse", this);
     connect(btnBrowseTemp, &QPushButton::clicked, this, &PreferencesWindow::onBrowseTemp);
     QHBoxLayout* layoutTemp = new QHBoxLayout();
     layoutTemp->addWidget(m_tempEdit, 1);
@@ -124,7 +124,7 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     pathsForm->addRow("Process Folder Name:", m_processFolderEdit);
 
     m_astapPathEdit = new QLineEdit(this);
-    QPushButton* btnBrowseAstap = new QPushButton("Browse...", this);
+    QPushButton* btnBrowseAstap = new QPushButton("Browse", this);
     connect(btnBrowseAstap, &QPushButton::clicked, this, &PreferencesWindow::onBrowseAstap);
     QHBoxLayout* layoutAstap = new QHBoxLayout();
     layoutAstap->addWidget(m_astapPathEdit, 1);
@@ -132,7 +132,7 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     pathsForm->addRow("ASTAP Binary Path:", layoutAstap);
 
     m_solveFieldPathEdit = new QLineEdit(this);
-    QPushButton* btnBrowseSolveField = new QPushButton("Browse...", this);
+    QPushButton* btnBrowseSolveField = new QPushButton("Browse", this);
     connect(btnBrowseSolveField, &QPushButton::clicked, this, &PreferencesWindow::onBrowseSolveField);
     QHBoxLayout* layoutSolveField = new QHBoxLayout();
     layoutSolveField->addWidget(m_solveFieldPathEdit, 1);

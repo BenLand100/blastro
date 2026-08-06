@@ -1188,7 +1188,7 @@ bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
     }
 
     if (matches.size() < 3) {
-        infoMsg = "Insufficient matching unsaturated stars found for SPCC (" + std::to_string(matches.size()) + " matched).";
+        infoMsg = "Insufficient matching unsaturated stars found for Spectral calibration (" + std::to_string(matches.size()) + " matched).";
         return false;
     }
 
@@ -1209,7 +1209,7 @@ bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
     }
 
     if (rScaleRatios.empty() || bScaleRatios.empty()) {
-        infoMsg = "Failed to calculate SPCC channel gains.";
+        infoMsg = "Failed to calculate Spectral calibration channel gains.";
         return false;
     }
 
@@ -1233,7 +1233,7 @@ bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
         }
     }
 
-    infoMsg = "SPCC calibration solved: " + std::to_string(matches.size()) + " stars matched using Sensor: " + sensorProfile + ", Filter: " + filterProfile + ", WhiteRef: " + whiteRefProfile + ".";
+    infoMsg = "Spectral calibration solved: " + std::to_string(matches.size()) + " stars matched using Sensor: " + sensorProfile + ", Filter: " + filterProfile + ", WhiteRef: " + whiteRefProfile + ".";
     return true;
 }
 

@@ -226,7 +226,7 @@ void PCCScatterPlot::paintEvent(QPaintEvent*) {
 PCCResultsWindow::PCCResultsWindow(QWidget* parent)
     : QWidget(parent)
 {
-    setWindowTitle("Photometric Results");
+    setWindowTitle("Color Calibration Results");
 
     // Dark theme background
     setStyleSheet(
@@ -243,10 +243,10 @@ PCCResultsWindow::PCCResultsWindow(QWidget* parent)
     root->setSpacing(8);
 
     // Header
-    QLabel* header = new QLabel("Photometric Color Calibration Results", this);
-    header->setObjectName("header");
-    header->setAlignment(Qt::AlignHCenter);
-    root->addWidget(header);
+    m_headerLabel = new QLabel("Color Calibration Results", this);
+    m_headerLabel->setObjectName("header");
+    m_headerLabel->setAlignment(Qt::AlignHCenter);
+    root->addWidget(m_headerLabel);
 
     // Thin divider
     QFrame* div = new QFrame(this);
@@ -279,7 +279,13 @@ void PCCResultsWindow::setResults(const std::vector<PCCStarMatch>& matches,
                                    double rShift, double gShift, double bShift,
                                    double rScale, double gScale, double bScale,
                                    const std::string& catalogName,
-                                   const std::string& targetImageName) {
+                                   const std::string& targetImageName,
+                                   bool isSpectral) {
+    if (m_headerLabel) {
+        m_headerLabel->setText(isSpectral ? "Spectral Color Calibration Results" : "Photometric Color Calibration Results");
+    }
+    setWindowTitle(isSpectral ? "Spectral Calibration Results" : "Photometric Calibration Results");
+
     m_rgPlot->setData(matches);
     m_bgPlot->setData(matches);
 
@@ -312,16 +318,22 @@ void PCCResultsWindow::setResults(const std::vector<PCCStarMatch>& matches,
     QString target = QString::fromStdString(targetImageName);
 
     // Determine catalog filter description for tooltip
-    bool isGaia = (catalogName.find("Gaia") != std::string::npos ||
-                   catalogName.find("gaia") != std::string::npos);
-    QString filterNote = isGaia
-        ? "Gaia uses broadband G/BP/RP filters — the obs/cat ratio slope (color transform) corrects\n"
-          "for the mismatch between Gaia's filter system and your camera's Bayer R/G/B response.\n"
-          "A non-unity slope is expected and correct behavior."
-        : "APASS uses Johnson B/V/r' — closer to a typical camera's Bayer response,\n"
-          "so the obs/cat ratio slope will be nearer to 1. Residual scatter reflects\n"
-          "stellar color diversity and sensor QE differences."
-;
+    QString filterNote;
+    if (isSpectral) {
+        filterNote = "Method: Spectral Calibration (Sensor QE + Filter Transmission + White Ref SED)\n"
+                     "Synthetic star flux ratios are computed by integrating blackbody SEDs B(T_eff)\n"
+                     "across the selected sensor QE and filter bandpass profiles.";
+    } else {
+        bool isGaia = (catalogName.find("Gaia") != std::string::npos ||
+                       catalogName.find("gaia") != std::string::npos);
+        filterNote = isGaia
+            ? "Method: Photometric Calibration (Gaia DR3 G/BP/RP)\n"
+              "The obs/cat ratio slope corrects for passband mismatches between Gaia's filter system\n"
+              "and your camera's Bayer response."
+            : "Method: Photometric Calibration (APASS DR9 Johnson B/V/r')\n"
+              "APASS uses Johnson/Sloan passbands. Residual scatter reflects stellar color diversity\n"
+              "and sensor QE differences.";
+    }
 
     QString stats = QString(
         "Image:      %1\n"
@@ -330,10 +342,10 @@ void PCCResultsWindow::setResults(const std::vector<PCCStarMatch>& matches,
         "Background Offsets (sky):   R = %4    G = %5    B = %6\n"
         "Color Scale Gains:          R = %7    G = %8    B = %9\n"
         "\n"
-        "Color Transform (catalog/observed ratio — expected ≠ 1.0 due to filter system offset):\n"
+        "Color Transform (model/observed ratio):\n"
         "   R/G slope = %10       B/G slope = %11\n"
         "\n"
-        "Fit Residuals (obs − cat):  R/G RMS = %12    B/G RMS = %13\n"
+        "Fit Residuals (obs − model): R/G RMS = %12    B/G RMS = %13\n"
         "\n"
         "%14"
     )

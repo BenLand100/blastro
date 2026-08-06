@@ -73,12 +73,12 @@ $$\text{Pixel}_{\text{out}}(C) = \max\left(0, \left(\text{Pixel}_{\text{in}}(C) 
 2. **Automatic Mode**:
    - **Background Neutralization**: Performs 3-iterative $2.5\sigma$-clipping on sub-sampled non-star background pixels per channel to compute median sky background levels ($C_{\text{shift}}$).
    - **Star Flux Ratio Balancing**: Detects star centroids using `StarFinder`, measures integrated aperture flux minus background ($\sum (I - C_{\text{shift}})$), and calculates median flux ratios to equalize average star colors to G2V white balance ($R_{\text{scale}} = k_R, G_{\text{scale}} = 1.0, B_{\text{scale}} = k_B$).
-3. **Photometric Mode (PCC)**:
+3. **Photometric Mode (Photometric calibration)**:
    - Uses solved WCS astrometric headers (`CRVAL1/2`, `CRPIX1/2`, `CD1_1..CD2_2` matrix) with gnomonic (TAN) projection to transform star pixel centroids $(x_i, y_i)$ to sky coordinates $(\text{RA}_i, \text{Dec}_i)$.
    - Submits ADQL REST queries to primary or backup VizieR TAP endpoints for Gaia DR3 (`I/355/gaiadr3`) or APASS DR9 (`II/336/apass9`) star catalog magnitudes in the field of view.
    - Cross-matches detected image stars with catalog stars within a configurable angular radius.
    - Fits linear least-squares regression between observed star fluxes and catalog passband fluxes to solve optimal channel gains.
-4. **Spectrophotometric Mode (SPCC)**:
+4. **Spectral Mode (Spectral calibration)**:
    - Integrates synthetic blackbody stellar spectra $B(\lambda, T_{\text{eff}})$ derived from catalog star color indices ($BP - RP$ or $B - V$) over specific sensor Quantum Efficiency ($S(\lambda)$) and filter transmission ($T_C(\lambda)$) curves across 380 nm to 750 nm.
    - Normalizes synthetic flux integrals against a target White Reference SED ($I_{\text{ref}}(\lambda)$):
      $$F_C^{\text{synth}} = \int_{380}^{750} B(\lambda, T_{\text{eff}}) \cdot S(\lambda) \cdot T_C(\lambda) \, d\lambda$$
@@ -87,6 +87,6 @@ $$\text{Pixel}_{\text{out}}(C) = \max\left(0, \left(\text{Pixel}_{\text{in}}(C) 
    - Supported White Reference SEDs: Average Spiral Galaxy, G2V Solar Star, Equal Energy.
 
 ### Catalog TAP Mirrors & Failover
-- Preferences store configurable Primary and Backup TAP URLs for APASS and Gaia DR3 catalogs (default primary: CDS VizieR TAP `https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync`, default backup: Harvard VizieR TAP `https://vizier.cfa.harvard.edu/TAPVizieR/tap/sync`).
+- Preferences store configurable Primary and Backup TAP URLs for APASS and Gaia DR3 catalogs (default primary: CDS VizieR TAP `https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync`, default backup: CDS Mirror `https://tapvizier.u-strasbg.fr/TAPVizieR/tap/sync`).
 - Catalog queries attempt the primary mirror URL first, automatically failing over to the backup mirror if the primary mirror times out or fails.
 

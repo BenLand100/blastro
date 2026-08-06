@@ -52,6 +52,7 @@ public:
     bool hasActivePreview() const override;
     void clearPreview() override;
     QMdiSubWindow* getTargetWindow() const override;
+    bool isAssociatedSubWindow(QMdiSubWindow* window) const override;
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -147,6 +148,15 @@ private:
     bool m_hasCalculatedAuto = false;
     bool m_hasCalculatedPhoto = false;
     bool m_hasCalculatedSpectral = false;
+
+    double m_calcAutoRShift = 0.0, m_calcAutoGShift = 0.0, m_calcAutoBShift = 0.0;
+    double m_calcAutoRScale = 1.0, m_calcAutoGScale = 1.0, m_calcAutoBScale = 1.0;
+
+    double m_calcPhotoRShift = 0.0, m_calcPhotoGShift = 0.0, m_calcPhotoBShift = 0.0;
+    double m_calcPhotoRScale = 1.0, m_calcPhotoGScale = 1.0, m_calcPhotoBScale = 1.0;
+
+    double m_calcSpectralRShift = 0.0, m_calcSpectralGShift = 0.0, m_calcSpectralBShift = 0.0;
+    double m_calcSpectralRScale = 1.0, m_calcSpectralGScale = 1.0, m_calcSpectralBScale = 1.0;
 
     // Track parameter values used for the last calculation to control Calculate button states
     bool m_calcAutoValid = false;

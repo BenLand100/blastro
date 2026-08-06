@@ -292,7 +292,7 @@ BackgroundExtractionDialog::BackgroundExtractionDialog(WorkspaceRegistry& worksp
     // Buttons Box
     QHBoxLayout* btnLayout = new QHBoxLayout();
     
-    QPushButton* prefsBtn = new QPushButton("Preferences...", this);
+    QPushButton* prefsBtn = new QPushButton("Preferences", this);
     connect(prefsBtn, &QPushButton::clicked, this, &BackgroundExtractionDialog::onPrefsClicked);
     btnLayout->addWidget(prefsBtn);
 

@@ -466,7 +466,7 @@ StretchingDialog::StretchingDialog(WorkspaceRegistry& workspace, QWidget* parent
 
     // 4. Dialog Action Buttons
     QHBoxLayout* btnLayout = new QHBoxLayout();
-    QPushButton* prefsBtn = new QPushButton("Preferences...", this);
+    QPushButton* prefsBtn = new QPushButton("Preferences", this);
     connect(prefsBtn, &QPushButton::clicked, this, &StretchingDialog::onPrefsClicked);
     btnLayout->addWidget(prefsBtn);
 

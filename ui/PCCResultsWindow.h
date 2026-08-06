@@ -69,9 +69,11 @@ public:
                     double rShift, double gShift, double bShift,
                     double rScale, double gScale, double bScale,
                     const std::string& catalogName,
-                    const std::string& targetImageName);
+                    const std::string& targetImageName,
+                    bool isSpectral = false);
 
 private:
+    QLabel* m_headerLabel;
     PCCScatterPlot* m_rgPlot;
     PCCScatterPlot* m_bgPlot;
     QLabel*         m_statsLabel;
