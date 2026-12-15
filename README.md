@@ -1,84 +1,77 @@
 # BLastro
 
-
 ![BLastro Logo](ui/icons/bl_spacey_icon.png)
 
-**BLastro** is an astronomical image processing toolkit. It provides the necessary features for processing both OSC (One Shot Color) and Mono images from raw data to a final result. 
-
-Built with performance in mind, BLastro leverages C++17, Qt6, and OpenMP, utilizing algorithms based on the `oscdeeppy` library.
+**BLastro** is an open-source astronomical image processing toolkit built with C++17, Qt6, and OpenMP. It supports end-to-end processing of both OSC (One-Shot Color) and Monochrome astrophotography data, from raw calibration frames to final stretched images.
 
 ## Key Features
 
-- **Full Processing Pipeline:** Calibration, Debayering (including sparse CFA for native color integrity), Background Normalization, Star Finding, Alignment (supporting full mathematically rigorous Drizzle), Registration, and Stacking.
-- **Advanced Adjustments:** Stretching (Histogram Transform, Generalized Hyperbolic Stretch, and interactive Spline Curves), Color Calibration (Automatic, Photometric with online Gaia/APASS catalogs, and Manual), PixelMath, and filtering.
-- **PixInsight Plugin Compatibility:** A first-of-its-kind `PCLBridge` allows you to load and execute select plugins and modules designed for the PixInsight ecosystem directly inside BLastro. Output console messages from loaded modules are formatted with native terminal ANSI color sequence parsing, and logged under the module's own name for a cleaner developer log.
-- **Workspace:** An MDI (Multiple Document Interface) workspace allows you to work with multiple images, cubes, and image batches simultaneously. During in-place background processing by native algorithms or PCL modules, updates to the UI viewport are automatically suspended to ensure thread safety.
-- **Third-Party Repositories Manager:** Configure and query PixInsight-compatible repository feeds (like DeepSNR or SetiAstro) directly. The update manager parses `updates.xri` XML manifests, filters by target platform (Linux/x64), downloads packages securely, and automatically extracts/installs plugins locally.
-- **FITS Support:** Comprehensive support for FITS files via CCfits/cfitsio, as well as common image formats.
+- **Full Processing Pipeline:** Calibration, Debayering (including sparse CFA for native color integrity), Background Extraction & Normalization, Star Finding, Registration, Alignment (Bilinear, Bicubic, Lanczos, and mathematically rigorous Drizzle), Stacking, and an automated **Preprocessing Wizard (PPW)**.
+- **Advanced Image Processing:** Histogram Transform (HT), Generalized Hyperbolic Stretch (GHS), Monotone Cubic Spline Curves, Color Calibration (Automatic, Photometric via Gaia DR3/APASS DR9, Spectrophotometric/SPCC, and Manual), Astrometric Platesolving (`solve-field` / ASTAP), and ExprTk-based PixelMath.
+- **PixInsight PCL Compatibility:** A built-in `PCLBridge` dynamically loads and runs select compiled PixInsight PCL modules (`.so` / `.dll` / `.dylib`) directly inside BLastro, with ANSI console color parsing and a built-in repository package manager (`File -> PCL Repo Packages`).
+- **MDI Workspace & Projects:** Work with multiple images and frame batches simultaneously, with session auto-restore and portable project directories.
+- **FITS & Standard Image I/O:** Comprehensive FITS support via CCfits/cfitsio (including WCS metadata and multi-plane drizzle outputs) alongside standard image formats.
 
 ## Getting Started
 
 ### Prerequisites
 
-You will need the following dependencies installed on your system to build BLastro:
-
 - CMake (3.16+)
-- Qt6 (Core, Gui, Widgets)
+- C++17 compiler (GCC, Clang, or MinGW)
+- Qt6 (`Core`, `Gui`, `Widgets`, `Network`)
 - OpenMP
 - CCfits & cfitsio
 
 ### Building from Source
 
 ```bash
-mkdir build
-cd build
+mkdir -p build && cd build
 cmake ..
-make -j$(nproc)
+cmake --build . -j$(nproc)
 ```
 
 ### Running
 
-To launch the GUI, simply run:
 ```bash
-./blastro
+# Launch the GUI
+./build/blastro
+
+# Preload images on startup (positional arguments or -i/--image)
+./build/blastro /path/to/image1.fits /path/to/image2.fits
+./build/blastro -i /path/to/image1.fits -i /path/to/image2.fits
+
+# Open a project directory or start with a clean workspace
+./build/blastro --project /path/to/project_dir
+./build/blastro --no-restore
 ```
 
-You can also preload images directly from the command line:
+Run `./build/blastro --help` for the full list of CLI flags (including batch automation options `--run-algo`, `--run-pcl`, `--opts`, and `--exit`).
+
+### Running Tests
+
 ```bash
-./blastro --load-image /path/to/image1.fits --load-image /path/to/image2.fits
+./build/test_algorithms
 ```
 
-## Third-Party Plugins Setup (DeepSNR & RC-Astro)
+## Documentation
 
-BLastro features a built-in package installer and dynamic loader designed to work with PixInsight-compatible third-party update repositories.
+All detailed user and developer documentation lives in [`docs/`](docs/) using the **Open Knowledge Format (OKF)**:
 
-### 1. Adding Repository Feeds
-Open **Preferences** (wrench icon or menu) and navigate to the **Update Repositories** tab. You can add the following official feed URLs:
-- **DeepSNR**: `https://pixinsight.deepsnrastro.com/` (Configured by default)
-- **BlurXTerminator**: `https://www.rc-astro.com/BlurXTerminator/PixInsight/`
-- **StarXTerminator**: `https://www.rc-astro.com/StarXTerminator/PixInsight/`
-- **TensorFlow CPU dependency**: `https://www.rc-astro.com/TensorFlow/PixInsight/CPU/` (Required for running RC-Astro neural networks)
-
-### 2. Installing Packages
-1. Open **Algorithms** -> **Install from Repo...**
-2. Click **Check** to fetch and parse the packages from the configured repositories.
-3. Check the packages you want to install (e.g., `DeepSNR`, `BlurXTerminator`, `StarXTerminator`, and `TensorFlow CPU`).
-4. Click **Download & Install**. BLastro will securely download the archives and extract them directly into the local `plugins/` structure:
-   - Module shared libraries (`.so` / `.dll` / `.dylib`) -> `plugins/bin/`
-   - Auxiliary core libraries (TensorFlow) -> `plugins/lib/`
-   - AI neural network models (`.pb` files) -> `plugins/library/`
-
-### 3. Startup & Execution
-- **Dynamic Library Preloading**: Open **Preferences** (General Settings tab) and check **Preload all libraries in PCL lib folder on startup** so the neural network and auxiliary library dependencies are loaded correctly.
-- **Autoloading**: Restart BLastro. It recursively scans the `plugins/bin/` directory on startup, loads all installed PCL modules, and registers them directly in the **Algorithms** menu.
-
----
+| Document | Audience | Summary |
+| :--- | :--- | :--- |
+| [User Guide](docs/usage.md) | Users | Viewport & batch controls, stretching, background extraction, color calibration, PPW, projects, CLI flags, and third-party PCL plugin setup. |
+| [Developer & Agent Guide](AGENTS.md) | Contributors & AI Agents | Repository architecture, module dependency invariants, build/test commands, and contribution checklist. |
+| [Core Architecture](docs/architecture.md) | Developers | `ImageBuffer` memory alignment, OpenMP concurrency rules, and `WorkspaceRegistry` thread safety. |
+| [Algorithms & Math](docs/algorithms.md) | Developers | StarFinder, stacking/drizzle `NaN` rules, affine alignment, WCS metadata, PixelMath, and color calibration. |
+| [Preprocessing Pipeline](docs/preprocessing_pipeline.md) | Developers | Staged PPW execution, calibration matching, mutual stack alignment, and output naming. |
+| [UI Guidelines](docs/ui_guidelines.md) | Developers | MDI subwindow lifecycles, live LUT & manual preview recipes, and dialog layout rules. |
+| [PCL Bridge](docs/pcl_bridge.md) | Developers | Dynamic PCL C++ ABI loading, stub generation, ANSI console parsing, and package management. |
+| [Roadmap & Immediate Improvements](docs/roadmap.md) | Contributors | Tracked TODOs, planned features, and prioritized technical debt. |
 
 ## Contributing
 
-We welcome contributions! If you're interested in adding new algorithms or improving the PCL Bridge, please check out our [Developing Guide](DEVELOPING.md) for an architectural overview and instructions.
-
+Contributions are welcome! Please read [`AGENTS.md`](AGENTS.md) before making changes so your code adheres to BLastro's module boundaries, threading invariants, and documentation synchronization policy.
 
 ## License
 
-This software is licensed under the terms of the GNU General Public License version 3.0 (GPL v3). See the [LICENSE](LICENSE) file for the full license text.
+BLastro is licensed under the GNU General Public License v3.0 (GPL v3). See [LICENSE](LICENSE) for the full license text.

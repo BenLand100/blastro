@@ -1,0 +1,169 @@
+---
+type: guide
+title: BLastro User Guide and Controls
+description: Viewport navigation, batch shortcuts, image operations, stretching, background extraction, color calibration, platesolving, Preprocessing Wizard, project management, CLI flags, and PCL plugin setup.
+tags: [usage, guide, ui, shortcuts, cli, plugins, workflows]
+resource: ui/
+timestamp: 2026-12-15T09:40:00Z
+---
+
+# BLastro User Guide
+
+This guide documents BLastro's viewport controls, keyboard shortcuts, core processing workflows, command-line options, and third-party PixInsight PCL plugin setup.
+
+---
+
+## 1. Image View Navigation & Selection Controls
+
+| Control | Action | Details |
+| :--- | :--- | :--- |
+| **Left Click / Middle Click + Drag** | **Pan Viewport** | Pans/scrolls the image inside the viewport. |
+| **Scroll Wheel** | **Zoom In / Out** | Zooms centered directly under the mouse pointer. |
+| **Shift + Left Click & Drag** | **Create Region Selection** | Draws a rectangular crop/selection area with a dark stencil overlay outside the selection. |
+| **Shift + Hover / Drag Edges** | **Resize Selection** | Hovering near selection edges or corners with `Shift` held displays resize cursors. |
+| **Escape** | **Clear Selection** | Dismisses any active region selection. |
+
+---
+
+## 2. Image Batch Controls
+
+When an **Image Batch** window is focused:
+
+- **Right Arrow**: Advance to the next frame.
+- **Left Arrow**: Return to the previous frame.
+- **Spacebar**: Toggle the check/selection status of the current frame (used to include/exclude frames during alignment, registration, or stacking).
+
+---
+
+## 3. Image Menu & Operations
+
+Basic image mutations apply to the **active single-image MDI window** (`Image` menu):
+
+- **Undo (`Ctrl + Z`) / Redo (`Ctrl + Y`)**: Reverts or reapplies image mutations (Flip, Mirror, Rotate, Crop, Stretching, Background Extraction).
+- **Clone**: Duplicates the active image into a new workspace window.
+- **Flip Vertical / Mirror Horizontal**: Flips the image vertically or horizontally.
+- **Rotate 90° CW / 90° CCW / 180°**: Rotates the image and adjusts MDI window dimensions.
+- **Crop (`Ctrl + K`)**: Crops to the active selection box (enabled only when a selection is drawn).
+
+> [!NOTE]
+> The undo stack keeps up to **10 history states** per single-image window to bound RAM usage. Batch windows do not maintain per-frame undo stacks.
+
+---
+
+## 4. Stretching (Histogram Transform, GHS & Curves)
+
+Open **Algorithms -> Stretching** to access three mutually exclusive stretching modes with live LUT preview:
+
+- **Histogram Transform (HT) & Generalized Hyperbolic Stretch (GHS)**:
+  - **Adjust Parameters**: Left-click and drag any vertical marker line (e.g., Black Point, Midpoint, Symmetry Point).
+  - **Pan Histogram**: Right-click and drag horizontally over the histogram.
+  - **Zoom Histogram**: Scroll the mouse wheel over the histogram centered on the cursor.
+- **Curves (Monotone Cubic Spline)**:
+  - **Add / Move Points**: Left-click on the curve or grid to add a control point; click and drag any point to adjust the curve.
+  - **Remove Points**: Right-click (or double-click) on an existing control point to delete it.
+  - **Interpolation**: Uses Fritsch-Carlson Monotone Cubic Spline interpolation to avoid unnatural overshoot or inversion.
+  - **Channels**: `L` edits Luminance while preserving color; `S` adjusts Saturation only; `K`, `R`, `G`, and `B` adjust linked or individual channel intensities.
+
+---
+
+## 5. Background Extraction
+
+Open **Algorithms -> Background Extraction** to model and remove sky gradients (light pollution, vignetting):
+
+1. **Place Control Points**: With the dialog open, use **Ctrl + Left Click** on pure sky background regions (avoid stars, nebulosity, and galaxies). Use **Ctrl + Right Click** near an existing point to remove it. Standard left-click drag still pans the viewport.
+2. **Execute**: Fits a 2D polynomial or RBF surface to the sample points and subtracts it.
+3. **Verify**: Because the viewport auto-stretches previews around the background median, check corner pixel readouts before/after subtraction and re-apply auto-stretch to observe improved target contrast.
+
+---
+
+## 6. Color Calibration (Automatic, Photometric, Spectral & Manual)
+
+Open **Algorithms -> Color Calibration** to neutralize sky background offsets and balance RGB channel gains:
+
+- **Automatic Tab**:
+  - Uses iterative $\sigma$-clipping on non-star background pixels to estimate per-channel sky offsets ($R_{\text{shift}}, G_{\text{shift}}, B_{\text{shift}}$).
+  - Detects stars with `StarFinder` and equalizes integrated star flux ratios to a G2V white balance.
+- **Photometric Tab (PCC)**:
+  - Uses WCS astrometric headers to query online TAP catalogs (**Gaia DR3** or **APASS DR9** via VizieR, with primary/backup mirror failover configured in Preferences) or local catalog files.
+  - Cross-matches detected stars to catalog stars and fits linear channel gains ($R_{\text{scale}}, G_{\text{scale}}, B_{\text{scale}}$).
+  - Includes a **Platesolve Image...** shortcut if the image lacks a WCS solution.
+- **Spectral Tab (SPCC)**:
+  - Integrates synthetic blackbody stellar spectra derived from catalog color indices against selectable sensor quantum efficiency profiles (e.g., Sony IMX571/455, IMX294/071, KAF-8300, Ideal Flat), filter curves (Baader, Astrodon, Optolong, ZWO, Antlia, Boxcar), and white reference SEDs (Average Spiral Galaxy, G2V Star, Equal Energy).
+- **Manual Tab**:
+  - Direct sliders and spinboxes for per-channel shifts and scale gains, with **Sample Background Neutralization** and **Reset Gains to 1.0** shortcuts.
+- **Live Preview**: Toggle **Live Preview** to inspect calibration adjustments in the viewport before applying.
+
+---
+
+## 7. Astrometry & Platesolving
+
+Open **Algorithms -> Platesolving** to solve WCS coordinates on an image or frame batch:
+
+- **Solver Setup**: Configure executable paths for **ASTAP** or **solve-field** in **File -> Preferences** (General Settings).
+- **Hints**: Providing focal length, pixel size, and approximate RA/Dec (degrees) constrains the search radius for faster solving.
+- **Metadata**: Writes WCS keywords (`CRVAL1/2`, `CRPIX1/2`, `CD` matrix / `CROTA2`) into `ImageMetadata`, which are preserved through downstream alignment and stacking.
+
+---
+
+## 8. Preprocessing Wizard (PPW)
+
+Open **Automation -> Preprocessing Wizard** to automate calibration, star detection, registration, background normalization, alignment, and stacking:
+
+- **Stage 1 (Calibration, Star Finding & Registration)**: Matches bias/dark/flat masters to light frames by sensor gain, dimensions, exposure, binning, and filter, then detects stars and registers frames so you can inspect and filter them before stacking.
+- **Stage 2 (Background Normalization, Alignment & Stacking)**: Re-projects reference background sample grids onto target frames, performs single-pass mutual alignment, and stacks with optional additive/multiplicative normalization.
+- **Output Controls**:
+  - **Open Calibration Stacks / Open Light Masters**: Automatically opens master frames in the workspace upon completion.
+  - **Keep Intermediate Files**: Moves calibrated flats, calibrated/debayered lights, and aligned lights into structured subfolders (`flat_calib`, `light_calib`, `light_align`) inside your output directory.
+
+> [!TIP]
+> **OSC CFA Drizzle**: For sharper OSC stacks without standard debayer interpolation, set **Debayer Method** to `sparse`, choose **Drizzle** as the **Alignment Mode**, and configure **Drizzle Scale** and **Drizzle Drop Size**. Output is a 6-plane FITS master containing RGB channels plus coverage weight maps.
+
+---
+
+## 9. Project Management & Session Persistence
+
+- **Projects (`File -> Save Project` / `Open Project`)**: Stored as a directory containing `project.json` (window layout, dialog parameters, image references) and optional copied image files for portability. Opening or saving a project sets the working directory (`CWD`), directing intermediate `{CWD}/process` outputs into the project folder.
+- **Session Auto-Restore**: Closing BLastro saves window geometry and dialog settings to `~/.config/blastro/last_session.json` and restores them on the next launch (bypass with `--no-restore`).
+
+---
+
+## 10. Command-Line Interface (CLI)
+
+| Flag | Description |
+| :--- | :--- |
+| `[images...]` or `-i, --image <path>` | Load one or more image files on startup (repeatable). |
+| `-p, --project <dir>` | Open a saved project directory on startup. |
+| `-s, --session <file>` | Restore layout and dialog settings from a specific session JSON file. |
+| `-n, --no-restore` | Skip restoring the previous session. |
+| `-f, --fullscreen` | Start the main window in fullscreen mode. |
+| `--run-algo <name>` | Run a built-in algorithm by name (e.g., `Register`, `Stack`). |
+| `--run-pcl <plugin_path>` | Load a PCL module and execute its process on the active image. |
+| `--opts <k=v,...>` | Comma-separated `key=value` options for `--run-algo` or `--run-pcl`. |
+| `-e, --exit` | Automatically exit after completing CLI actions. |
+| `-h, --help` / `-v, --version` | Display CLI help or BLastro version. |
+
+---
+
+## 11. Third-Party PCL Plugins Setup (DeepSNR & RC-Astro)
+
+BLastro includes a package installer and dynamic loader for PixInsight-compatible update repositories.
+
+### 1. Configure Repository Feeds
+Open **File -> Preferences** and go to the **Update Repositories** tab. Example repository URLs:
+- **DeepSNR**: `https://pixinsight.deepsnrastro.com/` (configured by default)
+- **BlurXTerminator**: `https://www.rc-astro.com/BlurXTerminator/PixInsight/`
+- **StarXTerminator**: `https://www.rc-astro.com/StarXTerminator/PixInsight/`
+- **TensorFlow CPU dependency**: `https://www.rc-astro.com/TensorFlow/PixInsight/CPU/` (required for RC-Astro neural networks)
+
+### 2. Install Packages
+1. Open **File -> PCL Repo Packages**.
+2. Click **Check** to fetch and parse `updates.xri` manifests.
+3. Select the desired packages (e.g., `DeepSNR`, `BlurXTerminator`, `StarXTerminator`, `TensorFlow CPU`).
+4. Click **Download & Install**. Packages are extracted into `plugins/`:
+   - Shared library modules (`.so` / `.dll` / `.dylib`) -> `plugins/bin/`
+   - Auxiliary runtime libraries (e.g., TensorFlow) -> `plugins/lib/`
+   - Neural network models (`.pb`) -> `plugins/library/`
+
+### 3. Startup & Autoloading
+- In **File -> Preferences** (General Settings), enable **Preload all libraries in PCL lib folder on startup** so auxiliary libraries (such as TensorFlow) are loaded before dependent modules.
+- Restart BLastro. It scans `plugins/bin/` on startup, loads installed PCL modules, and registers them in the **Algorithms** menu.
