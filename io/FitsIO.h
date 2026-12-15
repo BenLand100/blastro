@@ -26,23 +26,6 @@ namespace CCfits { class FITS; }
 
 namespace blastro {
 
-struct FitsHeaderInfo {
-    double exposureTime = 0.0;
-    std::string filter = "None";
-    std::string imageType = "Light";
-    int binningX = 1;
-    int binningY = 1;
-    int width = 0;
-    int height = 0;
-    double gain = 0.0;
-    std::string objectName = "";
-    double raHint = -1.0;
-    double decHint = -99.0;
-    double focalLength = 0.0;
-    double pixelSize = 0.0;
-    bool hasRaDec = false;
-};
-
 class FitsIO : public ImageReader, public ImageWriter {
 public:
     FitsIO() = default;

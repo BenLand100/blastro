@@ -21,6 +21,7 @@ This document tracks high-priority issues that need immediate attention as well 
 - **Build, CTest & Portability**: Enabled `-Wall -Wextra` (`/W4`), guarded `__PCL_LINUX`/`__PCL_MACOSX`/`__PCL_WINDOWS`, wired up CTest (`test_algorithms`), fixed Qt6 `QCheckBox::checkStateChanged` deprecations, moved `test_algorithms` FITS outputs to the system temp directory, and replaced `curl` + hardcoded Linux filtering in `UpdateManagerDialog` with `Qt6::Network` and dynamic OS/arch matching.
 - **Hot Loops & Conventions**: Replaced `pixel()`/`setPixel()` in `StackingAlgorithm.cpp` patch copying with contiguous `std::memcpy` and fixed the relative include in `ui/StretchingDialog.cpp`.
 - **End-to-End UI Workflow Automation & Meridian-Flip Registration**: Added `WorkflowRunner` (`--run-workflow <json>`), `test_ui_workflows` (OSC + MONO in CTest), fixed the `WorkspaceArea::~WorkspaceArea()` use-after-destroy exit crash, and upgraded `ConstellationMatcher` with coarse-bin Hough voting, global full-frame re-matching, and binary-searched triangle RANSAC (verified on real 6248×4176 meridian-flipped Sh2-261 data).
+- **XISF 1.0 Reader & Writer (`io/XisfIO`) & Direct Calibration Master Support**: Implemented native monolithic `.xisf` reading (multi-`<Image>` `id="integration"` selection, `UInt8`/`UInt16`/`UInt32`/`UInt64`/`Float32`/`Float64`, `Planar`/`Normal` storage, `attachment`/`embedded`/`inline` locations, uncompressed + `zlib`/`zlib+sh` + optional `liblz4`/`libzstd` + byte unshuffling, `<FITSKeyword>`/`<Property>` metadata, and fast `readHeaderOnly()`) and Float32 `zlib+sh` writing via **Save Image As**, unified `ImageReader` auto-dispatch across `MainWindow`, `PreprocessingWizardDialog`, `PreprocessingPipeline`, and `StackingAlgorithm`, added direct loading of single-file pre-built Master Bias/Dark/Flat files without re-stacking, and added unit tests in `test_algorithms`.
 
 ### Remaining Architectural Debt
 - **Eliminate compiler warnings surfaced by `-Wall -Wextra`**: Clean up remaining unused-variable / unused-parameter / sign-compare warnings across legacy files.
@@ -33,32 +34,7 @@ This document tracks high-priority issues that need immediate attention as well 
 ## 2. Planned Features & Open TODOs
 
 ### Core & Algorithms
-- **XISF 1.0 Reader (`io/XisfIO`) — Next Session Bootstrap Spec**:
-  - **Goal**: Read monolithic `.xisf` files natively across BLastro (single-image open, `ImageBatch`, and PPW calibration masters such as PixInsight WBPP `masterDark_*.xisf` / `masterFlat_*.xisf` / `masterBias_*.xisf`).
-  - **Binary Monolithic Format (XISF 1.0 open spec)**:
-    1. 8-byte ASCII signature: `"XISF0100"`.
-    2. 4-byte little-endian `uint32` XML header length (`hdrLen`), followed by 4-byte reserved (`0`).
-    3. `hdrLen` bytes of UTF-8 XML (`<xisf version="1.0">`) parseable with `QXmlStreamReader` (`Qt6::Core`, zero new required dependencies).
-  - **XML `<Image>` Parsing**:
-    - PixInsight WBPP masters contain multiple `<Image>` tags (`id="integration"`, `rejection_low`, `rejection_high`, `rejection_count`). Default to the first `<Image>` (or `id="integration"` if present).
-    - Parse attributes:
-      - `geometry="W:H:C"` (1 channel -> `GrayscaleImage`, 3 channels -> `RGBImage`).
-      - `sampleFormat`: `Float32`, `Float64`, `UInt8`, `UInt16`, `UInt32` (normalize integers to `[0, 1]` using `bounds` or type max; respect `byteOrder="big"` if set, default `"little"`).
-      - `pixelStorage`: `"Planar"` (default, contiguous plane-by-plane) or `"Normal"` (interleaved RGB).
-      - `location`: `"attachment:<offset>:<size>"` (most common) or `"embedded"` (base64 text child).
-      - `compression`: optional `"<codec>:<uncompressedSize>[:<itemSize>]"` where codec is `zlib`, `zlib+sh`, `lz4`, `lz4+sh`, `lz4hc`, `lz4hc+sh`, `zstd`, `zstd+sh`. Implement uncompressed + `zlib` / `zlib+sh` (byte-unshuffling by `itemSize`) first using `zlib` / `qUncompress`; optionally link `liblz4` / `libzstd` if found in CMake.
-  - **Metadata & Header-Only Fast Path**:
-    - Parse `<FITSKeyword name="..." value="..." comment="..."/>` children into `ImageMetadata::fitsKeywords`, populating `exposureTime`, `gain`, `filter`, and WCS fields (`CRVAL1/2`, `CRPIX1/2`, `CD*`, `CROTA2`) just like `FitsIO`.
-    - Also inspect `<Image imageType="...">` (e.g., `"MasterDark"`, `"MasterFlat"`, `"MasterBias"`) and `<Property id="Instrument:FrameExposureTime" ...>` as fallbacks when FITS keywords are absent.
-    - Provide a lightweight `readHeaderOnly(filepath)` helper (reads only the 16-byte header + `hdrLen` XML, skipping the 100+ MB pixel payload) for fast PPW file scanning and grouping.
-  - **Integration Touchpoints**:
-    1. `io/XisfIO.h`, `io/XisfIO.cpp` (implementing `ImageReader`), added to `io/CMakeLists.txt`.
-    2. `io/ImageReader.cpp`: register `XisfIO` for `.xisf` extension dispatch.
-    3. `algorithms/PreprocessingPipeline.cpp` (`groupFiles()` and calibration/stacking loaders): use `ImageReader` / `XisfIO::readHeaderOnly()` instead of assuming `FitsIO` everywhere; recognize `Master Dark` / `Master Flat` / `Master Bias` in `IMAGETYP` (note: a single master dark/flat/bias file should be usable directly as a master without re-stacking!).
-    4. `ui/PreprocessingWizardDialog.cpp` (`onAddFiles`, `onAddDirectories`, `addInputDirectory`, `addFilesList`): include `*.xisf` in file filters and header scanning.
-    5. `ui/MainWindow.cpp`: include `*.xisf` in Open File / Open Batch dialogs.
-    6. `tests/test_algorithms.cpp`: add unit tests writing synthetic monolithic XISF 1.0 files (uncompressed Float32 Gray/RGB + `zlib+sh` compressed + `<FITSKeyword>` metadata) and verifying `XisfIO` round-trip + PPW master dark matching.
-    7. Real-data verification: add `masters/masterDark_*.xisf` to `tests/workflows/sh2_261_mono.json` and verify dark calibration runs end-to-end.
+- **XISF Real-Data Workflow Verification**: Add external `masters/masterDark_*.xisf` to `tests/workflows/sh2_261_mono.json` and verify dark calibration runs end-to-end on real PixInsight WBPP masters.
 - **OSC Workflow End-to-End Verification**: Run the automated OSC workflow (`tests/workflows/osc_example.json`) on real raw OSC telescope data (calibration, sparse debayer, drizzle, color calibration).
 - **Drizzle Pixel Rejection Audit**: Verify sigma-clipping rejection with drizzle enabled (e.g., satellite trail rejection in Lion Nebula SII 18-frame stack at $2.5\sigma$).
 - **Algorithm Parameter Schema & Documentation**: Formalize algorithm settings definitions, validation, and user-facing descriptions so UI and docs stay automatically aligned.

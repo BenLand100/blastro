@@ -192,7 +192,8 @@ static float determineScaleFactor(int bitpix, const std::valarray<float>& conten
 bool FitsIO::supportsExtension(const std::string& ext) const {
     std::string lowerExt = ext;
     std::transform(lowerExt.begin(), lowerExt.end(), lowerExt.begin(), ::tolower);
-    return (lowerExt == "fits" || lowerExt == "fit" || lowerExt == ".fits" || lowerExt == ".fit");
+    return (lowerExt == "fits" || lowerExt == "fit" || lowerExt == "fts" ||
+            lowerExt == ".fits" || lowerExt == ".fit" || lowerExt == ".fts");
 }
 
 ImageVariant FitsIO::readImage(const std::string& filepath) {
@@ -950,10 +951,14 @@ bool FitsIO::readHeaderInfo(const std::string& filepath, FitsHeaderInfo& info) {
         }
 
         // Read image type
+        info.isMaster = false;
         try {
             std::string imgType;
             image.readKey("IMAGETYP", imgType);
             std::transform(imgType.begin(), imgType.end(), imgType.begin(), ::tolower);
+            if (imgType.find("master") != std::string::npos) {
+                info.isMaster = true;
+            }
             if (imgType.find("bias") != std::string::npos) {
                 info.imageType = "Bias";
             } else if (imgType.find("dark") != std::string::npos) {

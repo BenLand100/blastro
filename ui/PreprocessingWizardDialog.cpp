@@ -890,7 +890,8 @@ PreprocessingWizardDialog::PreprocessingWizardDialog(WorkspaceRegistry& workspac
 }
 
 void PreprocessingWizardDialog::onAddFiles() {
-    QStringList files = QFileDialog::getOpenFileNames(this, "Select FITS files to preprocess", "", "FITS Images (*.fits *.fit)");
+    QStringList files = QFileDialog::getOpenFileNames(this, "Select astronomical image files to preprocess", "",
+                                                      "Astro Images (*.fits *.fit *.fts *.xisf);;FITS Images (*.fits *.fit *.fts);;XISF Images (*.xisf)");
     if (!files.isEmpty()) {
         addFilesList(files);
     }
@@ -917,7 +918,7 @@ void PreprocessingWizardDialog::onAddDirectories() {
     QStringList dirs = dialog.selectedFiles();
     QStringList filepaths;
     for (const auto& dir : dirs) {
-        QDirIterator it(dir, {"*.fits", "*.fit"}, QDir::Files, QDirIterator::Subdirectories);
+        QDirIterator it(dir, {"*.fits", "*.fit", "*.fts", "*.xisf", "*.FITS", "*.FIT", "*.FTS", "*.XISF"}, QDir::Files, QDirIterator::Subdirectories);
         while (it.hasNext()) {
             filepaths << it.next();
         }
@@ -930,7 +931,7 @@ void PreprocessingWizardDialog::onAddDirectories() {
 void PreprocessingWizardDialog::addFilesList(const QStringList& filepaths) {
     for (const auto& path : filepaths) {
         FitsHeaderInfo info;
-        if (FitsIO::readHeaderInfo(path.toStdString(), info)) {
+        if (ImageReader::readHeaderInfoAuto(path.toStdString(), info)) {
             FileEntry entry;
             entry.filepath = path;
             entry.exposure = info.exposureTime;
@@ -1016,7 +1017,7 @@ void PreprocessingWizardDialog::sampleLightFrameHints(const std::vector<QString>
     size_t sampleCount = std::min<size_t>(5, lightPathsToSample.size());
     for (size_t i = 0; i < sampleCount; ++i) {
         FitsHeaderInfo info;
-        if (!FitsIO::readHeaderInfo(lightPathsToSample[i].toStdString(), info)) {
+        if (!ImageReader::readHeaderInfoAuto(lightPathsToSample[i].toStdString(), info)) {
             continue;
         }
 
@@ -1481,7 +1482,7 @@ void PreprocessingWizardDialog::addInputFiles(const QStringList& filepaths) {
 void PreprocessingWizardDialog::addInputDirectory(const QString& dirPath) {
     if (dirPath.isEmpty()) return;
     QStringList filepaths;
-    QDirIterator it(dirPath, {"*.fits", "*.fit", "*.fts", "*.FITS", "*.FIT", "*.FTS"},
+    QDirIterator it(dirPath, {"*.fits", "*.fit", "*.fts", "*.xisf", "*.FITS", "*.FIT", "*.FTS", "*.XISF"},
                     QDir::Files, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         filepaths << it.next();

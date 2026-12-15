@@ -17,7 +17,8 @@ This document covers the execution phases, frame matching, and batch alignment m
 
 The pipeline is split into two primary asynchronous execution phases to support user frame review:
 1. **Stage 1 (`calibrate_register`)**:
-   - Groups calibration frames (bias, darks, flats) and light frames.
+   - Scans FITS (`.fits`, `.fit`, `.fts`) and monolithic XISF 1.0 (`.xisf`) headers via `ImageReader::readHeaderInfoAuto()` (fast header-only parsing that skips pixel payloads).
+   - Groups calibration frames (bias, darks, flats) and light frames, recognizing pre-built masters (`Master Bias`, `Master Dark`, `Master Flat` in `IMAGETYP` or XISF `imageType`). Single-file pre-built masters are loaded directly without re-stacking.
    - Matches calibration frames to light frames by sensor `GAIN`, image dimensions, exposure time, binning, and filter.
    - Executes calibration and star detection.
 2. **Stage 2 (`align_stack`)**:

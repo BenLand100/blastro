@@ -23,6 +23,7 @@
 #include "core/Logger.h"
 #include "io/QtImageIO.h"
 #include "io/FitsIO.h"
+#include "io/XisfIO.h"
 #include "algorithms/PixelMathAlgorithm.h"
 #include "algorithms/StackingAlgorithm.h"
 #include "algorithms/CalibrationAlgorithm.h"
@@ -506,13 +507,12 @@ void MainWindow::createMenus() {
 }
 
 void MainWindow::onOpenImage() {
-    QString filter = "All Images (*.fits *.fit *.png *.jpg *.jpeg *.tiff *.bmp);;FITS Files (*.fits *.fit);;Standard Images (*.png *.jpg *.jpeg *.tiff *.bmp)";
+    QString filter = "All Images (*.fits *.fit *.fts *.xisf *.png *.jpg *.jpeg *.tiff *.bmp);;FITS Files (*.fits *.fit *.fts);;XISF Files (*.xisf);;Standard Images (*.png *.jpg *.jpeg *.tiff *.bmp)";
     QStringList filepaths = QFileDialog::getOpenFileNames(this, "Open Images", "", filter);
     if (filepaths.isEmpty()) return;
 
     for (const QString& filepath : filepaths) {
         QFileInfo info(filepath);
-        QString ext = info.suffix().toLower();
         
         // Use filename as the image name by default, resolving duplicates
         QString baseName = info.completeBaseName();
@@ -526,14 +526,8 @@ void MainWindow::onOpenImage() {
         }
 
         try {
-            WorkspaceElement elem;
-            if (ext == "fits" || ext == "fit") {
-                FitsIO reader;
-                elem = std::visit([](auto&& arg) -> WorkspaceElement { return arg; }, reader.readImage(filepath.toStdString()));
-            } else {
-                QtImageIO reader;
-                elem = std::visit([](auto&& arg) -> WorkspaceElement { return arg; }, reader.readImage(filepath.toStdString()));
-            }
+            WorkspaceElement elem = std::visit([](auto&& arg) -> WorkspaceElement { return arg; },
+                                               ImageReader::readImageAuto(filepath.toStdString()));
 
             addImageToWorkspace(name, elem);
         } catch (const std::exception& e) {
@@ -543,7 +537,7 @@ void MainWindow::onOpenImage() {
 }
 
 void MainWindow::onOpenBatch() {
-    QString filter = "Batch Formats (*.fits *.fit *.lst);;FITS Files (*.fits *.fit);;File Lists (*.lst);;All Files (*.*)";
+    QString filter = "Batch Formats (*.fits *.fit *.fts *.xisf *.lst);;FITS Files (*.fits *.fit *.fts);;XISF Files (*.xisf);;File Lists (*.lst);;All Files (*.*)";
     QStringList selectedFiles = QFileDialog::getOpenFileNames(this, "Open Batch or Images", "", filter);
     if (selectedFiles.isEmpty()) return;
 
@@ -607,17 +601,7 @@ void MainWindow::onOpenBatch() {
     }
 
     try {
-        QFileInfo info(filepaths.first());
-        QString ext = info.suffix().toLower();
-        
-        ImageBatchPtr batch = nullptr;
-        if (ext == "fits" || ext == "fit") {
-            FitsIO reader;
-            batch = reader.readBatch(stdPaths);
-        } else {
-            QtImageIO reader;
-            batch = reader.readBatch(stdPaths);
-        }
+        ImageBatchPtr batch = ImageReader::readBatchAuto(stdPaths);
 
         if (batch) {
             addImageToWorkspace(name, batch);
@@ -635,24 +619,33 @@ void MainWindow::onSaveActiveImage() {
         return;
     }
 
-    QString filter = "FITS Files (*.fits *.fit);;PNG Image (*.png);;JPEG Image (*.jpg *.jpeg);;All Files (*.*)";
+    QString filter = "FITS Files (*.fits *.fit);;XISF Files (*.xisf);;PNG Image (*.png);;JPEG Image (*.jpg *.jpeg);;All Files (*.*)";
     QString defaultPath = activeName;
     if (!defaultPath.endsWith(".fits", Qt::CaseInsensitive) && 
         !defaultPath.endsWith(".fit", Qt::CaseInsensitive) &&
+        !defaultPath.endsWith(".xisf", Qt::CaseInsensitive) &&
         !defaultPath.endsWith(".png", Qt::CaseInsensitive) &&
         !defaultPath.endsWith(".jpg", Qt::CaseInsensitive) &&
         !defaultPath.endsWith(".jpeg", Qt::CaseInsensitive)) {
         defaultPath += ".fit";
     }
-    QString filepath = QFileDialog::getSaveFileName(this, "Save Image As", defaultPath, filter);
+    QString selectedFilter;
+    QString filepath = QFileDialog::getSaveFileName(this, "Save Image As", defaultPath, filter, &selectedFilter);
     if (filepath.isEmpty()) return;
 
     QFileInfo info(filepath);
     QString ext = info.suffix().toLower();
+    if (ext.isEmpty() && selectedFilter.contains("xisf", Qt::CaseInsensitive)) {
+        filepath += ".xisf";
+        ext = "xisf";
+    }
 
     bool success = false;
     try {
-        if (ext == "fits" || ext == "fit") {
+        if (ext == "xisf") {
+            XisfIO writer;
+            success = writer.writeImage(filepath.toStdString(), activeImg);
+        } else if (ext == "fits" || ext == "fit") {
             FitsIO writer;
             success = writer.writeImage(filepath.toStdString(), activeImg);
         } else {
@@ -749,25 +742,17 @@ void MainWindow::onAddToBatch() {
     }
 
     if (bw) {
-        QString filter = "All Images (*.fits *.fit *.png *.jpg *.jpeg *.tiff *.bmp);;FITS Files (*.fits *.fit);;Standard Images (*.png *.jpg *.jpeg *.tiff *.bmp)";
+        QString filter = "All Images (*.fits *.fit *.fts *.xisf *.png *.jpg *.jpeg *.tiff *.bmp);;FITS Files (*.fits *.fit *.fts);;XISF Files (*.xisf);;Standard Images (*.png *.jpg *.jpeg *.tiff *.bmp)";
         QStringList selectedFiles = QFileDialog::getOpenFileNames(this, "Add Images to Batch", "", filter);
         if (selectedFiles.isEmpty()) return;
 
         for (const auto& filepath : selectedFiles) {
             QFileInfo info(filepath);
-            QString ext = info.suffix().toLower();
             std::string stdPath = filepath.toStdString();
             std::string name = info.fileName().toStdString();
 
             try {
-                ImageVariant img;
-                if (ext == "fits" || ext == "fit") {
-                    FitsIO reader;
-                    img = reader.readImage(stdPath);
-                } else {
-                    QtImageIO reader;
-                    img = reader.readImage(stdPath);
-                }
+                ImageVariant img = ImageReader::readImageAuto(stdPath);
 
                 bw->addFrame(name, stdPath, img);
             } catch (const std::exception& e) {
@@ -1584,16 +1569,10 @@ void MainWindow::testProcessOnImage(const QString& pluginPath, const QString& im
         return;
     }
 
-    QString ext = info.suffix().toLower();
     WorkspaceElement elem;
     try {
-        if (ext == "fits" || ext == "fit") {
-            FitsIO reader;
-            elem = std::visit([](auto&& arg) -> WorkspaceElement { return arg; }, reader.readImage(imagePath.toStdString()));
-        } else {
-            QtImageIO reader;
-            elem = std::visit([](auto&& arg) -> WorkspaceElement { return arg; }, reader.readImage(imagePath.toStdString()));
-        }
+        elem = std::visit([](auto&& arg) -> WorkspaceElement { return arg; },
+                          ImageReader::readImageAuto(imagePath.toStdString()));
         addImageToWorkspace("TestImage", elem);
     } catch (const std::exception& e) {
         qCritical() << "[MainWindow] Failed to load image:" << e.what();
@@ -1712,16 +1691,9 @@ bool MainWindow::loadImageDirectly(const QString& filepath, const QString& refNa
         qCritical() << "[MainWindow] Image file does not exist:" << filepath;
         return false;
     }
-    QString ext = info.suffix().toLower();
     try {
-        WorkspaceElement elem;
-        if (ext == "fits" || ext == "fit") {
-            FitsIO reader;
-            elem = std::visit([](auto&& arg) -> WorkspaceElement { return arg; }, reader.readImage(filepath.toStdString()));
-        } else {
-            QtImageIO reader;
-            elem = std::visit([](auto&& arg) -> WorkspaceElement { return arg; }, reader.readImage(filepath.toStdString()));
-        }
+        WorkspaceElement elem = std::visit([](auto&& arg) -> WorkspaceElement { return arg; },
+                                           ImageReader::readImageAuto(filepath.toStdString()));
         addImageToWorkspace(refName, elem);
         qDebug() << "[MainWindow] Successfully loaded image" << filepath << "as" << refName;
         return true;
@@ -2629,9 +2601,7 @@ void MainWindow::loadBatchPaths(const QStringList& paths, const QString& name) {
     try {
         std::vector<std::string> names, filepaths;
         ImageBatch::LoaderFunc loader = [existingPaths](int i) -> ImageVariant {
-            FitsIO reader;
-            return std::visit([](auto&& arg) -> ImageVariant { return arg; },
-                              reader.readImage(existingPaths[i].toStdString()));
+            return ImageReader::readImageAuto(existingPaths[i].toStdString());
         };
         for (const auto& p : existingPaths) {
             QFileInfo fi(p);

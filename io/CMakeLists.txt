@@ -19,6 +19,24 @@ add_library(blastro_io
     ImageWriter.cpp
     QtImageIO.cpp
     FitsIO.cpp
+    XisfIO.cpp
 )
 target_include_directories(blastro_io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(blastro_io PUBLIC blastro_core Qt6::Gui ${CCFITS_LIBRARY} ${CFITSIO_LIBRARY})
+target_link_libraries(blastro_io PUBLIC blastro_core Qt6::Gui ${CCFITS_LIBRARY} ${CFITSIO_LIBRARY} OpenMP::OpenMP_CXX)
+
+# Optional LZ4 and Zstd support for compressed XISF payloads
+find_library(LZ4_LIBRARY lz4)
+find_path(LZ4_INCLUDE_DIR lz4.h)
+if(LZ4_LIBRARY AND LZ4_INCLUDE_DIR)
+    target_compile_definitions(blastro_io PRIVATE BLASTRO_HAS_LZ4)
+    target_include_directories(blastro_io PRIVATE ${LZ4_INCLUDE_DIR})
+    target_link_libraries(blastro_io PRIVATE ${LZ4_LIBRARY})
+endif()
+
+find_library(ZSTD_LIBRARY zstd)
+find_path(ZSTD_INCLUDE_DIR zstd.h)
+if(ZSTD_LIBRARY AND ZSTD_INCLUDE_DIR)
+    target_compile_definitions(blastro_io PRIVATE BLASTRO_HAS_ZSTD)
+    target_include_directories(blastro_io PRIVATE ${ZSTD_INCLUDE_DIR})
+    target_link_libraries(blastro_io PRIVATE ${ZSTD_LIBRARY})
+endif()

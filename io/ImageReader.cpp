@@ -16,8 +16,69 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "ImageReader.h"
+#include "io/ImageReader.h"
+#include "io/FitsIO.h"
+#include "io/XisfIO.h"
+#include "io/QtImageIO.h"
+#include <QFileInfo>
+#include <stdexcept>
 
 namespace blastro {
-// Virtual destructor implementation
+
+ImageReaderPtr ImageReader::createForFile(const std::string& filepath) {
+    std::string ext = QFileInfo(QString::fromStdString(filepath)).suffix().toLower().toStdString();
+    auto xisf = std::make_shared<XisfIO>();
+    if (xisf->supportsExtension(ext)) {
+        return xisf;
+    }
+    auto fits = std::make_shared<FitsIO>();
+    if (fits->supportsExtension(ext)) {
+        return fits;
+    }
+    return std::make_shared<QtImageIO>();
 }
+
+ImageVariant ImageReader::readImageAuto(const std::string& filepath) {
+    auto reader = createForFile(filepath);
+    return reader->readImage(filepath);
+}
+
+ImageBatchPtr ImageReader::readBatchAuto(const std::vector<std::string>& filepaths) {
+    if (filepaths.empty()) {
+        throw std::runtime_error("Cannot read batch from empty file list");
+    }
+
+    // Preserve FITS 3D cube expansion when a single FITS file is passed
+    if (filepaths.size() == 1) {
+        std::string ext = QFileInfo(QString::fromStdString(filepaths[0])).suffix().toLower().toStdString();
+        FitsIO fits;
+        if (fits.supportsExtension(ext)) {
+            return fits.readBatch(filepaths);
+        }
+    }
+
+    std::vector<std::string> names(filepaths.size());
+    for (size_t i = 0; i < filepaths.size(); ++i) {
+        names[i] = QFileInfo(QString::fromStdString(filepaths[i])).fileName().toStdString();
+    }
+
+    auto loader = [filepaths](int index) -> ImageVariant {
+        return ImageReader::readImageAuto(filepaths[index]);
+    };
+    return std::make_shared<ImageBatch>(static_cast<int>(filepaths.size()), loader, names, filepaths);
+}
+
+bool ImageReader::readHeaderInfoAuto(const std::string& filepath, FitsHeaderInfo& info) {
+    std::string ext = QFileInfo(QString::fromStdString(filepath)).suffix().toLower().toStdString();
+    XisfIO xisf;
+    if (xisf.supportsExtension(ext)) {
+        return XisfIO::readHeaderInfo(filepath, info);
+    }
+    FitsIO fits;
+    if (fits.supportsExtension(ext)) {
+        return FitsIO::readHeaderInfo(filepath, info);
+    }
+    return false;
+}
+
+} // namespace blastro

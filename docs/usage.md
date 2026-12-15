@@ -109,6 +109,7 @@ Open **Algorithms -> Platesolving** to solve WCS coordinates on an image or fram
 
 Open **Automation -> Preprocessing Wizard** to automate calibration, star detection, registration, background normalization, alignment, and stacking:
 
+- **Supported Formats**: Accepts FITS (`.fits`, `.fit`, `.fts`) and monolithic XISF 1.0 (`.xisf`) files, including pre-built PixInsight WBPP calibration masters (`MasterBias`, `MasterDark`, `MasterFlat`) which are loaded directly without re-stacking.
 - **Stage 1 (Calibration, Star Finding & Registration)**: Matches bias/dark/flat masters to light frames by sensor gain, dimensions, exposure, binning, and filter, then detects stars and registers frames so you can inspect and filter them before stacking.
 - **Stage 2 (Background Normalization, Alignment & Stacking)**: Re-projects reference background sample grids onto target frames, performs single-pass mutual alignment, and stacks with optional additive/multiplicative normalization.
 - **Output Controls**:

@@ -39,11 +39,15 @@
 #include "core/PCLBridge.h"
 #include "core/PCLStubs.h"
 #include "io/FitsIO.h"
+#include "io/XisfIO.h"
+#include "io/ImageReader.h"
 #include <CCfits/CCfits>
 #include <QApplication>
 #include <QWidget>
 #include <QFont>
 #include <QDir>
+#include <QFile>
+#include <QtEndian>
 #include <valarray>
 #include <QString>
 #include <iostream>
@@ -2590,6 +2594,352 @@ void testColorCalibration() {
     std::cout << "[+] Color Calibration Test PASSED." << std::endl << std::endl;
 }
 
+static bool writeSyntheticXisfFile(const std::string& filepath,
+                                   const std::string& xmlTemplateWithPlaceholder,
+                                   const std::vector<uint8_t>& attachmentData) {
+    // Build a monolithic XISF 1.0 file, computing attachment offset iteratively
+    // Placeholder "{OFFSET}" and "{SIZE}" in xmlTemplateWithPlaceholder will be replaced.
+    std::string xml = xmlTemplateWithPlaceholder;
+    auto replaceAll = [](std::string s, const std::string& from, const std::string& to) {
+        size_t pos = 0;
+        while ((pos = s.find(from, pos)) != std::string::npos) {
+            s.replace(pos, from.size(), to);
+            pos += to.size();
+        }
+        return s;
+    };
+
+    size_t offset = 0;
+    std::string finalXml;
+    for (int iter = 0; iter < 4; ++iter) {
+        std::string candidate = replaceAll(xml, "{SIZE}", std::to_string(attachmentData.size()));
+        candidate = replaceAll(candidate, "{OFFSET}", std::to_string(offset));
+        size_t newOffset = 16 + candidate.size();
+        if (newOffset == offset && iter > 0) {
+            finalXml = candidate;
+            break;
+        }
+        offset = newOffset;
+        finalXml = candidate;
+    }
+
+    QFile f(QString::fromStdString(filepath));
+    if (!f.open(QIODevice::WriteOnly)) return false;
+
+    char hdr[16] = {0};
+    std::memcpy(hdr, "XISF0100", 8);
+    qToLittleEndian<uint32_t>(static_cast<uint32_t>(finalXml.size()), reinterpret_cast<uchar*>(hdr + 8));
+    f.write(hdr, 16);
+    f.write(finalXml.data(), static_cast<qint64>(finalXml.size()));
+    if (!attachmentData.empty()) {
+        f.write(reinterpret_cast<const char*>(attachmentData.data()), static_cast<qint64>(attachmentData.size()));
+    }
+    f.close();
+    return true;
+}
+
+void testXisfReaderAndMasterDarkPPW() {
+    std::cout << "--- Testing XISF 1.0 Reader & PPW Master Dark Integration ---" << std::endl;
+
+    QString tmpDir = QDir::tempPath() + "/blastro_test_xisf";
+    QDir().mkpath(tmpDir);
+
+    const int w = 16;
+    const int h = 12;
+    const size_t nPix = static_cast<size_t>(w * h);
+
+    // 1. Multi-image XISF (rejection_low first, integration second) with Float32 Grayscale + FITSKeyword + WCS
+    std::vector<float> rejPixels(nPix, 0.99f);
+    std::vector<float> darkPixels(nPix);
+    for (size_t i = 0; i < nPix; ++i) {
+        darkPixels[i] = 0.05f + 0.0001f * static_cast<float>(i);
+    }
+
+    std::vector<uint8_t> multiPayload(nPix * sizeof(float) * 2);
+    std::memcpy(multiPayload.data(), rejPixels.data(), nPix * sizeof(float));
+    std::memcpy(multiPayload.data() + nPix * sizeof(float), darkPixels.data(), nPix * sizeof(float));
+
+    // Compute two offsets manually by writing a clean XML header with fixed-width padding
+    {
+        std::string path1 = (tmpDir + "/masterDark_180s.xisf").toStdString();
+        size_t rejSize = nPix * sizeof(float);
+        size_t intSize = nPix * sizeof(float);
+
+        // Build XML with two attachments after a 4096-byte header alignment
+        std::ostringstream oss;
+        oss << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            << "<xisf version=\"1.0\" xmlns=\"http://www.pixinsight.com/xisf\">\n"
+            << "  <Image id=\"rejection_low\" geometry=\"" << w << ":" << h << ":1\" sampleFormat=\"Float32\" "
+            << "bounds=\"0:1\" pixelStorage=\"Planar\" location=\"attachment:4096:" << rejSize << "\"/>\n"
+            << "  <Image id=\"integration\" geometry=\"" << w << ":" << h << ":1\" sampleFormat=\"Float32\" "
+            << "bounds=\"0:1\" pixelStorage=\"Planar\" imageType=\"MasterDark\" "
+            << "location=\"attachment:" << (4096 + rejSize) << ":" << intSize << "\">\n"
+            << "    <FITSKeyword name=\"IMAGETYP\" value=\"'Master Dark'\" comment=\"Frame type\"/>\n"
+            << "    <FITSKeyword name=\"EXPTIME\" value=\"180.0\" comment=\"Exposure time\"/>\n"
+            << "    <FITSKeyword name=\"GAIN\" value=\"100\" comment=\"Gain\"/>\n"
+            << "    <FITSKeyword name=\"XBINNING\" value=\"1\" comment=\"\"/>\n"
+            << "    <FITSKeyword name=\"YBINNING\" value=\"1\" comment=\"\"/>\n"
+            << "    <FITSKeyword name=\"CRVAL1\" value=\"92.5\" comment=\"RA\"/>\n"
+            << "    <FITSKeyword name=\"CRVAL2\" value=\"15.75\" comment=\"Dec\"/>\n"
+            << "    <FITSKeyword name=\"CD1_1\" value=\"-0.0005\" comment=\"\"/>\n"
+            << "    <FITSKeyword name=\"CD1_2\" value=\"0.0\" comment=\"\"/>\n"
+            << "    <FITSKeyword name=\"CD2_1\" value=\"0.0\" comment=\"\"/>\n"
+            << "    <FITSKeyword name=\"CD2_2\" value=\"0.0005\" comment=\"\"/>\n"
+            << "  </Image>\n"
+            << "</xisf>";
+        std::string xmlStr = oss.str();
+        assert(16 + xmlStr.size() <= 4096);
+
+        QFile f(QString::fromStdString(path1));
+        assert(f.open(QIODevice::WriteOnly));
+        char hdr[16] = {0};
+        std::memcpy(hdr, "XISF0100", 8);
+        qToLittleEndian<uint32_t>(static_cast<uint32_t>(xmlStr.size()), reinterpret_cast<uchar*>(hdr + 8));
+        f.write(hdr, 16);
+        f.write(xmlStr.data(), static_cast<qint64>(xmlStr.size()));
+        QByteArray pad(4096 - 16 - static_cast<int>(xmlStr.size()), '\0');
+        f.write(pad);
+        f.write(reinterpret_cast<const char*>(multiPayload.data()), static_cast<qint64>(multiPayload.size()));
+        f.close();
+
+        // Test fast header-only read
+        FitsHeaderInfo hInfo;
+        assert(ImageReader::readHeaderInfoAuto(path1, hInfo));
+        assert(hInfo.width == w && hInfo.height == h);
+        assert(hInfo.imageType == "Dark");
+        assert(hInfo.isMaster == true);
+        assert(std::abs(hInfo.exposureTime - 180.0) < 1e-6);
+        assert(std::abs(hInfo.gain - 100.0) < 1e-6);
+        assert(hInfo.binningX == 1 && hInfo.binningY == 1);
+        assert(hInfo.hasRaDec && std::abs(hInfo.raHint - 92.5) < 1e-6 && std::abs(hInfo.decHint - 15.75) < 1e-6);
+
+        // Test full read via ImageReader::readImageAuto (must pick id="integration", NOT rejection_low!)
+        ImageVariant loaded = ImageReader::readImageAuto(path1);
+        assert(std::holds_alternative<GrayscaleImagePtr>(loaded));
+        auto gray = std::get<GrayscaleImagePtr>(loaded);
+        assert(gray->width() == w && gray->height() == h);
+        assert(gray->metadata().wcsSolved == true);
+        assert(std::abs(gray->metadata().wcsRaCenter - 92.5) < 1e-6);
+        assert(std::abs(gray->metadata().wcsDecCenter - 15.75) < 1e-6);
+        assert(std::abs(gray->metadata().exposureTime - 180.0) < 1e-6);
+        assert(std::abs(gray->metadata().gain - 100.0) < 1e-6);
+        const float* data = gray->buffer()->data();
+        for (size_t i = 0; i < nPix; ++i) {
+            assert(std::abs(data[i] - darkPixels[i]) < 1e-6f);
+        }
+
+        // 5. Test PPW grouping and calibration using this single .xisf Master Dark + FITS Lights
+        std::string lightPath = (tmpDir + "/light_ha_180s.fits").toStdString();
+        auto lightImg = std::make_shared<GrayscaleImage>(w, h);
+        float* lData = lightImg->buffer()->data();
+        for (size_t i = 0; i < nPix; ++i) {
+            lData[i] = 0.25f + darkPixels[i]; // signal = 0.25 + dark
+        }
+        lightImg->metadata().exposureTime = 180.0;
+        lightImg->metadata().gain = 100.0;
+        lightImg->metadata().filter = "Ha";
+        lightImg->metadata().fitsKeywords["IMAGETYP"] = "Light";
+        lightImg->metadata().fitsKeywords["XBINNING"] = "1";
+        lightImg->metadata().fitsKeywords["YBINNING"] = "1";
+        FitsIO fits;
+        assert(fits.writeImage(lightPath, lightImg));
+
+        auto groups = PreprocessingPipeline::groupFiles({}, {path1}, {}, {lightPath}, 0.5);
+        assert(groups.size() == 2);
+        bool foundMasterDark = false;
+        for (const auto& g : groups) {
+            if (g.type == "Dark") {
+                assert(g.isMaster == true);
+                assert(g.filepaths.size() == 1);
+                foundMasterDark = true;
+            }
+        }
+        assert(foundMasterDark);
+
+        std::map<std::string, std::string> ppwCfg = {
+            {"stage", "calibrate_register"},
+            {"out_dir", (tmpDir + "/ppw_out").toStdString()},
+            {"dark_files", path1},
+            {"light_files", lightPath},
+            {"out_prefix", "xisf_test"},
+            {"debayer", "false"}
+        };
+        auto planned = PreprocessingPipeline::getPlannedSteps(ppwCfg);
+        assert(!planned.empty());
+        assert(planned[0].find("Load ") == 0); // Single master dark must be Loaded, not Stacked!
+
+        // Verify direct calibration via CalibrationAlgorithm after loading the XISF master dark
+        WorkspaceRegistry ws;
+        ws.registerElement("master_dark_xisf", gray, false);
+        auto lightBatch = ImageReader::readBatchAuto({lightPath});
+        ws.registerElement("lights", lightBatch, false);
+
+        CalibrationAlgorithm calib;
+        calib.execute(ws, {
+            {"input_name", "lights"},
+            {"output_name", "calib_lights"},
+            {"bias_name", ""},
+            {"dark_name", "master_dark_xisf"},
+            {"flat_name", ""},
+            {"visible", "false"}
+        });
+        assert(ws.contains("calib_lights"));
+        auto calibBatch = std::get<ImageBatchPtr>(ws.getElement("calib_lights"));
+        auto calibLight = std::get<GrayscaleImagePtr>(calibBatch->getImage(0));
+        const float* cData = calibLight->buffer()->data();
+        for (size_t i = 0; i < nPix; ++i) {
+            assert(std::abs(cData[i] - 0.25f) < 1e-4f);
+        }
+    }
+
+    // 2. zlib+sh compressed Float32 Grayscale XISF
+    {
+        std::vector<uint8_t> rawBytes(nPix * sizeof(float));
+        std::memcpy(rawBytes.data(), darkPixels.data(), rawBytes.size());
+
+        // Byte-shuffle with itemSize = 4
+        const size_t itemSize = 4;
+        const size_t items = rawBytes.size() / itemSize;
+        std::vector<uint8_t> shuffled(rawBytes.size());
+        for (size_t i = 0; i < items; ++i) {
+            for (size_t b = 0; b < itemSize; ++b) {
+                shuffled[b * items + i] = rawBytes[i * itemSize + b];
+            }
+        }
+
+        // Compress with qCompress and strip Qt's 4-byte big-endian uncompressed-length prefix
+        QByteArray qComp = qCompress(shuffled.data(), static_cast<int>(shuffled.size()), 6);
+        assert(qComp.size() > 4);
+        std::vector<uint8_t> zlibStream(static_cast<size_t>(qComp.size() - 4));
+        std::memcpy(zlibStream.data(), qComp.constData() + 4, zlibStream.size());
+
+        std::string pathZlib = (tmpDir + "/compressed_zlib_sh.xisf").toStdString();
+        std::ostringstream oss;
+        oss << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            << "<xisf version=\"1.0\">\n"
+            << "  <Image geometry=\"" << w << ":" << h << ":1\" sampleFormat=\"Float32\" "
+            << "compression=\"zlib+sh:" << rawBytes.size() << ":4\" "
+            << "location=\"attachment:{OFFSET}:{SIZE}\">\n"
+            << "    <Property id=\"Instrument:FrameExposureTime\" type=\"Float64\" value=\"60.5\"/>\n"
+            << "    <Property id=\"Instrument:Filter:Name\" type=\"String\">OIII</Property>\n"
+            << "  </Image>\n"
+            << "</xisf>";
+        assert(writeSyntheticXisfFile(pathZlib, oss.str(), zlibStream));
+
+        ImageVariant loaded = ImageReader::readImageAuto(pathZlib);
+        assert(std::holds_alternative<GrayscaleImagePtr>(loaded));
+        auto gray = std::get<GrayscaleImagePtr>(loaded);
+        assert(std::abs(gray->metadata().exposureTime - 60.5) < 1e-6);
+        assert(gray->metadata().filter == "OIII");
+        const float* data = gray->buffer()->data();
+        for (size_t i = 0; i < nPix; ++i) {
+            assert(std::abs(data[i] - darkPixels[i]) < 1e-6f);
+        }
+    }
+
+    // 3. RGB Normal (interleaved) Float32 XISF + Embedded UInt16 Planar RGB XISF
+    {
+        std::vector<float> interleaved(nPix * 3);
+        for (size_t i = 0; i < nPix; ++i) {
+            interleaved[i * 3 + 0] = 0.1f;
+            interleaved[i * 3 + 1] = 0.5f;
+            interleaved[i * 3 + 2] = 0.9f;
+        }
+        std::vector<uint8_t> rawRgb(interleaved.size() * sizeof(float));
+        std::memcpy(rawRgb.data(), interleaved.data(), rawRgb.size());
+
+        std::string pathRgb = (tmpDir + "/rgb_normal.xisf").toStdString();
+        std::ostringstream oss;
+        oss << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            << "<xisf version=\"1.0\">\n"
+            << "  <Image geometry=\"" << w << ":" << h << ":3\" sampleFormat=\"Float32\" "
+            << "pixelStorage=\"Normal\" location=\"attachment:{OFFSET}:{SIZE}\"/>\n"
+            << "</xisf>";
+        assert(writeSyntheticXisfFile(pathRgb, oss.str(), rawRgb));
+
+        ImageVariant loaded = ImageReader::readImageAuto(pathRgb);
+        assert(std::holds_alternative<RGBImagePtr>(loaded));
+        auto rgb = std::get<RGBImagePtr>(loaded);
+        assert(std::abs(rgb->r()->buffer()->data()[0] - 0.1f) < 1e-6f);
+        assert(std::abs(rgb->g()->buffer()->data()[0] - 0.5f) < 1e-6f);
+        assert(std::abs(rgb->b()->buffer()->data()[0] - 0.9f) < 1e-6f);
+
+        // Embedded base64 UInt16 Planar RGB
+        std::vector<uint16_t> u16Planar(nPix * 3);
+        for (size_t i = 0; i < nPix; ++i) {
+            u16Planar[0 * nPix + i] = qToLittleEndian<uint16_t>(65535);
+            u16Planar[1 * nPix + i] = qToLittleEndian<uint16_t>(32768);
+            u16Planar[2 * nPix + i] = qToLittleEndian<uint16_t>(0);
+        }
+        QByteArray b64 = QByteArray(reinterpret_cast<const char*>(u16Planar.data()),
+                                    static_cast<int>(u16Planar.size() * sizeof(uint16_t))).toBase64();
+        std::string pathEmb = (tmpDir + "/rgb_u16_embedded.xisf").toStdString();
+        std::ostringstream oss2;
+        oss2 << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+             << "<xisf version=\"1.0\">\n"
+             << "  <Image geometry=\"" << w << ":" << h << ":3\" sampleFormat=\"UInt16\" "
+             << "pixelStorage=\"Planar\" location=\"embedded\">\n"
+             << "    <Data encoding=\"base64\">" << b64.toStdString() << "</Data>\n"
+             << "  </Image>\n"
+             << "</xisf>";
+        assert(writeSyntheticXisfFile(pathEmb, oss2.str(), {}));
+
+        ImageVariant loadedEmb = ImageReader::readImageAuto(pathEmb);
+        assert(std::holds_alternative<RGBImagePtr>(loadedEmb));
+        auto rgbEmb = std::get<RGBImagePtr>(loadedEmb);
+        assert(std::abs(rgbEmb->r()->buffer()->data()[0] - 1.0f) < 1e-5f);
+        assert(std::abs(rgbEmb->g()->buffer()->data()[0] - (32768.0f / 65535.0f)) < 1e-5f);
+        assert(std::abs(rgbEmb->b()->buffer()->data()[0] - 0.0f) < 1e-5f);
+
+        // 4. XisfIO::writeImage() round-trip test (Grayscale + RGB with WCS & metadata)
+        XisfIO xisfWriter;
+        auto grayOut = std::make_shared<GrayscaleImage>(w, h);
+        for (size_t i = 0; i < nPix; ++i) {
+            grayOut->buffer()->data()[i] = darkPixels[i];
+        }
+        grayOut->metadata().exposureTime = 120.0;
+        grayOut->metadata().gain = 56.0;
+        grayOut->metadata().filter = "SII";
+        grayOut->metadata().wcsSolved = true;
+        grayOut->metadata().wcsRaCenter = 123.45;
+        grayOut->metadata().wcsDecCenter = -22.5;
+        grayOut->metadata().wcsPixelScale = 1.8;
+        grayOut->metadata().wcsRotation = 15.0;
+        grayOut->metadata().fitsKeywords["OBJECT"] = "NGC 1234";
+
+        std::string grayOutPath = (tmpDir + "/written_gray.xisf").toStdString();
+        assert(xisfWriter.writeImage(grayOutPath, grayOut));
+
+        ImageVariant grayBackVar = ImageReader::readImageAuto(grayOutPath);
+        assert(std::holds_alternative<GrayscaleImagePtr>(grayBackVar));
+        auto grayBack = std::get<GrayscaleImagePtr>(grayBackVar);
+        assert(grayBack->width() == w && grayBack->height() == h);
+        assert(std::abs(grayBack->metadata().exposureTime - 120.0) < 1e-5);
+        assert(std::abs(grayBack->metadata().gain - 56.0) < 1e-5);
+        assert(grayBack->metadata().filter == "SII");
+        assert(grayBack->metadata().wcsSolved == true);
+        assert(std::abs(grayBack->metadata().wcsRaCenter - 123.45) < 1e-5);
+        assert(std::abs(grayBack->metadata().wcsDecCenter - (-22.5)) < 1e-5);
+        assert(std::abs(grayBack->metadata().wcsPixelScale - 1.8) < 1e-3);
+        assert(grayBack->metadata().fitsKeywords["OBJECT"] == "NGC 1234");
+        for (size_t i = 0; i < nPix; ++i) {
+            assert(std::abs(grayBack->buffer()->data()[i] - darkPixels[i]) < 1e-6f);
+        }
+
+        std::string rgbOutPath = (tmpDir + "/written_rgb.xisf").toStdString();
+        assert(xisfWriter.writeImage(rgbOutPath, rgb));
+        ImageVariant rgbBackVar = ImageReader::readImageAuto(rgbOutPath);
+        assert(std::holds_alternative<RGBImagePtr>(rgbBackVar));
+        auto rgbBack = std::get<RGBImagePtr>(rgbBackVar);
+        assert(std::abs(rgbBack->r()->buffer()->data()[0] - 0.1f) < 1e-6f);
+        assert(std::abs(rgbBack->g()->buffer()->data()[0] - 0.5f) < 1e-6f);
+        assert(std::abs(rgbBack->b()->buffer()->data()[0] - 0.9f) < 1e-6f);
+    }
+
+    QDir(tmpDir).removeRecursively();
+    std::cout << "[+] XISF 1.0 Reader & PPW Master Dark Test PASSED." << std::endl << std::endl;
+}
+
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
@@ -2620,6 +2970,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testAutocropPostprocessing);
     RUN_TEST(testPCLUIBridge);
     RUN_TEST(testColorCalibration);
+    RUN_TEST(testXisfReaderAndMasterDarkPPW);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Blastro Algorithm Unit Tests PASSED!" << std::endl;

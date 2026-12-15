@@ -32,6 +32,7 @@ struct PreprocessingFile {
     double exposure = 0.0;
     std::string filter = "None";
     std::string imageType = "Light";
+    bool isMaster = false;
     int binningX = 1;
     int binningY = 1;
     int width = 0;
@@ -41,6 +42,7 @@ struct PreprocessingFile {
 
 struct PreprocessingGroup {
     std::string type; // "Bias", "Dark", "Flat", "Light"
+    bool isMaster = false;
     double exposure = 0.0;
     std::string filter = "None";
     int binningX = 1;

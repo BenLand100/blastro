@@ -25,6 +25,7 @@
 #include <omp.h>
 #include "core/Logger.h"
 #include <QElapsedTimer>
+#include <QFileInfo>
 #include "core/Preferences.h"
 #include "PreprocessingPipeline.h"
 
@@ -77,11 +78,14 @@ static ImageVariant cropImagePatch(const ImageVariant& image, int xStart, int yS
 static ImageVariant loadPatch(ImageBatchPtr batch, int idx, int xStart, int yStart, int patchW, int patchH, FitsIO& fits, int planeIndex = 0) {
     std::string filepath = batch->frameFilepath(idx);
     if (!filepath.empty()) {
-        try {
-            return fits.readImagePatch(filepath, xStart, yStart, patchW, patchH, planeIndex);
-        } catch (const std::exception& e) {
-            Logger::warning("Stacking", QString("Failed to read patch from disk for %1: %2. Falling back to in-memory crop.")
-                            .arg(QString::fromStdString(filepath)).arg(e.what()));
+        std::string ext = QFileInfo(QString::fromStdString(filepath)).suffix().toLower().toStdString();
+        if (fits.supportsExtension(ext)) {
+            try {
+                return fits.readImagePatch(filepath, xStart, yStart, patchW, patchH, planeIndex);
+            } catch (const std::exception& e) {
+                Logger::warning("Stacking", QString("Failed to read patch from disk for %1: %2. Falling back to in-memory crop.")
+                                .arg(QString::fromStdString(filepath)).arg(e.what()));
+            }
         }
     }
     ImageVariant fullImg = batch->getImage(idx);

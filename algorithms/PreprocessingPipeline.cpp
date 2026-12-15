@@ -90,12 +90,13 @@ std::vector<PreprocessingGroup> PreprocessingPipeline::groupFiles(
 
     auto addFileToGroup = [&](const std::string& filepath, const std::string& defaultType) {
         FitsHeaderInfo info;
-        if (!FitsIO::readHeaderInfo(filepath, info)) {
+        if (!ImageReader::readHeaderInfoAuto(filepath, info)) {
             info.width = 0;
             info.height = 0;
             info.exposureTime = 0.0;
             info.filter = "None";
             info.imageType = defaultType;
+            info.isMaster = false;
             info.binningX = 1;
             info.binningY = 1;
             info.gain = 0.0;
@@ -105,6 +106,7 @@ std::vector<PreprocessingGroup> PreprocessingPipeline::groupFiles(
         bool found = false;
         for (auto& g : groups) {
             if (g.type == info.imageType &&
+                g.isMaster == info.isMaster &&
                 g.binningX == info.binningX &&
                 g.binningY == info.binningY &&
                 g.width == info.width &&
@@ -137,6 +139,7 @@ std::vector<PreprocessingGroup> PreprocessingPipeline::groupFiles(
         if (!found) {
             PreprocessingGroup newGroup;
             newGroup.type = info.imageType;
+            newGroup.isMaster = info.isMaster;
             newGroup.exposure = info.exposureTime;
             newGroup.filter = info.filter;
             newGroup.binningX = info.binningX;
@@ -333,7 +336,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
         std::map<std::string, std::string> masterDarkNames; // key: binningX_binningY_width_height_exposure
         std::map<std::string, std::string> masterFlatNames; // key: binningX_binningY_width_height_filter
 
-        // 1. Stack Biases
+        // 1. Stack (or Load Pre-Built) Biases
         for (const auto& g : groups) {
             if (g.type == "Bias") {
                 std::string key = std::to_string(g.binningX) + "_" + std::to_string(g.binningY) + "_" + std::to_string(g.width) + "_" + std::to_string(g.height) + "_g" + std::to_string(static_cast<int>(g.gain));
@@ -341,7 +344,19 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 std::string masterName = outPrefix + "master_bias" + (shortKey.empty() ? "" : "_" + shortKey);
                 std::string masterPath = outDir + "/" + masterName + ".fits";
 
-                if (!overwriteMasters && QFileInfo::exists(QString::fromStdString(masterPath))) {
+                if (g.isMaster && g.filepaths.size() == 1) {
+                    Logger::info("Preprocessing", QString("Using pre-built Master Bias directly: %1").arg(QString::fromStdString(g.filepaths[0])));
+                    auto masterImg = ImageReader::readImageAuto(g.filepaths[0]);
+                    workspace.registerElement(masterName, std::visit([](auto&& arg) -> WorkspaceElement { return arg; }, masterImg), openCalibStacks);
+                    masterBiasNames[key] = masterName;
+                    if (m_stepCallback) {
+                        m_stepCallback(currentStepIndex, 100, 0.0, true, true, true);
+                    }
+                    if (progress) {
+                        progress((currentStepIndex + 1) * 100 / totalSteps);
+                    }
+                    currentStepIndex++;
+                } else if (!overwriteMasters && QFileInfo::exists(QString::fromStdString(masterPath))) {
                     Logger::info("Preprocessing", QString("Found cached master bias at %1. Loading it.").arg(QString::fromStdString(masterPath)));
                     Logger::info("Preprocessing", QString("Step '%1' skipped: using cached master.").arg(QString::fromStdString(steps[currentStepIndex])));
                     auto masterImg = fits.readImage(masterPath);
@@ -357,7 +372,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 } else {
                     Logger::info("Preprocessing", QString("Stacking Master Bias for %1x%2 bin %3 gain %4").arg(g.width).arg(g.height).arg(g.binningX).arg(g.gain));
 
-                    auto batch = fits.readBatch(g.filepaths);
+                    auto batch = ImageReader::readBatchAuto(g.filepaths);
                     std::string tempBatchName = "temp_bias_batch_" + key;
                     workspace.registerElement(tempBatchName, batch, false);
 
@@ -384,7 +399,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
             }
         }
 
-        // 2. Stack Darks
+        // 2. Stack (or Load Pre-Built) Darks
         for (const auto& g : groups) {
             if (g.type == "Dark") {
                 std::string key = std::to_string(g.binningX) + "_" + std::to_string(g.binningY) + "_" + std::to_string(g.width) + "_" + std::to_string(g.height) + "_g" + std::to_string(static_cast<int>(g.gain)) + "_" + std::to_string(static_cast<int>(g.exposure));
@@ -392,7 +407,19 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 std::string masterName = outPrefix + "master_dark" + (shortKey.empty() ? "" : "_" + shortKey);
                 std::string masterPath = outDir + "/" + masterName + ".fits";
 
-                if (!overwriteMasters && QFileInfo::exists(QString::fromStdString(masterPath))) {
+                if (g.isMaster && g.filepaths.size() == 1) {
+                    Logger::info("Preprocessing", QString("Using pre-built Master Dark directly: %1").arg(QString::fromStdString(g.filepaths[0])));
+                    auto masterImg = ImageReader::readImageAuto(g.filepaths[0]);
+                    workspace.registerElement(masterName, std::visit([](auto&& arg) -> WorkspaceElement { return arg; }, masterImg), openCalibStacks);
+                    masterDarkNames[key] = masterName;
+                    if (m_stepCallback) {
+                        m_stepCallback(currentStepIndex, 100, 0.0, true, true, true);
+                    }
+                    if (progress) {
+                        progress((currentStepIndex + 1) * 100 / totalSteps);
+                    }
+                    currentStepIndex++;
+                } else if (!overwriteMasters && QFileInfo::exists(QString::fromStdString(masterPath))) {
                     Logger::info("Preprocessing", QString("Found cached master dark at %1. Loading it.").arg(QString::fromStdString(masterPath)));
                     Logger::info("Preprocessing", QString("Step '%1' skipped: using cached master.").arg(QString::fromStdString(steps[currentStepIndex])));
                     auto masterImg = fits.readImage(masterPath);
@@ -408,7 +435,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 } else {
                     Logger::info("Preprocessing", QString("Stacking Master Dark for %1s exposure gain %2").arg(g.exposure).arg(g.gain));
 
-                    auto batch = fits.readBatch(g.filepaths);
+                    auto batch = ImageReader::readBatchAuto(g.filepaths);
                     std::string tempBatchName = "temp_dark_batch_" + key;
                     workspace.registerElement(tempBatchName, batch, false);
 
@@ -435,7 +462,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
             }
         }
 
-        // 3. Stack Flats
+        // 3. Stack (or Load Pre-Built) Flats
         for (const auto& g : groups) {
             if (g.type == "Flat") {
                 std::string key = std::to_string(g.binningX) + "_" + std::to_string(g.binningY) + "_" + std::to_string(g.width) + "_" + std::to_string(g.height) + "_g" + std::to_string(static_cast<int>(g.gain)) + "_" + g.filter;
@@ -443,7 +470,19 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 std::string masterName = outPrefix + "master_flat" + (shortKey.empty() ? "" : "_" + shortKey);
                 std::string masterPath = outDir + "/" + masterName + ".fits";
 
-                if (!overwriteMasters && QFileInfo::exists(QString::fromStdString(masterPath))) {
+                if (g.isMaster && g.filepaths.size() == 1) {
+                    Logger::info("Preprocessing", QString("Using pre-built Master Flat directly: %1").arg(QString::fromStdString(g.filepaths[0])));
+                    auto masterImg = ImageReader::readImageAuto(g.filepaths[0]);
+                    workspace.registerElement(masterName, std::visit([](auto&& arg) -> WorkspaceElement { return arg; }, masterImg), openCalibStacks);
+                    masterFlatNames[key] = masterName;
+                    if (m_stepCallback) {
+                        m_stepCallback(currentStepIndex, 100, 0.0, true, true, true);
+                    }
+                    if (progress) {
+                        progress((currentStepIndex + 1) * 100 / totalSteps);
+                    }
+                    currentStepIndex++;
+                } else if (!overwriteMasters && QFileInfo::exists(QString::fromStdString(masterPath))) {
                     Logger::info("Preprocessing", QString("Found cached master flat at %1. Loading it.").arg(QString::fromStdString(masterPath)));
                     auto masterImg = fits.readImage(masterPath);
                     workspace.registerElement(masterName, std::visit([](auto&& arg) -> WorkspaceElement { return arg; }, masterImg), openCalibStacks);
@@ -495,7 +534,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                         finalBias = biasMaster;
                     }
 
-                    auto batch = fits.readBatch(g.filepaths);
+                    auto batch = ImageReader::readBatchAuto(g.filepaths);
                     std::string tempBatchName = "temp_flat_batch_" + key;
                     workspace.registerElement(tempBatchName, batch, false);
 
@@ -607,7 +646,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                     }
                 }
 
-                auto batch = fits.readBatch(g.filepaths);
+                auto batch = ImageReader::readBatchAuto(g.filepaths);
                 std::string tempBatchName = "temp_light_batch_" + key;
                 workspace.registerElement(tempBatchName, batch, false);
 
@@ -1504,29 +1543,33 @@ std::vector<std::string> PreprocessingPipeline::getPlannedSteps(const std::map<s
             return key;
         };
 
-        // 1. Stack Biases
+        // 1. Stack (or Load) Biases
         for (const auto& g : groups) {
             if (g.type == "Bias") {
                 std::string shortKey = getShortNameKey(g, false, false);
                 std::string masterName = outPrefix + "master_bias" + (shortKey.empty() ? "" : "_" + shortKey);
-                steps.push_back("Stack " + masterName);
+                steps.push_back((g.isMaster && g.filepaths.size() == 1 ? "Load " : "Stack ") + masterName);
             }
         }
-        // 2. Stack Darks
+        // 2. Stack (or Load) Darks
         for (const auto& g : groups) {
             if (g.type == "Dark") {
                 std::string shortKey = getShortNameKey(g, false, true);
                 std::string masterName = outPrefix + "master_dark" + (shortKey.empty() ? "" : "_" + shortKey);
-                steps.push_back("Stack " + masterName);
+                steps.push_back((g.isMaster && g.filepaths.size() == 1 ? "Load " : "Stack ") + masterName);
             }
         }
-        // 3. Stack Flats
+        // 3. Stack (or Load) Flats
         for (const auto& g : groups) {
             if (g.type == "Flat") {
                 std::string shortKey = getShortNameKey(g, true, false);
                 std::string masterName = outPrefix + "master_flat" + (shortKey.empty() ? "" : "_" + shortKey);
-                steps.push_back("Calibrate Flats -> " + masterName);
-                steps.push_back("Stack " + masterName);
+                if (g.isMaster && g.filepaths.size() == 1) {
+                    steps.push_back("Load " + masterName);
+                } else {
+                    steps.push_back("Calibrate Flats -> " + masterName);
+                    steps.push_back("Stack " + masterName);
+                }
             }
         }
         // 4. Calibrate & Register Lights
@@ -1631,7 +1674,7 @@ void PreprocessingPipeline::relocateBatchFiles(WorkspaceRegistry& workspace,
         
         if (processedOldPaths.count(oldPath)) {
             batch->setFrameFilepath(i, newPathStr);
-            batch->setFrameLoader(i, [newPathStr]() { FitsIO reader; return reader.readImage(newPathStr); });
+            batch->setFrameLoader(i, [newPathStr]() { return ImageReader::readImageAuto(newPathStr); });
             continue;
         }
         processedOldPaths.insert(oldPath);
@@ -1639,18 +1682,18 @@ void PreprocessingPipeline::relocateBatchFiles(WorkspaceRegistry& workspace,
         if (moveInsteadOfCopy) {
             if (QFile::rename(QString::fromStdString(oldPath), newPath)) {
                 batch->setFrameFilepath(i, newPathStr);
-                batch->setFrameLoader(i, [newPathStr]() { FitsIO reader; return reader.readImage(newPathStr); });
+                batch->setFrameLoader(i, [newPathStr]() { return ImageReader::readImageAuto(newPathStr); });
             } else {
                 if (QFile::exists(newPath)) {
                     QFile::remove(newPath);
                 }
                 if (QFile::rename(QString::fromStdString(oldPath), newPath)) {
                     batch->setFrameFilepath(i, newPathStr);
-                    batch->setFrameLoader(i, [newPathStr]() { FitsIO reader; return reader.readImage(newPathStr); });
+                    batch->setFrameLoader(i, [newPathStr]() { return ImageReader::readImageAuto(newPathStr); });
                 } else if (QFile::copy(QString::fromStdString(oldPath), newPath)) {
                     QFile::remove(QString::fromStdString(oldPath));
                     batch->setFrameFilepath(i, newPathStr);
-                    batch->setFrameLoader(i, [newPathStr]() { FitsIO reader; return reader.readImage(newPathStr); });
+                    batch->setFrameLoader(i, [newPathStr]() { return ImageReader::readImageAuto(newPathStr); });
                 }
             }
         } else {
@@ -1659,7 +1702,7 @@ void PreprocessingPipeline::relocateBatchFiles(WorkspaceRegistry& workspace,
             }
             if (QFile::copy(QString::fromStdString(oldPath), newPath)) {
                 batch->setFrameFilepath(i, newPathStr);
-                batch->setFrameLoader(i, [newPathStr]() { FitsIO reader; return reader.readImage(newPathStr); });
+                batch->setFrameLoader(i, [newPathStr]() { return ImageReader::readImageAuto(newPathStr); });
             }
         }
     }
