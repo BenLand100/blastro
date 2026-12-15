@@ -23,7 +23,7 @@
 #include <QFormLayout>
 #include <QComboBox>
 #include <QStackedWidget>
-#include "../core/MathUtils.h"
+#include "core/MathUtils.h"
 #include <omp.h>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -459,7 +459,11 @@ StretchingDialog::StretchingDialog(WorkspaceRegistry& workspace, QWidget* parent
 
     m_previewChk = new QCheckBox("Live Preview", this);
     m_previewChk->setChecked(false);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    connect(m_previewChk, &QCheckBox::checkStateChanged, this, &StretchingDialog::onParameterChanged);
+#else
     connect(m_previewChk, &QCheckBox::stateChanged, this, &StretchingDialog::onParameterChanged);
+#endif
     ctrlLayout->addWidget(m_previewChk);
 
     mainLayout->addLayout(ctrlLayout);

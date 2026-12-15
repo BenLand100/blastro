@@ -1298,11 +1298,13 @@ void testBackgroundExtractionOnGradient() {
     WorkspaceRegistry workspace;
     FitsIO fits;
 
-    // Generate gradient input on the fly
+    // Generate gradient input on the fly in a temporary directory
+    const std::string gradInPath = (std::filesystem::temp_directory_path() / "blastro_test_gradient_input.fits").string();
+    const std::string gradOutPath = (std::filesystem::temp_directory_path() / "blastro_test_gradient_output.fits").string();
     auto gradientImg = generateGradientImage();
-    fits.writeImage("gradient_input.fits", ImageVariant{gradientImg});
+    fits.writeImage(gradInPath, ImageVariant{gradientImg});
 
-    ImageVariant inputVar = fits.readImage("gradient_input.fits");
+    ImageVariant inputVar = fits.readImage(gradInPath);
     assert(std::holds_alternative<GrayscaleImagePtr>(inputVar) && "Failed to load gradient_input.fits as GrayscaleImage");
     auto inputImg = std::get<GrayscaleImagePtr>(inputVar);
     workspace.registerElement("input_gradient", inputImg);
@@ -1337,8 +1339,10 @@ void testBackgroundExtractionOnGradient() {
     assert(std::holds_alternative<GrayscaleImagePtr>(outputVar) && "BGE output is not GrayscaleImage");
     auto outputImg = std::get<GrayscaleImagePtr>(outputVar);
 
-    // Save the output so it can be verified/loaded by the user
-    fits.writeImage("gradient_output.fits", ImageVariant{outputImg});
+    // Verify writing output to temp directory and clean up
+    fits.writeImage(gradOutPath, ImageVariant{outputImg});
+    std::error_code ec;
+    std::filesystem::remove(gradOutPath, ec);
 
     // Print output stats
     float outTopLeft = outputImg->buffer()->pixel(0, 0);
@@ -1374,8 +1378,14 @@ void testRbfBackgroundExtraction() {
     WorkspaceRegistry workspace;
     FitsIO fits;
 
-    // Load the gradient input fits file generated in the previous test
-    ImageVariant inputVar = fits.readImage("gradient_input.fits");
+    // Load the gradient input fits file generated in the previous test (or generate if missing)
+    const std::string gradInPath = (std::filesystem::temp_directory_path() / "blastro_test_gradient_input.fits").string();
+    if (!std::filesystem::exists(gradInPath)) {
+        fits.writeImage(gradInPath, ImageVariant{generateGradientImage()});
+    }
+    ImageVariant inputVar = fits.readImage(gradInPath);
+    std::error_code ec;
+    std::filesystem::remove(gradInPath, ec);
     assert(std::holds_alternative<GrayscaleImagePtr>(inputVar) && "Failed to load gradient_input.fits");
     auto inputImg = std::get<GrayscaleImagePtr>(inputVar);
     workspace.registerElement("input_gradient_rbf", inputImg);

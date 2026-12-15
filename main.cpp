@@ -29,6 +29,7 @@
 #include <iostream>
 
 void blastroMessageHandler(QtMsgType type, const QMessageLogContext& context, const QString& msg) {
+    Q_UNUSED(context);
     // Filter out harmless internal Qt/KDE file dialog warnings to keep logs clean
     if (msg.contains("No node found for item that was just removed")) {
         return;
@@ -64,6 +65,7 @@ void blastroMessageHandler(QtMsgType type, const QMessageLogContext& context, co
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
+    qInstallMessageHandler(blastroMessageHandler);
     app.setApplicationName("BLastro");
 #ifdef BLASTRO_VERSION
     app.setApplicationVersion(BLASTRO_VERSION);
@@ -156,11 +158,18 @@ int main(int argc, char* argv[]) {
     startupOpts.imagesToLoad = imagesToLoad;
 
     blastro::MainWindow w;
-    w.show();
+    w.prepareStartupLayout(startupOpts);
+    if (startupOpts.fullscreen) {
+        w.showFullScreen();
+    } else if (!w.isVisible()) {
+        w.show();
+    }
 
-    QTimer::singleShot(100, [&w, startupOpts]() {
+    QTimer::singleShot(0, [&w, startupOpts]() {
         w.applyStartupOptions(startupOpts);
     });
 
-    return app.exec();
+    int ret = app.exec();
+    qInstallMessageHandler(nullptr);
+    return ret;
 }

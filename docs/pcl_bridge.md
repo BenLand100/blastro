@@ -31,8 +31,8 @@ Console text emitted by PCL modules containing ANSI control codes (color and tex
 
 ## 3. Third-Party Package Manager (`UpdateManagerDialog`)
 
-- **XML Feed Manifests**: Queries PixInsight-compatible repository feeds (e.g. DeepSNR or RC-Astro) over HTTPS, downloading and parsing `updates.xri` XML manifests.
-- **Platform Constraints**: Filters updates by target platform (`Linux/x64`).
+- **XML Feed Manifests**: Queries PixInsight-compatible repository feeds (e.g. DeepSNR or RC-Astro) natively via `Qt6::Network` (`QNetworkAccessManager`), downloading and parsing `updates.xri` XML manifests.
+- **Platform Constraints**: Dynamically matches updates against the host OS (Linux, macOS, Windows) and CPU architecture (`QSysInfo::currentCpuArchitecture()`).
 - **Local Extraction**: Securely extracts installed packages into structured local directories under `plugins/`:
   - Shared library modules (`.so` / `.dll`) -> `plugins/bin/`
   - Auxiliary runtime libraries (TensorFlow) -> `plugins/lib/`

@@ -988,9 +988,14 @@ void MainWindow::closeEvent(QCloseEvent* event) {
         return;
     }
 
-    // Check for active workspace items if not running in CLI test/load-plugin mode
-    bool isCliMode = QCoreApplication::arguments().contains("--test-load") || 
-                     QCoreApplication::arguments().contains("--load-plugin");
+    // Check for active workspace items if not running in CLI automation/exit mode
+    const QStringList args = QCoreApplication::arguments();
+    bool isCliMode = m_exitAfterLoad ||
+                     args.contains("--run-pcl") ||
+                     args.contains("--run-algo") ||
+                     args.contains("--test-register") ||
+                     args.contains("--exit") ||
+                     args.contains("-e");
                      
     if (!isCliMode) {
         bool hasActiveItems = false;
@@ -1023,7 +1028,20 @@ void MainWindow::closeEvent(QCloseEvent* event) {
                                    buildDialogSet(),
                                    this);
 
-    m_pclBridge.reset(); // Cleanly unload the PCL module
+    // Destroy persistent PCL subwindows BEFORE unloading PCL shared libraries
+    // so Qt widgets and callbacks tied to loaded modules are torn down safely.
+    {
+        auto openPcl = m_openPCLInterfaces;
+        m_openPCLInterfaces.clear();
+        for (auto& kv : openPcl) {
+            if (QMdiSubWindow* subWin = kv.second) {
+                m_workspaceArea->removeSubWindow(subWin);
+                delete subWin;
+            }
+        }
+    }
+
+    m_pclBridge.reset(); // Cleanly unload PCL modules after their widgets are destroyed
     TempDirectory::cleanup(); // Clean up temporary directories
     QMainWindow::closeEvent(event);
     QApplication::quit(); // Explicitly terminate the process
@@ -1371,19 +1389,17 @@ void MainWindow::addPCLProcessToMenu(const QString& processId) {
         }
     }
 
-    // If this is the first PCL process, insert the separator above Load PCL Module
+    // Append a separator before the first PCL process in the Algorithms menu
     if (!m_pclSeparatorBelow) {
-        m_pclSeparatorBelow = new QAction(this);
-        m_pclSeparatorBelow->setSeparator(true);
-        m_algoMenu->insertAction(m_loadPluginAct, m_pclSeparatorBelow);
+        m_pclSeparatorBelow = m_algoMenu->addSeparator();
     }
 
     QAction* act = new QAction(processId, this);
     connect(act, &QAction::triggered, this, [this, processId]() {
         openPCLInterface(processId);
     });
-    
-    m_algoMenu->insertAction(m_pclSeparatorBelow, act);
+
+    m_algoMenu->addAction(act);
 }
 
 void MainWindow::openPCLInterface(const QString& processId) {
@@ -2327,18 +2343,21 @@ QString MainWindow::defaultSessionPath() {
     return QDir(configDir).filePath("last_session.json");
 }
 
+void MainWindow::prepareStartupLayout(const StartupOptions& opts) {
+    if (opts.projectPath.isEmpty()) {
+        if (!opts.sessionPath.isEmpty()) {
+            ProjectUISerializer::loadSession(opts.sessionPath, m_workspaceArea, buildDialogSet(), this);
+        } else if (!opts.noRestore) {
+            ProjectUISerializer::loadSession(defaultSessionPath(), m_workspaceArea, buildDialogSet(), this);
+        }
+    }
+}
+
 void MainWindow::applyStartupOptions(const StartupOptions& opts) {
     m_exitAfterLoad = opts.exitAfterLoad;
-    if (opts.fullscreen) {
-        showFullScreen();
-    }
 
     if (!opts.projectPath.isEmpty()) {
         openProject(opts.projectPath);
-    } else if (!opts.sessionPath.isEmpty()) {
-        ProjectUISerializer::loadSession(opts.sessionPath, m_workspaceArea, buildDialogSet(), this);
-    } else if (!opts.noRestore) {
-        ProjectUISerializer::loadSession(defaultSessionPath(), m_workspaceArea, buildDialogSet(), this);
     }
 
     int imageCounter = 1;

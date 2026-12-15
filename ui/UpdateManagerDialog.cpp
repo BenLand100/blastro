@@ -35,6 +35,8 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QUrl>
+#include <QNetworkRequest>
+#include <QSysInfo>
 
 namespace blastro {
 
@@ -204,7 +206,8 @@ static std::vector<UpdatePackage> loadAvailablePackagesCache(bool& ok) {
 
 UpdateManagerDialog::UpdateManagerDialog(QWidget* parent)
     : QDialog(parent), m_currentRepoIdx(0), m_currentDownloadIdx(0),
-      m_fetchProcess(nullptr), m_downloadProcess(nullptr) {
+      m_currentUninstallIdx(0), m_networkManager(new QNetworkAccessManager(this)),
+      m_downloadFile(nullptr) {
 
     setWindowTitle("PCL Repo Packages");
     resize(640, 500);
@@ -306,13 +309,18 @@ UpdateManagerDialog::UpdateManagerDialog(QWidget* parent)
 }
 
 UpdateManagerDialog::~UpdateManagerDialog() {
-    if (m_fetchProcess) {
-        m_fetchProcess->kill();
-        m_fetchProcess->waitForFinished();
+    if (m_fetchReply) {
+        m_fetchReply->abort();
+        m_fetchReply->deleteLater();
     }
-    if (m_downloadProcess) {
-        m_downloadProcess->kill();
-        m_downloadProcess->waitForFinished();
+    if (m_downloadReply) {
+        m_downloadReply->abort();
+        m_downloadReply->deleteLater();
+    }
+    if (m_downloadFile) {
+        m_downloadFile->close();
+        delete m_downloadFile;
+        m_downloadFile = nullptr;
     }
 }
 
@@ -485,45 +493,35 @@ void UpdateManagerDialog::startFetchingNextRepo() {
 
     m_statusLabel->setText(QString("Querying %1...").arg(xriUrl));
 
-    if (m_fetchProcess) {
-        m_fetchProcess->deleteLater();
+    if (m_fetchReply) {
+        m_fetchReply->abort();
+        m_fetchReply->deleteLater();
     }
-    m_fetchProcess = new QProcess(this);
-    m_fetchBuffer.clear();
 
-    connect(m_fetchProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this](int exitCode, QProcess::ExitStatus) {
-        onFetchFinished(exitCode);
-    });
+    QNetworkRequest req{QUrl(xriUrl)};
+    req.setHeader(QNetworkRequest::UserAgentHeader, "BLastro/1.0");
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setTransferTimeout(5000);
 
-    // Run curl to retrieve updates.xri.
-    // Set typical useragent, 3s connect timeout, 4s max-time.
-    m_fetchProcess->start("curl", QStringList() 
-        << "-L" 
-        << "-s" 
-        << "--connect-timeout" << "3"
-        << "--max-time" << "4"
-        << "-A" << "BLastro/1.0" 
-        << xriUrl
-    );
-
-    // Safeguard timer: kill the process after 5 seconds if it hasn't exited
-    QPointer<QProcess> procPtr(m_fetchProcess);
-    QTimer::singleShot(5000, this, [procPtr]() {
-        if (procPtr && procPtr->state() == QProcess::Running) {
-            procPtr->kill();
-        }
-    });
+    m_fetchReply = m_networkManager->get(req);
+    connect(m_fetchReply, &QNetworkReply::finished, this, &UpdateManagerDialog::onFetchFinished);
 }
 
-void UpdateManagerDialog::onFetchFinished(int exitCode) {
-    if (exitCode == 0) {
-        QByteArray data = m_fetchProcess->readAllStandardOutput();
+void UpdateManagerDialog::onFetchFinished() {
+    QNetworkReply* reply = m_fetchReply;
+    m_fetchReply = nullptr;
+
+    if (reply && reply->error() == QNetworkReply::NoError) {
+        QByteArray data = reply->readAll();
         if (!data.isEmpty()) {
             parseXriData(data, m_currentFetchingRepoUrl);
         }
     } else {
-        // Log query warning silently or in label
         m_statusLabel->setText(QString("Skipped unreachable repository: %1").arg(m_currentFetchingRepoUrl));
+    }
+
+    if (reply) {
+        reply->deleteLater();
     }
 
     m_currentRepoIdx++;
@@ -531,11 +529,25 @@ void UpdateManagerDialog::onFetchFinished(int exitCode) {
 }
 
 bool UpdateManagerDialog::platformMatches(const QString& os, const QString& arch) const {
-    QString targetOS = os.toLower().trimmed();
-    QString targetArch = arch.toLower().trimmed();
+    const QString targetOS = os.toLower().trimmed();
+    const QString targetArch = arch.toLower().trimmed();
 
-    bool osOk = (targetOS == "all" || targetOS == "linux");
-    bool archOk = (targetArch == "all" || targetArch == "noarch" || targetArch == "x86_64" || targetArch == "x64");
+    bool osOk = (targetOS == "all");
+#if defined(Q_OS_WIN)
+    osOk = osOk || (targetOS == "windows" || targetOS == "win" || targetOS == "win32" || targetOS == "win64");
+#elif defined(Q_OS_MACOS)
+    osOk = osOk || (targetOS == "macos" || targetOS == "macosx" || targetOS == "darwin" || targetOS == "osx");
+#else
+    osOk = osOk || (targetOS == "linux");
+#endif
+
+    const QString hostArch = QSysInfo::currentCpuArchitecture().toLower();
+    bool archOk = (targetArch == "all" || targetArch == "noarch" || targetArch == hostArch);
+    if (hostArch == "x86_64" || hostArch == "x64" || hostArch == "amd64") {
+        archOk = archOk || (targetArch == "x86_64" || targetArch == "x64" || targetArch == "amd64");
+    } else if (hostArch == "arm64" || hostArch == "aarch64") {
+        archOk = archOk || (targetArch == "arm64" || targetArch == "aarch64");
+    }
 
     return osOk && archOk;
 }
@@ -780,31 +792,70 @@ void UpdateManagerDialog::startDownloadingNextPackage() {
     QDir().mkpath(tempDir);
     QString tempFilePath = QDir(tempDir).filePath(pkg.fileName);
 
-    if (m_downloadProcess) {
-        m_downloadProcess->deleteLater();
+    if (m_downloadReply) {
+        m_downloadReply->abort();
+        m_downloadReply->deleteLater();
     }
-    m_downloadProcess = new QProcess(this);
+    if (m_downloadFile) {
+        m_downloadFile->close();
+        delete m_downloadFile;
+        m_downloadFile = nullptr;
+    }
 
-    connect(m_downloadProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [this, tempFilePath](int exitCode, QProcess::ExitStatus) {
-        onDownloadFinished(exitCode);
+    m_downloadFile = new QFile(tempFilePath, this);
+    if (!m_downloadFile->open(QIODevice::WriteOnly)) {
+        delete m_downloadFile;
+        m_downloadFile = nullptr;
+        QMessageBox::critical(this, "Download Error", QString("Failed to open temporary file for writing: %1").arg(tempFilePath));
+        m_currentDownloadIdx++;
+        startDownloadingNextPackage();
+        return;
+    }
+
+    QNetworkRequest req{QUrl(pkg.downloadUrl)};
+    req.setHeader(QNetworkRequest::UserAgentHeader, "BLastro/1.0");
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setTransferTimeout(120000);
+
+    m_downloadReply = m_networkManager->get(req);
+    connect(m_downloadReply, &QNetworkReply::readyRead, this, [this]() {
+        if (m_downloadReply && m_downloadFile) {
+            m_downloadFile->write(m_downloadReply->readAll());
+        }
     });
-
-    m_downloadProcess->start("curl", QStringList()
-        << "-L"
-        << "-o" << tempFilePath
-        << "--connect-timeout" << "5"
-        << "--max-time" << "120"
-        << "-A" << "BLastro/1.0"
-        << pkg.downloadUrl
-    );
+    connect(m_downloadReply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
+        if (total > 0) {
+            m_progressBar->setRange(0, 100);
+            m_progressBar->setValue(static_cast<int>((received * 100) / total));
+        } else {
+            m_progressBar->setRange(0, 0);
+        }
+    });
+    connect(m_downloadReply, &QNetworkReply::finished, this, &UpdateManagerDialog::onDownloadFinished);
 }
 
-void UpdateManagerDialog::onDownloadFinished(int exitCode) {
+void UpdateManagerDialog::onDownloadFinished() {
+    QNetworkReply* reply = m_downloadReply;
+    m_downloadReply = nullptr;
+
+    bool downloadOk = (reply && reply->error() == QNetworkReply::NoError);
+    if (m_downloadFile) {
+        if (reply && downloadOk) {
+            m_downloadFile->write(reply->readAll());
+        }
+        m_downloadFile->close();
+        delete m_downloadFile;
+        m_downloadFile = nullptr;
+    }
+    if (reply) {
+        reply->deleteLater();
+    }
+
     const auto& pkg = m_packagesToDownload[m_currentDownloadIdx];
     QString tempDir = QString::fromStdString(Preferences::instance().getTemporaryFolder());
     QString tempFilePath = QDir(tempDir).filePath(pkg.fileName);
 
-    if (exitCode == 0) {
+    if (downloadOk) {
         // Collision checks
         QStringList archiveFiles = getArchiveFiles(tempFilePath);
         std::vector<UpdatePackage> installedPkgs = getInstalledPackages();

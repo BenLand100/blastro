@@ -24,6 +24,10 @@
 #include <QLabel>
 #include <QTextBrowser>
 #include <QProcess>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QPointer>
+#include <QFile>
 #include <QXmlStreamReader>
 #include <vector>
 #include <map>
@@ -56,8 +60,8 @@ private slots:
     void onCheckClicked(bool force = true);
     void onApplyChangesClicked();
     void onItemSelectionChanged();
-    void onFetchFinished(int exitCode);
-    void onDownloadFinished(int exitCode);
+    void onFetchFinished();
+    void onDownloadFinished();
 
 private:
     void startFetchingNextRepo();
@@ -84,9 +88,10 @@ private:
     int m_currentDownloadIdx;
     int m_currentUninstallIdx;
 
-    QProcess* m_fetchProcess;
-    QProcess* m_downloadProcess;
-    QByteArray m_fetchBuffer;
+    QNetworkAccessManager* m_networkManager;
+    QPointer<QNetworkReply> m_fetchReply;
+    QPointer<QNetworkReply> m_downloadReply;
+    QFile* m_downloadFile;
     QString m_currentFetchingRepoUrl;
 };
 

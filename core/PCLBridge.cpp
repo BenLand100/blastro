@@ -56,9 +56,12 @@
 #include <QVBoxLayout>
 #include <QVariant>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <iostream>
+#include <mutex>
+#include <thread>
 
 #if defined(_WIN32) || defined(_WIN64)
 #include <windows.h>
@@ -2055,19 +2058,26 @@ static pcl::size_type mock_GetUIObjectRefCount(const_api_handle h) {
 struct PCLThreadMock {
   api_handle client = nullptr;
   pcl::thread_exec_routine execFn = nullptr;
-  bool active = false;
-  uint32 status = 0;
+  std::atomic<bool> active{false};
+  std::atomic<uint32> status{0};
+  std::thread worker;
 };
 
+static std::mutex g_threadsMutex;
 static std::unordered_map<api_handle, PCLThreadMock *> g_threads;
 static thread_local thread_handle g_currentThread = nullptr;
 
 static thread_handle mock_CreateThread(api_handle hModule, api_handle client,
                                        uint32 flags) {
+  Q_UNUSED(hModule);
+  Q_UNUSED(flags);
   qDebug() << "[PCL Bridge] mock_CreateThread called: client =" << client;
   auto *thread = new PCLThreadMock();
   thread->client = client;
-  g_threads[client] = thread;
+  {
+    std::lock_guard<std::mutex> lock(g_threadsMutex);
+    g_threads[client] = thread;
+  }
   return client;
 }
 
@@ -2075,6 +2085,7 @@ static api_bool mock_SetThreadExecRoutine(thread_handle hThread,
                                           pcl::thread_exec_routine execFn) {
   qDebug() << "[PCL Bridge] mock_SetThreadExecRoutine called: thread ="
            << hThread;
+  std::lock_guard<std::mutex> lock(g_threadsMutex);
   auto it = g_threads.find(hThread);
   if (it != g_threads.end()) {
     it->second->execFn = execFn;
@@ -2086,36 +2097,42 @@ static api_bool mock_SetThreadExecRoutine(thread_handle hThread,
 static void mock_StartThread(thread_handle hThread, uint32 priority) {
   qDebug() << "[PCL Bridge] mock_StartThread called: thread =" << hThread
            << "priority =" << priority;
-  auto it = g_threads.find(hThread);
-  if (it != g_threads.end()) {
-    auto *thread = it->second;
-    if (thread && thread->execFn) {
-      thread->active = true;
-      qDebug() << "[PCL Bridge] Spawning background thread asynchronously...";
-      std::thread([hThread]() {
-        g_currentThread = hThread;
-        auto itInner = g_threads.find(hThread);
-        if (itInner != g_threads.end()) {
-          auto *threadInner = itInner->second;
-          if (threadInner && threadInner->execFn) {
-            try {
-              threadInner->execFn(hThread);
-            } catch (...) {
-              qWarning() << "[PCL Bridge] Exception in background thread";
-            }
-            threadInner->active = false;
-            qDebug() << "[PCL Bridge] Background thread completed.";
-          }
-        }
-      }).detach();
+  PCLThreadMock *thread = nullptr;
+  pcl::thread_exec_routine execFn = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_threadsMutex);
+    auto it = g_threads.find(hThread);
+    if (it != g_threads.end()) {
+      thread = it->second;
+      if (thread) {
+        execFn = thread->execFn;
+      }
     }
+  }
+  if (thread && execFn) {
+    if (thread->worker.joinable()) {
+      thread->worker.join();
+    }
+    thread->active.store(true);
+    qDebug() << "[PCL Bridge] Spawning background thread asynchronously...";
+    thread->worker = std::thread([hThread, thread, execFn]() {
+      g_currentThread = hThread;
+      try {
+        execFn(hThread);
+      } catch (...) {
+        qWarning() << "[PCL Bridge] Exception in background thread";
+      }
+      thread->active.store(false);
+      qDebug() << "[PCL Bridge] Background thread completed.";
+    });
   }
 }
 
 static api_bool mock_IsThreadActive(const_thread_handle hThread) {
+  std::lock_guard<std::mutex> lock(g_threadsMutex);
   auto it = g_threads.find(const_cast<thread_handle>(hThread));
-  if (it != g_threads.end()) {
-    return it->second->active;
+  if (it != g_threads.end() && it->second) {
+    return it->second->active.load();
   }
   return false;
 }
@@ -2123,20 +2140,29 @@ static api_bool mock_IsThreadActive(const_thread_handle hThread) {
 static api_bool mock_WaitThread(thread_handle hThread, uint32 msec) {
   qDebug() << "[PCL Bridge] mock_WaitThread called: thread =" << hThread
            << "msec =" << msec;
-  auto it = g_threads.find(hThread);
-  if (it != g_threads.end()) {
-    auto *thread = it->second;
-    if (thread) {
-      if (msec == 0xFFFFFFFF) {
-        while (thread->active) {
-          std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
+  PCLThreadMock *thread = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(g_threadsMutex);
+    auto it = g_threads.find(hThread);
+    if (it != g_threads.end()) {
+      thread = it->second;
+    }
+  }
+  if (thread) {
+    if (msec == 0xFFFFFFFF) {
+      if (thread->worker.joinable() &&
+          thread->worker.get_id() != std::this_thread::get_id()) {
+        thread->worker.join();
       } else {
-        uint32 elapsed = 0;
-        while (thread->active && elapsed < msec) {
+        while (thread->active.load()) {
           std::this_thread::sleep_for(std::chrono::milliseconds(5));
-          elapsed += 5;
         }
+      }
+    } else {
+      uint32 elapsed = 0;
+      while (thread->active.load() && elapsed < msec) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        elapsed += 5;
       }
     }
   }
@@ -2150,25 +2176,28 @@ static void mock_SleepThread(thread_handle hThread, uint32 msec) {
 }
 
 static uint32 mock_GetThreadStatus(const_thread_handle hThread) {
+  std::lock_guard<std::mutex> lock(g_threadsMutex);
   auto it = g_threads.find(const_cast<thread_handle>(hThread));
-  if (it != g_threads.end()) {
-    return it->second->status;
+  if (it != g_threads.end() && it->second) {
+    return it->second->status.load();
   }
   return 0;
 }
 
 static void mock_SetThreadStatus(thread_handle hThread, uint32 status) {
+  std::lock_guard<std::mutex> lock(g_threadsMutex);
   auto it = g_threads.find(hThread);
-  if (it != g_threads.end()) {
-    it->second->status = status;
+  if (it != g_threads.end() && it->second) {
+    it->second->status.store(status);
   }
 }
 
 static void mock_KillThread(thread_handle hThread) {
   qDebug() << "[PCL Bridge] mock_KillThread called: thread =" << hThread;
+  std::lock_guard<std::mutex> lock(g_threadsMutex);
   auto it = g_threads.find(hThread);
-  if (it != g_threads.end()) {
-    it->second->active = false;
+  if (it != g_threads.end() && it->second) {
+    it->second->active.store(false);
   }
 }
 
@@ -2531,9 +2560,16 @@ mock_SetButtonCheckEventRoutine(control_handle h, api_handle receiver,
                                                ? clientIt->second
                                                : static_cast<api_handle>(nullptr)));
 
+#if QT_VERSION >= QT_VERSION_CHECK(6, 7, 0)
+    check->disconnect(check, &QCheckBox::checkStateChanged, nullptr, nullptr);
+
+    QObject::connect(check, &QCheckBox::checkStateChanged,
+                     [check](Qt::CheckState state) {
+#else
     check->disconnect(check, &QCheckBox::stateChanged, nullptr, nullptr);
 
     QObject::connect(check, &QCheckBox::stateChanged, [check](int state) {
+#endif
       void *r = check->property("checkRoutine").value<void *>();
       void *rec = check->property("checkReceiver").value<void *>();
       void *snd = check->property("pclSender").value<void *>();
@@ -5273,6 +5309,28 @@ bool PCLBridge::loadModule(const QString &path) {
 }
 
 void PCLBridge::unloadModule() {
+  // Join and clean up any running PCL worker threads BEFORE unloading modules
+  {
+    std::vector<PCLThreadMock *> threadsToJoin;
+    {
+      std::lock_guard<std::mutex> lock(g_threadsMutex);
+      threadsToJoin.reserve(g_threads.size());
+      for (auto &pair : g_threads) {
+        if (pair.second) {
+          threadsToJoin.push_back(pair.second);
+        }
+      }
+      g_threads.clear();
+    }
+    for (auto *t : threadsToJoin) {
+      if (t->worker.joinable() &&
+          t->worker.get_id() != std::this_thread::get_id()) {
+        t->worker.join();
+      }
+      delete t;
+    }
+  }
+
   for (auto &mod : m_modules) {
     if (mod.libHandle) {
       // Call the module's OnUnload routine if registered!
@@ -5304,11 +5362,6 @@ void PCLBridge::unloadModule() {
   g_interfaces.clear();
   g_interfaceIdToHandle.clear();
   g_interfaceControls.clear();
-
-  for (auto &pair : g_threads) {
-    delete pair.second;
-  }
-  g_threads.clear();
   g_currentThread = nullptr;
   g_activeImage = nullptr;
 }

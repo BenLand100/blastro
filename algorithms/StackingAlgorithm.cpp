@@ -18,6 +18,7 @@
 #include "io/FitsIO.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 #include <limits>
 #include <vector>
@@ -29,36 +30,46 @@
 
 namespace blastro {
 
+static void copyPatchBuffer(const ImageBufferPtr& srcBuf, ImageBufferPtr& dstBuf, int xStart, int yStart, int patchW, int patchH) {
+    const int srcW = srcBuf->width();
+    const int srcH = srcBuf->height();
+    const float* srcData = srcBuf->data();
+    float* dstData = dstBuf->data();
+
+    const int copyX0 = std::max(0, -xStart);
+    const int copyX1 = std::min(patchW, srcW - xStart);
+    const int copyCols = std::max(0, copyX1 - copyX0);
+
+    if (copyCols == 0) return;
+
+    #pragma omp parallel for schedule(static) if(patchH * copyCols > 16384)
+    for (int y = 0; y < patchH; ++y) {
+        const int sy = yStart + y;
+        if (sy < 0 || sy >= srcH) continue;
+        std::memcpy(dstData + static_cast<size_t>(y) * patchW + copyX0,
+                    srcData + static_cast<size_t>(sy) * srcW + (xStart + copyX0),
+                    static_cast<size_t>(copyCols) * sizeof(float));
+    }
+}
+
 static ImageVariant cropImagePatch(const ImageVariant& image, int xStart, int yStart, int patchW, int patchH) {
     if (std::holds_alternative<GrayscaleImagePtr>(image)) {
         auto img = std::get<GrayscaleImagePtr>(image);
         auto patch = std::make_shared<GrayscaleImage>(patchW, patchH);
-        auto srcBuf = img->buffer();
         auto dstBuf = patch->buffer();
-        for (int y = 0; y < patchH; ++y) {
-            for (int x = 0; x < patchW; ++x) {
-                dstBuf->setPixel(x, y, srcBuf->pixel(xStart + x, yStart + y));
-            }
-        }
+        copyPatchBuffer(img->buffer(), dstBuf, xStart, yStart, patchW, patchH);
         return patch;
     } else {
         auto img = std::get<RGBImagePtr>(image);
         auto patchR = std::make_shared<GrayscaleImage>(patchW, patchH);
         auto patchG = std::make_shared<GrayscaleImage>(patchW, patchH);
         auto patchB = std::make_shared<GrayscaleImage>(patchW, patchH);
-        auto srcR = img->r()->buffer();
-        auto srcG = img->g()->buffer();
-        auto srcB = img->b()->buffer();
         auto dstR = patchR->buffer();
         auto dstG = patchG->buffer();
         auto dstB = patchB->buffer();
-        for (int y = 0; y < patchH; ++y) {
-            for (int x = 0; x < patchW; ++x) {
-                dstR->setPixel(x, y, srcR->pixel(xStart + x, yStart + y));
-                dstG->setPixel(x, y, srcG->pixel(xStart + x, yStart + y));
-                dstB->setPixel(x, y, srcB->pixel(xStart + x, yStart + y));
-            }
-        }
+        copyPatchBuffer(img->r()->buffer(), dstR, xStart, yStart, patchW, patchH);
+        copyPatchBuffer(img->g()->buffer(), dstG, xStart, yStart, patchW, patchH);
+        copyPatchBuffer(img->b()->buffer(), dstB, xStart, yStart, patchW, patchH);
         return std::make_shared<RGBImage>(patchR, patchG, patchB);
     }
 }

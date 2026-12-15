@@ -128,6 +128,9 @@ public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override = default;
 
+    /// Called before show() to restore window geometry/session without visual jump.
+    void prepareStartupLayout(const StartupOptions& opts);
+
     /// Called (once, after show()) to apply command-line startup options.
     void applyStartupOptions(const StartupOptions& opts);
 

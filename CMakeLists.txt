@@ -39,7 +39,18 @@ endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-add_compile_definitions(__PCL_LINUX)
+if(UNIX AND NOT APPLE)
+    add_compile_definitions(__PCL_LINUX)
+elseif(APPLE)
+    add_compile_definitions(__PCL_MACOSX)
+elseif(WIN32)
+    add_compile_definitions(__PCL_WINDOWS)
+endif()
+if(MSVC)
+    add_compile_options(/W4)
+else()
+    add_compile_options(-Wall -Wextra)
+endif()
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
@@ -100,3 +111,6 @@ target_link_libraries(test_pcc PRIVATE
     ${CFITSIO_LIBRARY}
     OpenMP::OpenMP_CXX
 )
+
+enable_testing()
+add_test(NAME test_algorithms COMMAND test_algorithms)
