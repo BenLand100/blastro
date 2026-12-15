@@ -63,6 +63,10 @@ public:
     void clearPreview() override;
     QMdiSubWindow* getTargetWindow() const override;
 
+    // UI Automation hook: runs viewport autostretch at the requested level (1=normal, 2=aggressive),
+    // copies the live stretch parameters into the HT tab, and applies permanently.
+    bool runAutomatedAutostretch(int level = 1);
+
 protected:
     void closeEvent(QCloseEvent* event) override;
 

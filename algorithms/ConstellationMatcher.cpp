@@ -274,21 +274,63 @@ AlignmentResult ConstellationMatcher::match(const std::vector<Star>& refStars,
     };
 
     // -----------------------------------------------------------------------
-    // PASS 1: Vote-based Hough transform for translation (and 180° flip).
-    //   For each (ref_i, target_j) pair, vote for the implied translation.
-    //   Also vote for the 180°-flipped translation using the estimated image
-    //   centre derived from the bounding box of ref+target star positions.
+    // Helper: given an initial affine transform (target -> ref), collect all
+    // mutually-closest (ref, target) star pairs within searchRadius across
+    // the FULL refSorted/targetSorted lists and refine with ransac().
     // -----------------------------------------------------------------------
+    auto refineGlobally = [&](const std::array<double, 6>& initTrans, double searchRadius) -> AlignmentResult {
+        std::array<double, 6> curTrans = initTrans;
+        AlignmentResult best;
+        double radii[2] = { std::max(searchRadius, matchTolerance * 3.0), std::max(matchTolerance * 1.5, 4.0) };
+        for (int pass = 0; pass < 2; ++pass) {
+            const double radSq = radii[pass] * radii[pass];
+            std::vector<StarPair> globalPairs;
+            globalPairs.reserve(std::min(refSorted.size(), targetSorted.size()));
 
-    // Estimate image centre from star bounding boxes
+            for (size_t j = 0; j < targetSorted.size(); ++j) {
+                const Star& t = targetSorted[j];
+                double px = curTrans[0] * t.x + curTrans[1] * t.y + curTrans[2];
+                double py = curTrans[3] * t.x + curTrans[4] * t.y + curTrans[5];
+
+                int bestRef = -1;
+                double bestDistSq = radSq;
+                for (size_t i = 0; i < refSorted.size(); ++i) {
+                    double ex = refSorted[i].x - px;
+                    double ey = refSorted[i].y - py;
+                    double d2 = ex * ex + ey * ey;
+                    if (d2 < bestDistSq) {
+                        bestDistSq = d2;
+                        bestRef = static_cast<int>(i);
+                    }
+                }
+                if (bestRef >= 0) {
+                    globalPairs.push_back({refSorted[bestRef], t});
+                }
+            }
+
+            AlignmentResult refined = ransac(globalPairs);
+            if (!refined.success) break;
+            best = refined;
+            curTrans = refined.transform;
+        }
+        return best;
+    };
+
+    // -----------------------------------------------------------------------
+    // PASS 1: Vote-based Hough transform for translation (and 180° flip).
+    //   Tries fine binning first, then a coarser bin to tolerate ~1-2°
+    //   rotation (e.g. meridian flip cone error on large sensors).
+    //   Any seed fit is immediately expanded globally across all stars.
+    // -----------------------------------------------------------------------
     double maxX = 0, maxY = 0;
     for (const auto& s : refSorted)    { maxX = std::max(maxX, s.x); maxY = std::max(maxY, s.y); }
     for (const auto& s : targetSorted) { maxX = std::max(maxX, s.x); maxY = std::max(maxY, s.y); }
-    // Add a small margin to get approximate image size
-    double estW = maxX + 50.0;  // approximate W-1
-    double estH = maxY + 50.0;  // approximate H-1
+    double estW = maxX + 50.0;
+    double estH = maxY + 50.0;
 
-    const double binW = (matchTolerance > 0.5) ? matchTolerance : 3.0;
+    const double fineBinW = (matchTolerance > 0.5) ? matchTolerance : 3.0;
+    const double coarseBinW = std::max(15.0, std::hypot(estW, estH) * 0.005);
+    const double binWidths[2] = { fineBinW, coarseBinW };
 
     struct VoteKey {
         int bx, by, flipped;
@@ -299,110 +341,185 @@ AlignmentResult ConstellationMatcher::match(const std::vector<Star>& refStars,
         }
     };
 
-    std::map<VoteKey, std::vector<std::pair<int,int>>> votes;
+    for (int passIdx = 0; passIdx < 2; ++passIdx) {
+        const double binW = binWidths[passIdx];
+        std::map<VoteKey, std::vector<std::pair<int,int>>> votes;
 
-    for (int i = 0; i < (int)refSorted.size(); ++i) {
-        const Star& r = refSorted[i];
-        for (int j = 0; j < (int)targetSorted.size(); ++j) {
-            const Star& t = targetSorted[j];
-            // Normal translation vote
-            votes[{(int)std::floor((r.x - t.x)/binW),
-                   (int)std::floor((r.y - t.y)/binW), 0}].emplace_back(i, j);
-            // 180°-flip vote: unflip target first → (estW-t.x, estH-t.y)
-            votes[{(int)std::floor((r.x - (estW - t.x))/binW),
-                   (int)std::floor((r.y - (estH - t.y))/binW), 1}].emplace_back(i, j);
+        for (int i = 0; i < (int)refSorted.size(); ++i) {
+            const Star& r = refSorted[i];
+            for (int j = 0; j < (int)targetSorted.size(); ++j) {
+                const Star& t = targetSorted[j];
+                votes[{(int)std::floor((r.x - t.x)/binW),
+                       (int)std::floor((r.y - t.y)/binW), 0}].emplace_back(i, j);
+                votes[{(int)std::floor((r.x - (estW - t.x))/binW),
+                       (int)std::floor((r.y - (estH - t.y))/binW), 1}].emplace_back(i, j);
+            }
         }
-    }
 
-    int bestCount = 0; VoteKey bestKey{0,0,0};
-    for (const auto& [key, pairs] : votes) {
-        if ((int)pairs.size() > bestCount) { bestCount = pairs.size(); bestKey = key; }
-    }
+        int bestCount = 0; VoteKey bestKey{0,0,0};
+        for (const auto& [key, pairs] : votes) {
+            if ((int)pairs.size() > bestCount) { bestCount = pairs.size(); bestKey = key; }
+        }
 
-    if (bestCount >= 3) {
-        // Collect pairs from winning bin + adjacent bins
-        std::vector<StarPair> cands;
-        std::set<std::pair<int,int>> used;
-        for (int dbx = -1; dbx <= 1; ++dbx) {
-            for (int dby = -1; dby <= 1; ++dby) {
-                VoteKey k{bestKey.bx+dbx, bestKey.by+dby, bestKey.flipped};
-                auto it = votes.find(k);
-                if (it == votes.end()) continue;
-                for (auto [i, j] : it->second) {
-                    if (used.count({i,j})) continue;
-                    used.insert({i,j});
-                    Star ts = targetSorted[j];
-                    if (bestKey.flipped) {
-                        ts.x = estW - ts.x;
-                        ts.y = estH - ts.y;
+        if (bestCount >= 3) {
+            std::vector<StarPair> cands;
+            std::set<std::pair<int,int>> used;
+            for (int dbx = -1; dbx <= 1; ++dbx) {
+                for (int dby = -1; dby <= 1; ++dby) {
+                    VoteKey k{bestKey.bx+dbx, bestKey.by+dby, bestKey.flipped};
+                    auto it = votes.find(k);
+                    if (it == votes.end()) continue;
+                    for (auto [i, j] : it->second) {
+                        if (used.count({i,j})) continue;
+                        used.insert({i,j});
+                        Star ts = targetSorted[j];
+                        if (bestKey.flipped) {
+                            ts.x = estW - ts.x;
+                            ts.y = estH - ts.y;
+                        }
+                        cands.push_back({refSorted[i], ts});
                     }
-                    cands.push_back({refSorted[i], ts});
+                }
+            }
+            auto r = ransac(cands);
+            if (r.success) {
+                if (bestKey.flipped) {
+                    double new_tx = r.transform[0] * estW + r.transform[1] * estH + r.transform[2];
+                    double new_ty = r.transform[3] * estW + r.transform[4] * estH + r.transform[5];
+                    r.transform[0] = -r.transform[0];
+                    r.transform[1] = -r.transform[1];
+                    r.transform[2] = new_tx;
+                    r.transform[3] = -r.transform[3];
+                    r.transform[4] = -r.transform[4];
+                    r.transform[5] = new_ty;
+                    r.dx = new_tx;
+                    r.dy = new_ty;
+                    r.theta = std::atan2(r.transform[3] - r.transform[1], r.transform[0] + r.transform[4]);
+                }
+
+                // Expand the seed transform globally across ALL stars in refSorted/targetSorted
+                auto globalRes = refineGlobally(r.transform, std::max(binW * 2.0, 15.0));
+                if (globalRes.success && globalRes.matchedStars >= r.matchedStars) {
+                    r = globalRes;
+                }
+                // Accept if we have a solid full-frame match (or on the second pass)
+                if (r.matchedStars >= 8 || passIdx == 1) {
+                    return r;
                 }
             }
         }
-        auto r = ransac(cands);
-        if (r.success) {
-            // For a flip, the reported theta should be ≈ π
-            if (bestKey.flipped) {
-                r.theta = M_PI + r.theta;   // fold back the π offset
-                r.dx = r.dx + estW;
-                r.dy = r.dy + estH;
-                // Correct transform matrix for flip
-                double new_tx = r.transform[0] * estW + r.transform[1] * estH + r.transform[2];
-                double new_ty = r.transform[3] * estW + r.transform[4] * estH + r.transform[5];
-                r.transform[0] = -r.transform[0];
-                r.transform[1] = -r.transform[1];
-                r.transform[2] = new_tx;
-                r.transform[3] = -r.transform[3];
-                r.transform[4] = -r.transform[4];
-                r.transform[5] = new_ty;
-            }
-            return r;
-        }
     }
 
     // -----------------------------------------------------------------------
-    // PASS 2: Triangle-ratio matching for arbitrary rotations (fallback).
-    //   Normalise side lengths by longest side to get shape descriptors.
+    // PASS 2: Triangle-ratio RANSAC for arbitrary rotations (0..360°).
+    //   Uses top brightest stars to build triangles, binary-searches on
+    //   normalised side ratio dists[1], and evaluates each candidate rigid
+    //   hypothesis directly against the full star field.
     // -----------------------------------------------------------------------
-    std::vector<Triangle> refTris    = buildTriangles(refSorted,    kNearest);
-    std::vector<Triangle> targetTris = buildTriangles(targetSorted, kNearest);
+    const size_t triStarLimit = 60;
+    std::vector<Star> refTriStars(refSorted.begin(), refSorted.begin() + std::min(refSorted.size(), triStarLimit));
+    std::vector<Star> tgtTriStars(targetSorted.begin(), targetSorted.begin() + std::min(targetSorted.size(), triStarLimit));
+
+    std::vector<Triangle> refTris    = buildTriangles(refTriStars,    kNearest);
+    std::vector<Triangle> targetTris = buildTriangles(tgtTriStars, kNearest);
 
     if (refTris.empty() || targetTris.empty()) return result;
 
-    double tolSq = 0.01 * 0.01;   // 0.01 ratio tolerance for normalised side ratios
-    std::map<int, std::vector<int>> refToTarget, targetToRef;
-    for (size_t i = 0; i < refTris.size(); ++i) {
-        for (size_t j = 0; j < targetTris.size(); ++j) {
-            double d1 = refTris[i].dists[1] - targetTris[j].dists[1];
-            double d2 = refTris[i].dists[2] - targetTris[j].dists[2];
-            if (d1*d1 + d2*d2 < tolSq) {
-                refToTarget[i].push_back(j);
-                targetToRef[j].push_back(i);
+    std::sort(targetTris.begin(), targetTris.end(), [](const Triangle& a, const Triangle& b) {
+        return a.dists[1] < b.dists[1];
+    });
+
+    const double ratioTol = 0.006;
+    const double ratioTolSq = ratioTol * ratioTol;
+    const double verifyRadSq = std::pow(std::max(matchTolerance * 2.0, 6.0), 2);
+    const int targetGoodMatches = std::max(12, static_cast<int>(std::min(refSorted.size(), targetSorted.size()) * 0.25));
+
+    int bestHypInliers = 2;
+    std::array<double, 6> bestHypTrans = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+    int evaluatedHyps = 0;
+    const int maxEvaluatedHyps = 6000;
+
+    for (size_t i = 0; i < refTris.size() && evaluatedHyps < maxEvaluatedHyps; ++i) {
+        const Triangle& rt = refTris[i];
+        double lowVal = rt.dists[1] - ratioTol;
+        double highVal = rt.dists[1] + ratioTol;
+
+        auto it = std::lower_bound(targetTris.begin(), targetTris.end(), lowVal,
+                                   [](const Triangle& t, double val) { return t.dists[1] < val; });
+
+        for (; it != targetTris.end() && it->dists[1] <= highVal && evaluatedHyps < maxEvaluatedHyps; ++it) {
+            const Triangle& tt = *it;
+            double d1 = rt.dists[1] - tt.dists[1];
+            double d2 = rt.dists[2] - tt.dists[2];
+            if (d1 * d1 + d2 * d2 >= ratioTolSq) continue;
+
+            // Check scale consistency using longest side (vertices 1 and 2)
+            double rSide = std::hypot(rt.abc[1].x - rt.abc[2].x, rt.abc[1].y - rt.abc[2].y);
+            double tSide = std::hypot(tt.abc[1].x - tt.abc[2].x, tt.abc[1].y - tt.abc[2].y);
+            if (tSide < 1e-6) continue;
+            double scale = rSide / tSide;
+            if (scale < 0.95 || scale > 1.05) continue;
+
+            // Compute rigid 2D transform from the 3 triangle vertices
+            double mrx = (rt.abc[0].x + rt.abc[1].x + rt.abc[2].x) / 3.0;
+            double mry = (rt.abc[0].y + rt.abc[1].y + rt.abc[2].y) / 3.0;
+            double mtx = (tt.abc[0].x + tt.abc[1].x + tt.abc[2].x) / 3.0;
+            double mty = (tt.abc[0].y + tt.abc[1].y + tt.abc[2].y) / 3.0;
+
+            double Sxx = 0, Sxy = 0, Syx = 0, Syy = 0;
+            for (int c = 0; c < 3; ++c) {
+                double rx = rt.abc[c].x - mrx, ry = rt.abc[c].y - mry;
+                double tx = tt.abc[c].x - mtx, ty = tt.abc[c].y - mty;
+                Sxx += tx * rx; Sxy += tx * ry; Syx += ty * rx; Syy += ty * ry;
+            }
+            double th = std::atan2(Sxy - Syx, Sxx + Syy);
+            double cosT = std::cos(th), sinT = std::sin(th);
+            double tx0 = mrx - (mtx * cosT - mty * sinT);
+            double ty0 = mry - (mty * cosT + mtx * sinT);
+
+            // Verify triangle vertices fit tightly (rejects mirrored triangles)
+            bool triOk = true;
+            for (int c = 0; c < 3; ++c) {
+                double px = cosT * tt.abc[c].x - sinT * tt.abc[c].y + tx0;
+                double py = sinT * tt.abc[c].x + cosT * tt.abc[c].y + ty0;
+                double ex = rt.abc[c].x - px, ey = rt.abc[c].y - py;
+                if (ex * ex + ey * ey > verifyRadSq) { triOk = false; break; }
+            }
+            if (!triOk) continue;
+
+            evaluatedHyps++;
+
+            // Score hypothesis against brightest stars
+            int inlierCount = 0;
+            for (size_t j = 0; j < tgtTriStars.size(); ++j) {
+                const Star& ts = tgtTriStars[j];
+                double px = cosT * ts.x - sinT * ts.y + tx0;
+                double py = sinT * ts.x + cosT * ts.y + ty0;
+                for (size_t rj = 0; rj < refTriStars.size(); ++rj) {
+                    double ex = refTriStars[rj].x - px;
+                    double ey = refTriStars[rj].y - py;
+                    if (ex * ex + ey * ey < verifyRadSq) {
+                        inlierCount++;
+                        break;
+                    }
+                }
+            }
+
+            if (inlierCount > bestHypInliers) {
+                bestHypInliers = inlierCount;
+                bestHypTrans = {cosT, -sinT, tx0, sinT, cosT, ty0};
+                if (bestHypInliers >= targetGoodMatches) {
+                    return refineGlobally(bestHypTrans, std::max(matchTolerance * 2.5, 10.0));
+                }
             }
         }
     }
 
-    std::vector<StarPair> cands;
-    std::set<std::pair<int,int>> usedPairs;
-    auto addUnique = [&](const Star& r, const Star& t) {
-        for (auto& p : cands) {
-            if (std::hypot(p.ref.x - r.x, p.ref.y - r.y) < 0.1 &&
-                std::hypot(p.target.x - t.x, p.target.y - t.y) < 0.1) return;
-        }
-        cands.push_back({r, t});
-    };
-
-    for (const auto& [rIdx, tList] : refToTarget) {
-        if (tList.size() != 1) continue;
-        int tIdx = tList[0];
-        if (targetToRef[tIdx].size() != 1) continue;
-        const auto& rt = refTris[rIdx];
-        const auto& tt = targetTris[tIdx];
-        for (int c = 0; c < 3; ++c) addUnique(rt.abc[c], tt.abc[c]);
+    if (bestHypInliers >= 4) {
+        return refineGlobally(bestHypTrans, std::max(matchTolerance * 2.5, 10.0));
     }
 
-    return ransac(cands);
+    return result;
 }
 
 } // namespace blastro

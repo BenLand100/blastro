@@ -54,6 +54,10 @@ public:
     QMdiSubWindow* getTargetWindow() const override;
     bool isAssociatedSubWindow(QMdiSubWindow* window) const override;
 
+    // UI Automation hook: calculates calibration in the specified mode ("auto", "photometric", "spectral")
+    // and triggers Apply if valid. Returns true if Apply was emitted.
+    bool runAutomatedCalibration(const QString& mode);
+
 protected:
     void closeEvent(QCloseEvent* event) override;
 

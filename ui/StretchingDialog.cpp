@@ -1502,6 +1502,17 @@ void StretchingDialog::onApplyClicked() {
     win->setElement(elem, /*preserveZoom=*/true);
 }
 
+bool StretchingDialog::runAutomatedAutostretch(int level) {
+    auto win = getActiveImageWindow();
+    if (!win || !win->imageView()) {
+        return false;
+    }
+    win->imageView()->setAutoStretchLevel(level > 0 ? level : 1);
+    onCopyLiveStretch();
+    onApplyClicked();
+    return true;
+}
+
 void StretchingDialog::onPrefsClicked() {
     QDialog dlg(this);
     dlg.setWindowTitle("Stretching Preferences");

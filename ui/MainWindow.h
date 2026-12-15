@@ -102,6 +102,7 @@ private:
 };
 
 class PreprocessingWizardDialog;
+class WorkflowRunner;
 
 /// Options parsed from the command line and passed to MainWindow::applyStartupOptions().
 struct StartupOptions {
@@ -113,6 +114,7 @@ struct StartupOptions {
     QString runPclPath;
     QString runAlgoName;
     QString algoOptsStr;
+    QString runWorkflowPath;
     QString testRegisterCube;
     int refIdx = 0;
     QString method = "centroid";
@@ -124,6 +126,7 @@ class MainWindow : public QMainWindow {
     friend class PreprocessingWizardDialog;
     friend class ProjectUISerializer;
     friend class ColorCalibrationDialog;
+    friend class WorkflowRunner;
 public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override = default;
@@ -150,6 +153,9 @@ public:
     void testProcessOnImage(const QString& pluginPath, const QString& imagePath);
     void testRegisterOnCube(const QString& cubePath, int refFrameIdx = 0, const QString& detectionMethod = "centroid");
     Q_INVOKABLE bool loadImageDirectly(const QString& filepath, const QString& refName);
+
+signals:
+    void algorithmRunFinished(const QString& algoName, bool success, const QString& errorMsg);
 
 protected:
     void closeEvent(QCloseEvent* event) override;
@@ -315,6 +321,10 @@ private:
     QAction* m_loadPluginAct    = nullptr;
     QAction* m_checkForUpdatesAct = nullptr;
     QAction* m_pclSeparatorBelow  = nullptr;
+
+    WorkflowRunner* m_workflowRunner = nullptr;
+    bool m_workflowRunning = false;
+    int m_cliExitCode = 0;
 };
 
 } // namespace blastro

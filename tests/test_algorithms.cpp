@@ -263,6 +263,55 @@ void testConstellationMatching() {
     assert(approxEqual(res.dy, trueDy, 0.1));
     assert(approxEqual(res.theta, trueTheta, 0.02));
 
+    // Meridian flip + 0.45 deg cone error on a full-frame 6248x4176 sensor with 150 stars + outliers
+    {
+        std::mt19937 rng(777);
+        std::uniform_real_distribution<double> ux(100.0, 6148.0);
+        std::uniform_real_distribution<double> uy(100.0, 4076.0);
+        std::uniform_real_distribution<double> usnr(20.0, 500.0);
+        std::normal_distribution<double> jitter(0.0, 0.15);
+
+        std::vector<Star> bigRef, bigTgt;
+        const double flipTheta = M_PI + 0.008; // 180.46 deg (realistic meridian flip)
+        const double flipDx = 6210.0;
+        const double flipDy = 4120.0;
+        const double cosF = std::cos(-flipTheta), sinF = std::sin(-flipTheta);
+
+        for (int i = 0; i < 150; ++i) {
+            Star r;
+            r.x = ux(rng); r.y = uy(rng); r.snr = usnr(rng); r.fwhm = 3.0; r.peak = 1.0;
+            bigRef.push_back(r);
+
+            if (i < 120) { // 80% overlap
+                double rx = r.x - flipDx;
+                double ry = r.y - flipDy;
+                double tx = rx * cosF - ry * sinF + jitter(rng);
+                double ty = rx * sinF + ry * cosF + jitter(rng);
+                if (tx >= 0 && tx < 6248 && ty >= 0 && ty < 4176) {
+                    Star t;
+                    t.x = tx; t.y = ty; t.snr = r.snr * 0.9; t.fwhm = 3.0; t.peak = 1.0;
+                    bigTgt.push_back(t);
+                }
+            }
+        }
+        // Add 30 unrelated outlier stars in target
+        for (int i = 0; i < 30; ++i) {
+            Star t;
+            t.x = ux(rng); t.y = uy(rng); t.snr = usnr(rng); t.fwhm = 3.0; t.peak = 1.0;
+            bigTgt.push_back(t);
+        }
+
+        AlignmentResult flipRes = ConstellationMatcher::match(bigRef, bigTgt, 5, 3.0, true, 150);
+        std::cout << "[+] Meridian Flip Match Result: Success=" << flipRes.success
+                  << ", dx=" << flipRes.dx << ", dy=" << flipRes.dy
+                  << ", theta=" << flipRes.theta << ", RMS=" << flipRes.rmsError
+                  << ", Matched Stars=" << flipRes.matchedStars << std::endl;
+
+        assert(flipRes.success);
+        assert(flipRes.matchedStars >= 80); // Must match the full frame, not just 4-6 corner stars!
+        assert(flipRes.rmsError < 0.5);
+    }
+
     std::cout << "[+] Constellation Matching Test PASSED." << std::endl << std::endl;
 }
 

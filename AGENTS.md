@@ -12,8 +12,8 @@ Welcome to the BLastro developer documentation. This file is the single canonica
 | `io/` | `blastro_io` | FITS and standard image readers/writers (`FitsIO`, `QtImageIO`, `ImageReader`, `ImageWriter`) | `blastro_core`, `Qt6::Gui`, CCfits, cfitsio |
 | `algorithms/` | `blastro_algorithms` | Astronomical processing (`CalibrationAlgorithm`, `DebayerAlgorithm`, `StarFinder`, `RegisterAlgorithm`, `AlignAlgorithm`, `StackingAlgorithm`, `BackgroundExtractor`, `StretchingAlgorithm`, `ColorCalibrationAlgorithm`, `PlatesolveAlgorithm`, `PixelMathAlgorithm`, `PreprocessingPipeline`, `Warping`) | `blastro_core`, `blastro_io`, `OpenMP::OpenMP_CXX`, `Qt6::Network` |
 | `ui/` | `blastro_ui` | Qt MDI Workspace (`MainWindow`, `WorkspaceArea`, `ImageView`, `WorkspaceImageWindow`), `AlgorithmDialog` subclasses, `PreprocessingWizardDialog`, `LogWindow`, `PreferencesWindow`, `UpdateManagerDialog`, `ProjectUISerializer` | `blastro_core`, `blastro_algorithms`, `blastro_io`, `Qt6::Core`, `Qt6::Gui`, `Qt6::Widgets`, `Qt6::Network` |
-| `main.cpp` | `blastro` (executable) | Application entry point, CLI parsing (`-i`/`--image`, `-p`/`--project`, `-s`/`--session`, `-n`/`--no-restore`, `--run-algo`, `--run-pcl`, `--opts`, `-e`/`--exit`), startup bootstrap | All libraries above |
-| `tests/` | `test_algorithms`, `test_pcc` | C++ unit and integration tests (`test_algorithms` runs offline; `test_pcc` tests live Gaia/APASS TAP queries on a WCS-solved FITS file) | `blastro_core`, `blastro_algorithms`, `blastro_io`, `blastro_ui`, Qt6, OpenMP |
+| `main.cpp` | `blastro` (executable) | Application entry point, CLI parsing (`-i`/`--image`, `-p`/`--project`, `-s`/`--session`, `-n`/`--no-restore`, `--run-algo`, `--run-pcl`, `--run-workflow`, `--opts`, `-e`/`--exit`), startup bootstrap | All libraries above |
+| `tests/` | `test_algorithms`, `test_ui_workflows`, `test_pcc` | C++ unit and integration tests (`test_algorithms` and `test_ui_workflows` run offline via `ctest`; `test_pcc` tests live Gaia/APASS TAP queries on a WCS-solved FITS file) | `blastro_core`, `blastro_algorithms`, `blastro_io`, `blastro_ui`, Qt6, OpenMP |
 
 ---
 
@@ -52,8 +52,12 @@ mkdir -p build && cd build
 cmake ..
 cmake --build . -j$(nproc)
 
-# Run offline unit and algorithm integration tests
+# Run all offline unit and end-to-end UI workflow tests (OSC + MONO)
+ctest --output-on-failure
+
+# Or run individual test binaries directly
 ./test_algorithms
+./test_ui_workflows ./blastro
 
 # Optional: run online photometric/spectral calibration test (requires a WCS-solved FITS file & network)
 ./test_pcc /path/to/solved_image.fit

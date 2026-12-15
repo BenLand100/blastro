@@ -1,0 +1,30 @@
+{
+  "name": "2026-12-11 Sh2-261 Mono Full Workflow",
+  "mode": "mono",
+  "input_dirs": [
+    "/home/benland100/Desktop/astro/2026-12-11_Sh2-261/Light",
+    "/home/benland100/Desktop/astro/2026-12-11_Sh2-261/Flat"
+  ],
+  "input_files": [],
+  "output_dir": "/home/benland100/Desktop/astro/2026-12-11_Sh2-261",
+  "ppw": {
+    "out_prefix": "blastro_sh2_261",
+    "debayer": false,
+    "align_method": "affine",
+    "align_mutually": true,
+    "run_bge": true,
+    "autocrop": true,
+    "platesolve_stacks": false,
+    "keep_intermediate": false,
+    "open_calib_stacks": false,
+    "open_light_masters": true
+  },
+  "post_steps": {
+    "color_calibration": "none",
+    "autostretch": true,
+    "autostretch_level": 1,
+    "save_fits": true,
+    "save_png": true,
+    "save_screenshot": true
+  }
+}

@@ -1004,6 +1004,28 @@ void ColorCalibrationDialog::onApplyClicked() {
     emit algorithmExecuted(algorithmName(), getConfig());
 }
 
+bool ColorCalibrationDialog::runAutomatedCalibration(const QString& mode) {
+    const QString m = mode.toLower().trimmed();
+    if (m == "auto" || m == "automatic") {
+        m_tabWidget->setCurrentIndex(0);
+        onCalculateAutoClicked();
+    } else if (m == "photometric" || m == "pcc") {
+        m_tabWidget->setCurrentIndex(1);
+        onCalculatePhotometricClicked();
+    } else if (m == "spectral" || m == "spcc") {
+        m_tabWidget->setCurrentIndex(2);
+        onCalculateSpectralClicked();
+    } else {
+        return false;
+    }
+
+    if (m_applyBtn && m_applyBtn->isEnabled()) {
+        onApplyClicked();
+        return true;
+    }
+    return false;
+}
+
 void ColorCalibrationDialog::onResetClicked() {
     m_rShift = 0.0; m_gShift = 0.0; m_bShift = 0.0;
     m_rScale = 1.0; m_gScale = 1.0; m_bScale = 1.0;

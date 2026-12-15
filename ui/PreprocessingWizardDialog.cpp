@@ -1468,9 +1468,46 @@ void PreprocessingWizardDialog::logMessage(const QString& msg) {
     Logger::info("Preprocessing", msg);
 }
 
+void PreprocessingWizardDialog::clearFiles() {
+    onClearAll();
+}
+
+void PreprocessingWizardDialog::addInputFiles(const QStringList& filepaths) {
+    if (!filepaths.isEmpty()) {
+        addFilesList(filepaths);
+    }
+}
+
+void PreprocessingWizardDialog::addInputDirectory(const QString& dirPath) {
+    if (dirPath.isEmpty()) return;
+    QStringList filepaths;
+    QDirIterator it(dirPath, {"*.fits", "*.fit", "*.fts", "*.FITS", "*.FIT", "*.FTS"},
+                    QDir::Files, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        filepaths << it.next();
+    }
+    filepaths.sort();
+    if (!filepaths.isEmpty()) {
+        addFilesList(filepaths);
+    }
+}
+
+void PreprocessingWizardDialog::startStage1() {
+    onRunCalibrationRegister();
+}
+
+void PreprocessingWizardDialog::startStage2() {
+    onResumeStacking();
+}
+
 void PreprocessingWizardDialog::onRunCalibrationRegister() {
     if (m_stagedFiles.empty()) {
-        QMessageBox::warning(this, "PPW", "No files have been added to the pipeline.");
+        if (!m_automatedMode) {
+            QMessageBox::warning(this, "PPW", "No files have been added to the pipeline.");
+        } else {
+            logMessage("[PPW] ERROR: No files have been added to the pipeline.");
+            emit stage1Finished(false, "No files have been added to the pipeline.");
+        }
         return;
     }
 
@@ -1682,7 +1719,10 @@ void PreprocessingWizardDialog::onRunCalibrationRegister() {
 
             m_resumeBtn->setEnabled(true);
             m_tabs->setCurrentIndex(selIndex); // Switch to Frame Selection Tab
-            QMessageBox::information(this, "PPW", "Calibration and registration finished! Please review the registered light frames in the Selection tab and configure range limits if needed.");
+            if (!m_automatedMode) {
+                QMessageBox::information(this, "PPW", "Calibration and registration finished! Please review the registered light frames in the Selection tab and configure range limits if needed.");
+            }
+            emit stage1Finished(true, QString());
         } else {
             // Mark pending/running steps as cancelled/failed
             for (int r = 0; r < m_stepsTable->rowCount(); ++r) {
@@ -1699,8 +1739,11 @@ void PreprocessingWizardDialog::onRunCalibrationRegister() {
                 logMessage("[PPW] Pipeline cancelled by user.");
             } else {
                 logMessage(QString("[PPW] ERROR: %1").arg(errorMsg));
-                QMessageBox::critical(this, "PPW Error", QString("Pipeline execution failed: %1").arg(errorMsg));
+                if (!m_automatedMode) {
+                    QMessageBox::critical(this, "PPW Error", QString("Pipeline execution failed: %1").arg(errorMsg));
+                }
             }
+            emit stage1Finished(false, errorMsg);
         }
     });
 
@@ -1978,7 +2021,8 @@ void PreprocessingWizardDialog::onResumeStacking() {
                 p = p->parentWidget();
             }
 
-            if (mw) {
+            QStringList producedMasters;
+            {
                 std::string prefix = m_outPrefixEdit->text().toStdString();
                 if (!prefix.empty() && prefix.back() != '_') {
                     prefix += "_";
@@ -1995,13 +2039,19 @@ void PreprocessingWizardDialog::onResumeStacking() {
                             candidate = baseName + "_" + std::to_string(suffix);
                         }
                     }
-                    if (m_openLightMastersChk->isChecked() && m_workspace.contains(finalMasterName)) {
+                    if (m_workspace.contains(finalMasterName)) {
                         QString qName = QString::fromStdString(finalMasterName);
-                        mw->m_workspaceArea->showElementView(qName);
+                        producedMasters.append(qName);
+                        if (mw && m_openLightMastersChk->isChecked()) {
+                            mw->m_workspaceArea->showElementView(qName);
+                        }
                     }
                 }
             }
-            QMessageBox::information(this, "PPW", "Preprocessing complete! Stacked master image(s) have been loaded into the workspace.");
+            if (!m_automatedMode) {
+                QMessageBox::information(this, "PPW", "Preprocessing complete! Stacked master image(s) have been loaded into the workspace.");
+            }
+            emit stage2Finished(true, QString(), producedMasters);
         } else {
             // Mark pending/running steps as cancelled/failed
             for (int r = 0; r < m_stepsTable->rowCount(); ++r) {
@@ -2018,8 +2068,11 @@ void PreprocessingWizardDialog::onResumeStacking() {
                 logMessage("[PPW] Pipeline cancelled by user.");
             } else {
                 logMessage(QString("[PPW] ERROR: %1").arg(errorMsg));
-                QMessageBox::critical(this, "PPW Error", QString("Pipeline execution failed: %1").arg(errorMsg));
+                if (!m_automatedMode) {
+                    QMessageBox::critical(this, "PPW Error", QString("Pipeline execution failed: %1").arg(errorMsg));
+                }
             }
+            emit stage2Finished(false, errorMsg, QStringList());
         }
     });
 

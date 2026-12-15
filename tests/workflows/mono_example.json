@@ -1,0 +1,26 @@
+{
+  "name": "MONO Full Workflow",
+  "mode": "mono",
+  "input_dirs": [
+    "/path/to/your/raw/mono/dataset"
+  ],
+  "input_files": [],
+  "output_dir": "./mono_workflow_output",
+  "ppw": {
+    "debayer": false,
+    "align_method": "affine",
+    "align_mutually": true,
+    "run_bge": true,
+    "autocrop": true,
+    "platesolve_stacks": false,
+    "keep_intermediate": false
+  },
+  "post_steps": {
+    "color_calibration": "none",
+    "autostretch": true,
+    "autostretch_level": 1,
+    "save_fits": true,
+    "save_png": true,
+    "save_screenshot": true
+  }
+}

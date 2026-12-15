@@ -106,6 +106,9 @@ int main(int argc, char* argv[]) {
     QCommandLineOption optsOption("opts", "Options for process/algorithm (e.g., key=val,key2=val2).", "key_value_pairs");
     parser.addOption(optsOption);
 
+    QCommandLineOption runWorkflowOption("run-workflow", "Run an automated end-to-end UI workflow from a JSON file.", "workflow_json");
+    parser.addOption(runWorkflowOption);
+
     QCommandLineOption testRegisterOption("test-register", "Run a registration test on a cube.", "cube_path");
     parser.addOption(testRegisterOption);
 
@@ -138,6 +141,9 @@ int main(int argc, char* argv[]) {
     }
     if (parser.isSet(optsOption)) {
         startupOpts.algoOptsStr = parser.value(optsOption);
+    }
+    if (parser.isSet(runWorkflowOption)) {
+        startupOpts.runWorkflowPath = parser.value(runWorkflowOption);
     }
     if (parser.isSet(testRegisterOption)) {
         startupOpts.testRegisterCube = parser.value(testRegisterOption);

@@ -33,6 +33,16 @@ WorkspaceArea::WorkspaceArea(QWidget* parent)
     setStyleSheet("background-color: #121212;");
 }
 
+WorkspaceArea::~WorkspaceArea() {
+    m_destroying = true;
+    for (auto* sub : std::as_const(m_subWindows)) {
+        if (sub) {
+            sub->disconnect(this);
+        }
+    }
+    m_subWindows.clear();
+}
+
 QMdiSubWindow* WorkspaceArea::addElementView(const QString& name, const WorkspaceElement& element, bool visible) {
     if (m_subWindows.contains(name)) {
         QMdiSubWindow* sub = m_subWindows[name];
@@ -74,6 +84,7 @@ QMdiSubWindow* WorkspaceArea::addElementView(const QString& name, const Workspac
     }
     
     connect(viewWidget, &WorkspaceImageWindow::closeRequested, this, [this](const QString& closedName) {
+        if (m_destroying) return;
         if (m_subWindows.contains(closedName)) {
             m_subWindows.remove(closedName);
             emit elementClosed(closedName);
@@ -82,6 +93,7 @@ QMdiSubWindow* WorkspaceArea::addElementView(const QString& name, const Workspac
 
     // Connect window destroyed signal to clean up our local map and notify
     connect(sub, &QObject::destroyed, this, [this, name]() {
+        if (m_destroying) return;
         if (m_subWindows.contains(name)) {
             m_subWindows.remove(name);
             emit elementClosed(name);

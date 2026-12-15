@@ -58,6 +58,18 @@ public:
     // Called when CWD changes (project open/save) to refresh the resolved process dir label
     void updateProcessDirLabel();
 
+    // UI Automation hooks (used by WorkflowRunner)
+    void setAutomatedMode(bool automated) { m_automatedMode = automated; }
+    void clearFiles();
+    void addInputFiles(const QStringList& filepaths);
+    void addInputDirectory(const QString& dirPath);
+    void startStage1();
+    void startStage2();
+
+signals:
+    void stage1Finished(bool success, const QString& errorMsg);
+    void stage2Finished(bool success, const QString& errorMsg, const QStringList& lightMasterNames);
+
 private slots:
     void onAddFiles();
     void onAddDirectories();
@@ -227,6 +239,7 @@ private:
     std::string m_runningStage;
     int m_stage1StepCount = 0;
     bool m_stage1Completed = false;
+    bool m_automatedMode = false;
 
     std::pair<double, double> getAbsoluteRangeForBatch(ImageBatchPtr batch, const std::string& metric);
     std::map<std::string, std::pair<double, double>> m_filterRanges;

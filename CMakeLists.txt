@@ -112,5 +112,15 @@ target_link_libraries(test_pcc PRIVATE
     OpenMP::OpenMP_CXX
 )
 
+add_executable(test_ui_workflows tests/test_ui_workflows.cpp)
+target_link_libraries(test_ui_workflows PRIVATE
+    blastro_core
+    blastro_io
+    Qt6::Core
+    ${CCFITS_LIBRARY}
+    ${CFITSIO_LIBRARY}
+)
+
 enable_testing()
 add_test(NAME test_algorithms COMMAND test_algorithms)
+add_test(NAME test_ui_workflows COMMAND test_ui_workflows $<TARGET_FILE:blastro>)

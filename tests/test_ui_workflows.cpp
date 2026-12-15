@@ -1,0 +1,451 @@
+/*
+ * BLastro - Astronomical Image Processing Software
+ * Copyright (C) 2026 Benjamin Land
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "core/GrayscaleImage.h"
+#include "core/ImageMetadata.h"
+#include "io/FitsIO.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QProcessEnvironment>
+
+#include <cassert>
+#include <cmath>
+#include <filesystem>
+#include <iostream>
+#include <random>
+#include <string>
+#include <vector>
+
+using namespace blastro;
+
+namespace {
+
+struct SynthStar {
+    double x;
+    double y;
+    double peakR;
+    double peakG;
+    double peakB;
+    double sigma;
+};
+
+std::vector<SynthStar> makeStarField(int width, int height) {
+    std::mt19937 rng(42);
+    std::uniform_real_distribution<double> ux(24.0, width - 24.0);
+    std::uniform_real_distribution<double> uy(24.0, height - 24.0);
+    std::uniform_real_distribution<double> uflux(0.18, 0.55);
+    std::uniform_real_distribution<double> ucolor(0.85, 1.15);
+
+    std::vector<SynthStar> stars;
+    for (int i = 0; i < 35; ++i) {
+        double f = uflux(rng);
+        stars.push_back({ux(rng), uy(rng), f * ucolor(rng), f, f * ucolor(rng), 2.0});
+    }
+    return stars;
+}
+
+void writeFitsFrame(const std::string& path,
+                    const GrayscaleImagePtr& img,
+                    const std::string& imageType,
+                    double exptime,
+                    const std::string& filter,
+                    const std::string& bayerPat = "") {
+    ImageMetadata meta;
+    meta.exposureTime = exptime;
+    meta.gain = 100.0;
+    meta.filter = filter;
+    meta.fitsKeywords["IMAGETYP"] = imageType;
+    meta.fitsKeywords["EXPTIME"] = std::to_string(exptime);
+    meta.fitsKeywords["GAIN"] = "100";
+    meta.fitsKeywords["XBINNING"] = "1";
+    meta.fitsKeywords["YBINNING"] = "1";
+    if (!filter.empty()) {
+        meta.fitsKeywords["FILTER"] = filter;
+    }
+    if (!bayerPat.empty()) {
+        meta.fitsKeywords["BAYERPAT"] = bayerPat;
+    }
+    img->setMetadata(meta);
+
+    FitsIO fits;
+    bool ok = fits.writeImage(path, ImageVariant{img});
+    assert(ok && "Failed to write synthetic FITS frame");
+}
+
+void generateOscDataset(const QString& dataDir) {
+    QDir().mkpath(dataDir);
+    const int W = 256;
+    const int H = 256;
+    const auto stars = makeStarField(W, H);
+    std::mt19937 rng(1001);
+    std::normal_distribution<float> noise(0.0f, 0.0015f);
+
+    const float biasLevel = 0.02f;
+    const float darkRate = 0.0005f; // per second
+
+    // 3 Bias frames
+    for (int i = 0; i < 3; ++i) {
+        auto img = std::make_shared<GrayscaleImage>(W, H);
+        float* d = img->buffer()->data();
+        for (int p = 0; p < W * H; ++p) d[p] = biasLevel + noise(rng);
+        writeFitsFrame(QDir(dataDir).filePath(QString("bias_%1.fits").arg(i)).toStdString(),
+                       img, "Bias", 0.001, "OSC", "RGGB");
+    }
+
+    // 3 Dark frames (60s)
+    for (int i = 0; i < 3; ++i) {
+        auto img = std::make_shared<GrayscaleImage>(W, H);
+        float* d = img->buffer()->data();
+        for (int p = 0; p < W * H; ++p) d[p] = biasLevel + darkRate * 60.0f + noise(rng);
+        writeFitsFrame(QDir(dataDir).filePath(QString("dark_%1.fits").arg(i)).toStdString(),
+                       img, "Dark", 60.0, "OSC", "RGGB");
+    }
+
+    // 3 Flat frames (1s) with mild vignetting
+    for (int i = 0; i < 3; ++i) {
+        auto img = std::make_shared<GrayscaleImage>(W, H);
+        float* d = img->buffer()->data();
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                double dx = (x - W * 0.5) / (W * 0.5);
+                double dy = (y - H * 0.5) / (H * 0.5);
+                float vig = 1.0f - 0.12f * static_cast<float>(dx * dx + dy * dy);
+                d[y * W + x] = biasLevel + 0.45f * vig + noise(rng);
+            }
+        }
+        writeFitsFrame(QDir(dataDir).filePath(QString("flat_%1.fits").arg(i)).toStdString(),
+                       img, "Flat", 1.0, "OSC", "RGGB");
+    }
+
+    // 4 dithered RGGB Bayer-mosaic Light frames (60s)
+    const double shifts[4][2] = {{0.0, 0.0}, {3.0, -2.0}, {-2.0, 3.0}, {2.0, 2.0}};
+    for (int i = 0; i < 4; ++i) {
+        auto img = std::make_shared<GrayscaleImage>(W, H);
+        float* d = img->buffer()->data();
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                double dx = (x - W * 0.5) / (W * 0.5);
+                double dy = (y - H * 0.5) / (H * 0.5);
+                float vig = 1.0f - 0.12f * static_cast<float>(dx * dx + dy * dy);
+
+                // RGGB Bayer channel: (0,0)=R, (1,0)=G, (0,1)=G, (1,1)=B
+                bool evenRow = (y % 2 == 0);
+                bool evenCol = (x % 2 == 0);
+                int ch = (evenRow && evenCol) ? 0 : ((!evenRow && !evenCol) ? 2 : 1);
+
+                // Slight color cast + linear gradient in sky background
+                float sky = (ch == 0 ? 0.045f : (ch == 1 ? 0.055f : 0.038f))
+                            + 0.015f * static_cast<float>(x) / W;
+
+                float starSignal = 0.0f;
+                for (const auto& st : stars) {
+                    double sx = st.x + shifts[i][0];
+                    double sy = st.y + shifts[i][1];
+                    double r2 = (x - sx) * (x - sx) + (y - sy) * (y - sy);
+                    if (r2 < 64.0) {
+                        double peak = (ch == 0) ? st.peakR : ((ch == 1) ? st.peakG : st.peakB);
+                        starSignal += static_cast<float>(peak * std::exp(-r2 / (2.0 * st.sigma * st.sigma)));
+                    }
+                }
+
+                d[y * W + x] = biasLevel + darkRate * 60.0f + (sky + starSignal) * vig + noise(rng);
+            }
+        }
+        writeFitsFrame(QDir(dataDir).filePath(QString("light_%1.fits").arg(i)).toStdString(),
+                       img, "Light", 60.0, "OSC", "RGGB");
+    }
+}
+
+void generateMonoDataset(const QString& dataDir) {
+    QDir().mkpath(dataDir);
+    const int W = 256;
+    const int H = 256;
+    const auto stars = makeStarField(W, H);
+    std::mt19937 rng(2002);
+    std::normal_distribution<float> noise(0.0f, 0.0012f);
+
+    const float biasLevel = 0.015f;
+    const float darkRate = 0.0004f;
+
+    // 3 Bias frames
+    for (int i = 0; i < 3; ++i) {
+        auto img = std::make_shared<GrayscaleImage>(W, H);
+        float* d = img->buffer()->data();
+        for (int p = 0; p < W * H; ++p) d[p] = biasLevel + noise(rng);
+        writeFitsFrame(QDir(dataDir).filePath(QString("bias_%1.fits").arg(i)).toStdString(),
+                       img, "Bias", 0.001, "None");
+    }
+
+    // 3 Dark frames (120s)
+    for (int i = 0; i < 3; ++i) {
+        auto img = std::make_shared<GrayscaleImage>(W, H);
+        float* d = img->buffer()->data();
+        for (int p = 0; p < W * H; ++p) d[p] = biasLevel + darkRate * 120.0f + noise(rng);
+        writeFitsFrame(QDir(dataDir).filePath(QString("dark_%1.fits").arg(i)).toStdString(),
+                       img, "Dark", 120.0, "None");
+    }
+
+    const std::vector<std::string> filters = {"Ha", "OIII"};
+    const double shifts[4][2] = {{0.0, 0.0}, {2.5, -1.5}, {-2.0, 2.5}, {1.5, 2.0}};
+
+    for (size_t fIdx = 0; fIdx < filters.size(); ++fIdx) {
+        const std::string& flt = filters[fIdx];
+        const double filterOffsetX = (fIdx == 1) ? 4.0 : 0.0;
+        const double filterOffsetY = (fIdx == 1) ? -3.0 : 0.0;
+
+        // 3 Flat frames per filter
+        for (int i = 0; i < 3; ++i) {
+            auto img = std::make_shared<GrayscaleImage>(W, H);
+            float* d = img->buffer()->data();
+            for (int y = 0; y < H; ++y) {
+                for (int x = 0; x < W; ++x) {
+                    double dx = (x - W * 0.5) / (W * 0.5);
+                    double dy = (y - H * 0.5) / (H * 0.5);
+                    float vig = 1.0f - 0.10f * static_cast<float>(dx * dx + dy * dy);
+                    d[y * W + x] = biasLevel + 0.50f * vig + noise(rng);
+                }
+            }
+            writeFitsFrame(QDir(dataDir).filePath(QString("flat_%1_%2.fits").arg(QString::fromStdString(flt)).arg(i)).toStdString(),
+                           img, "Flat", 2.0, flt);
+        }
+
+        // 4 Light frames per filter (120s)
+        for (int i = 0; i < 4; ++i) {
+            auto img = std::make_shared<GrayscaleImage>(W, H);
+            float* d = img->buffer()->data();
+            for (int y = 0; y < H; ++y) {
+                for (int x = 0; x < W; ++x) {
+                    double dx = (x - W * 0.5) / (W * 0.5);
+                    double dy = (y - H * 0.5) / (H * 0.5);
+                    float vig = 1.0f - 0.10f * static_cast<float>(dx * dx + dy * dy);
+                    float sky = 0.04f + 0.012f * static_cast<float>(y) / H;
+
+                    float starSignal = 0.0f;
+                    for (const auto& st : stars) {
+                        double sx = st.x + shifts[i][0] + filterOffsetX;
+                        double sy = st.y + shifts[i][1] + filterOffsetY;
+                        double r2 = (x - sx) * (x - sx) + (y - sy) * (y - sy);
+                        if (r2 < 64.0) {
+                            starSignal += static_cast<float>(st.peakG * std::exp(-r2 / (2.0 * st.sigma * st.sigma)));
+                        }
+                    }
+
+                    d[y * W + x] = biasLevel + darkRate * 120.0f + (sky + starSignal) * vig + noise(rng);
+                }
+            }
+            writeFitsFrame(QDir(dataDir).filePath(QString("light_%1_%2.fits").arg(QString::fromStdString(flt)).arg(i)).toStdString(),
+                           img, "Light", 120.0, flt);
+        }
+    }
+}
+
+void runAndVerifyWorkflow(const QString& blastroBin,
+                          const QString& workflowJsonPath,
+                          const QString& expectedMode,
+                          int expectedMasters,
+                          const QString& expectedType) {
+    QProcess proc;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert("QT_QPA_PLATFORM", "offscreen");
+    proc.setProcessEnvironment(env);
+    proc.setProcessChannelMode(QProcess::MergedChannels);
+
+    QStringList args;
+    args << "--no-restore" << "--run-workflow" << workflowJsonPath << "--exit";
+
+    proc.start(blastroBin, args);
+    assert(proc.waitForStarted(10000) && "Failed to start blastro binary");
+    bool finished = proc.waitForFinished(180000);
+    QString output = QString::fromUtf8(proc.readAllStandardOutput());
+    if (!finished || proc.exitCode() != 0) {
+        std::cerr << "Workflow process output:\n" << output.toStdString() << std::endl;
+    }
+    assert(finished && "blastro workflow timed out");
+    assert(proc.exitStatus() == QProcess::NormalExit && "blastro workflow crashed");
+    assert(proc.exitCode() == 0 && "blastro workflow returned non-zero exit code");
+
+    // Verify workflow_report.json and all outputs live inside {output_dir}/process/
+    QFile wfFile(workflowJsonPath);
+    assert(wfFile.open(QIODevice::ReadOnly));
+    QJsonObject wfSpec = QJsonDocument::fromJson(wfFile.readAll()).object();
+    QString baseOutDir = wfSpec["output_dir"].toString();
+    QString processDir = QDir(baseOutDir).filePath("process");
+    QString reportPath = QDir(processDir).filePath("workflow_report.json");
+    assert(QFile::exists(reportPath) && "process/workflow_report.json not found");
+    // Ensure no files were written directly into baseOutDir outside process/
+    assert(QDir(baseOutDir).entryList(QDir::Files).isEmpty() && "Unexpected files written directly to base output_dir");
+
+    QFile repFile(reportPath);
+    assert(repFile.open(QIODevice::ReadOnly));
+    QJsonObject report = QJsonDocument::fromJson(repFile.readAll()).object();
+
+    assert(report["status"].toString() == "success");
+    assert(report["mode"].toString() == expectedMode);
+    QJsonArray masters = report["masters"].toArray();
+    assert(masters.size() == expectedMasters);
+
+    for (const QJsonValue& mv : masters) {
+        QJsonObject m = mv.toObject();
+        assert(m["type"].toString() == expectedType);
+        assert(m["width"].toInt() > 100);
+        assert(m["height"].toInt() > 100);
+
+        QString fitsPath = m["fits_path"].toString();
+        QString pngPath = m["png_path"].toString();
+        QString shotPath = m["screenshot_path"].toString();
+
+        assert(QFileInfo(fitsPath).size() > 0 && "Output FITS missing or empty");
+        assert(QFileInfo(pngPath).size() > 0 && "Output PNG missing or empty");
+        assert(QFileInfo(shotPath).size() > 0 && "Output UI screenshot missing or empty");
+
+        // Verify autostretched pixel range is sane (not all zeros / not all NaNs)
+        if (expectedType == "RGB") {
+            QJsonObject stats = m["stats"].toObject();
+            for (const char* ch : {"R", "G", "B"}) {
+                QJsonObject cs = stats[ch].toObject();
+                assert(cs["nan_fraction"].toDouble() < 0.25);
+                assert(cs["max"].toDouble() > 0.1);
+                assert(cs["median"].toDouble() > 0.01 && cs["median"].toDouble() < 0.95);
+            }
+        } else {
+            QJsonObject stats = m["stats"].toObject();
+            assert(stats["nan_fraction"].toDouble() < 0.25);
+            assert(stats["max"].toDouble() > 0.1);
+            assert(stats["median"].toDouble() > 0.01 && stats["median"].toDouble() < 0.95);
+        }
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    QCoreApplication app(argc, argv);
+
+    QString blastroBin = (argc > 1) ? QString::fromLocal8Bit(argv[1])
+                                    : QDir(QCoreApplication::applicationDirPath()).filePath("blastro");
+    if (!QFile::exists(blastroBin)) {
+        std::cerr << "Error: blastro executable not found at " << blastroBin.toStdString() << std::endl;
+        return 1;
+    }
+
+    const std::filesystem::path tmpRoot =
+        std::filesystem::temp_directory_path() / "blastro_ui_workflow_tests";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpRoot, ec);
+    std::filesystem::create_directories(tmpRoot, ec);
+
+    std::cout << "========================================" << std::endl;
+    std::cout << "Starting BLastro End-to-End UI Workflow Tests..." << std::endl;
+    std::cout << "Binary: " << blastroBin.toStdString() << std::endl;
+    std::cout << "========================================" << std::endl;
+
+    // 1. Full OSC UI Workflow
+    {
+        std::cout << "Running OSC full UI workflow (PPW -> ColorCalib -> Autostretch -> Export)... " << std::flush;
+        QString oscDataDir = QString::fromStdString((tmpRoot / "osc_raw").string());
+        QString oscOutDir  = QString::fromStdString((tmpRoot / "osc_out").string());
+        generateOscDataset(oscDataDir);
+
+        QJsonObject spec;
+        spec["name"] = "Synthetic OSC Full UI Test";
+        spec["mode"] = "osc";
+        spec["input_dirs"] = QJsonArray{oscDataDir};
+        spec["output_dir"] = oscOutDir;
+        spec["ppw"] = QJsonObject{
+            {"debayer", true},
+            {"bayer_pattern", "RGGB"},
+            {"debayer_method", "bilinear"},
+            {"align_method", "affine"},
+            {"run_bge", true},
+            {"autocrop", true},
+            {"platesolve_stacks", false},
+            {"keep_intermediate", false}
+        };
+        spec["post_steps"] = QJsonObject{
+            {"color_calibration", "auto"},
+            {"autostretch", true},
+            {"autostretch_level", 1},
+            {"save_fits", true},
+            {"save_png", true},
+            {"save_screenshot", true}
+        };
+
+        QString oscJsonPath = QString::fromStdString((tmpRoot / "osc_workflow.json").string());
+        QFile f(oscJsonPath);
+        assert(f.open(QIODevice::WriteOnly));
+        f.write(QJsonDocument(spec).toJson(QJsonDocument::Indented));
+        f.close();
+
+        runAndVerifyWorkflow(blastroBin, oscJsonPath, "osc", 1, "RGB");
+        std::cout << "PASSED" << std::endl;
+    }
+
+    // 2. Full MONO UI Workflow (2 filters: Ha + OIII with mutual alignment)
+    {
+        std::cout << "Running MONO full UI workflow (PPW Ha+OIII -> Autostretch -> Export)... " << std::flush;
+        QString monoDataDir = QString::fromStdString((tmpRoot / "mono_raw").string());
+        QString monoOutDir  = QString::fromStdString((tmpRoot / "mono_out").string());
+        generateMonoDataset(monoDataDir);
+
+        QJsonObject spec;
+        spec["name"] = "Synthetic MONO Full UI Test";
+        spec["mode"] = "mono";
+        spec["input_dirs"] = QJsonArray{monoDataDir};
+        spec["output_dir"] = monoOutDir;
+        spec["ppw"] = QJsonObject{
+            {"debayer", false},
+            {"align_method", "affine"},
+            {"align_mutually", true},
+            {"run_bge", true},
+            {"autocrop", true},
+            {"platesolve_stacks", false},
+            {"keep_intermediate", false}
+        };
+        spec["post_steps"] = QJsonObject{
+            {"color_calibration", "none"},
+            {"autostretch", true},
+            {"autostretch_level", 1},
+            {"save_fits", true},
+            {"save_png", true},
+            {"save_screenshot", true}
+        };
+
+        QString monoJsonPath = QString::fromStdString((tmpRoot / "mono_workflow.json").string());
+        QFile f(monoJsonPath);
+        assert(f.open(QIODevice::WriteOnly));
+        f.write(QJsonDocument(spec).toJson(QJsonDocument::Indented));
+        f.close();
+
+        runAndVerifyWorkflow(blastroBin, monoJsonPath, "mono", 2, "Grayscale");
+        std::cout << "PASSED" << std::endl;
+    }
+
+    std::filesystem::remove_all(tmpRoot, ec);
+
+    std::cout << "========================================" << std::endl;
+    std::cout << "All End-to-End UI Workflow Tests PASSED!" << std::endl;
+    std::cout << "========================================" << std::endl;
+    return 0;
+}

@@ -32,7 +32,7 @@ class WorkspaceArea : public QMdiArea {
     Q_OBJECT
 public:
     explicit WorkspaceArea(QWidget* parent = nullptr);
-    ~WorkspaceArea() override = default;
+    ~WorkspaceArea() override;
 
     // Adds a workspace element visually as an MDI window (visible or hidden)
     QMdiSubWindow* addElementView(const QString& name, const WorkspaceElement& element, bool visible = true);
@@ -62,6 +62,7 @@ signals:
 
 private:
     QMap<QString, QMdiSubWindow*> m_subWindows;
+    bool m_destroying = false;
     int m_cascadeIndex = 0;
     int m_cascadeColumn = 0;
 };

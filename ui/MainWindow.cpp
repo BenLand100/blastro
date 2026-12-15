@@ -17,8 +17,10 @@
  */
 
 #include "MainWindow.h"
+#include "ui/WorkflowRunner.h"
 #include "LogWindow.h"
 #include "core/PCLBridge.h"
+#include "core/Logger.h"
 #include "io/QtImageIO.h"
 #include "io/FitsIO.h"
 #include "algorithms/PixelMathAlgorithm.h"
@@ -993,6 +995,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     bool isCliMode = m_exitAfterLoad ||
                      args.contains("--run-pcl") ||
                      args.contains("--run-algo") ||
+                     args.contains("--run-workflow") ||
                      args.contains("--test-register") ||
                      args.contains("--exit") ||
                      args.contains("-e");
@@ -1163,11 +1166,19 @@ void MainWindow::executeAlgorithmSlot(const std::string& name, const std::map<st
                                      QString("Algorithm finished successfully, but failed to retrieve or display the output element:\n%1").arg(e.what()));
             }
         } else {
-            QMessageBox::critical(this, QString("%1 Error").arg(QString::fromStdString(name)),
-                                 QString("Error during execution:\n%1").arg(errorMsg));
+            if (!m_workflowRunning) {
+                QMessageBox::critical(this, QString("%1 Error").arg(QString::fromStdString(name)),
+                                     QString("Error during execution:\n%1").arg(errorMsg));
+            } else {
+                Logger::error("MainWindow", QString("%1 failed: %2").arg(QString::fromStdString(name), errorMsg));
+            }
         }
 
-        onCLIActionFinished();
+        emit algorithmRunFinished(QString::fromStdString(name), success, errorMsg);
+
+        if (!m_workflowRunning) {
+            onCLIActionFinished();
+        }
     });
 
     // Start execution!
@@ -2365,7 +2376,19 @@ void MainWindow::applyStartupOptions(const StartupOptions& opts) {
         loadImageDirectly(imgPath, QString("Image%1").arg(imageCounter++));
     }
 
-    if (!opts.runAlgoName.isEmpty()) {
+    if (!opts.runWorkflowPath.isEmpty()) {
+        m_pendingCLIAction = true;
+        m_workflowRunning = true;
+        if (!m_workflowRunner) {
+            m_workflowRunner = new WorkflowRunner(this, this);
+            connect(m_workflowRunner, &WorkflowRunner::finished, this, [this](bool success, const QString&) {
+                m_workflowRunning = false;
+                m_cliExitCode = success ? 0 : 1;
+                onCLIActionFinished();
+            });
+        }
+        m_workflowRunner->startFromFile(opts.runWorkflowPath);
+    } else if (!opts.runAlgoName.isEmpty()) {
         m_pendingCLIAction = true;
         std::map<std::string, std::string> configMap;
         if (!opts.algoOptsStr.isEmpty()) {
@@ -2405,7 +2428,10 @@ void MainWindow::applyStartupOptions(const StartupOptions& opts) {
 void MainWindow::onCLIActionFinished() {
     m_pendingCLIAction = false;
     if (m_exitAfterLoad) {
-        QTimer::singleShot(0, qApp, &QApplication::quit);
+        int code = m_cliExitCode;
+        QTimer::singleShot(0, qApp, [code]() {
+            QCoreApplication::exit(code);
+        });
     }
 }
 

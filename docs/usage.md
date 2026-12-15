@@ -138,6 +138,7 @@ Open **Automation -> Preprocessing Wizard** to automate calibration, star detect
 | `-f, --fullscreen` | Start the main window in fullscreen mode. |
 | `--run-algo <name>` | Run a built-in algorithm by name (e.g., `Register`, `Stack`). |
 | `--run-pcl <plugin_path>` | Load a PCL module and execute its process on the active image. |
+| `--run-workflow <json>` | Execute an automated end-to-end UI workflow (OSC or MONO) from a JSON spec (see `tests/workflows/`). |
 | `--opts <k=v,...>` | Comma-separated `key=value` options for `--run-algo` or `--run-pcl`. |
 | `-e, --exit` | Automatically exit after completing CLI actions. |
 | `-h, --help` / `-v, --version` | Display CLI help or BLastro version. |

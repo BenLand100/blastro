@@ -1,0 +1,27 @@
+{
+  "name": "OSC Full Workflow",
+  "mode": "osc",
+  "input_dirs": [
+    "/path/to/your/raw/osc/dataset"
+  ],
+  "input_files": [],
+  "output_dir": "./osc_workflow_output",
+  "ppw": {
+    "debayer": true,
+    "bayer_pattern": "RGGB",
+    "debayer_method": "bilinear",
+    "align_method": "affine",
+    "run_bge": true,
+    "autocrop": true,
+    "platesolve_stacks": false,
+    "keep_intermediate": false
+  },
+  "post_steps": {
+    "color_calibration": "auto",
+    "autostretch": true,
+    "autostretch_level": 1,
+    "save_fits": true,
+    "save_png": true,
+    "save_screenshot": true
+  }
+}
