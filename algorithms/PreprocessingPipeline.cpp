@@ -1018,20 +1018,34 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
             std::string sourceBatchName = workspace.contains(alignedBatchName) ? alignedBatchName : (workspace.contains(name) ? name : "");
             if (!sourceBatchName.empty()) {
                 auto batch = std::get<ImageBatchPtr>(workspace.getElement(sourceBatchName));
+                bool isAlignedBatch = (sourceBatchName == alignedBatchName);
                 int count = batch->count();
                 for (int i = 0; i < count; ++i) {
                     if (batch->isFrameSelected(i)) {
                         FrameMetadata meta = batch->frameMetadata(i);
                         if (meta.registered) {
                             std::array<double, 6> T_target = meta.transform;
-                            auto imgVar = batch->getImage(i);
-                            int w = 0, h = 0;
-                            if (std::holds_alternative<GrayscaleImagePtr>(imgVar)) {
-                                auto g = std::get<GrayscaleImagePtr>(imgVar);
-                                if (g) { w = g->width(); h = g->height(); }
-                            } else if (std::holds_alternative<RGBImagePtr>(imgVar)) {
-                                auto rgb = std::get<RGBImagePtr>(imgVar);
-                                if (rgb) { w = rgb->width(); h = rgb->height(); }
+                            int w = meta.sourceWidth;
+                            int h = meta.sourceHeight;
+                            if (w <= 0 || h <= 0) {
+                                // Fallback: read dimensions from the pre-alignment batch if available
+                                // so we always pass original un-upscaled source dimensions to autocrop.
+                                auto dimBatch = (!isAlignedBatch || !workspace.contains(name))
+                                    ? batch
+                                    : std::get<ImageBatchPtr>(workspace.getElement(name));
+                                auto imgVar = dimBatch->getImage(i);
+                                if (std::holds_alternative<GrayscaleImagePtr>(imgVar)) {
+                                    auto g = std::get<GrayscaleImagePtr>(imgVar);
+                                    if (g) { w = g->width(); h = g->height(); }
+                                } else if (std::holds_alternative<RGBImagePtr>(imgVar)) {
+                                    auto rgb = std::get<RGBImagePtr>(imgVar);
+                                    if (rgb) { w = rgb->width(); h = rgb->height(); }
+                                }
+                                dimBatch->clearCache(i);
+                                if (dimBatch == batch && isAlignedBatch && drizzleScale > 0.0) {
+                                    w = static_cast<int>(std::round(w / drizzleScale));
+                                    h = static_cast<int>(std::round(h / drizzleScale));
+                                }
                             }
                             if (w > 0 && h > 0) {
                                 batchFrames.push_back({T_target, w, h});
@@ -1104,6 +1118,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
         bool correctPedestal = config.count("correct_pedestal") ? (config.at("correct_pedestal") == "true") : false;
         bool clampMax = config.count("clamp_max") ? (config.at("clamp_max") == "true") : false;
         bool platesolveStacks = config.count("platesolve_stacks") ? (config.at("platesolve_stacks") == "true") : false;
+        std::string autocropInterpMethod = config.count("interpolation_method") ? config.at("interpolation_method") : "bilinear";
 
         auto toWorkspaceElement = [](const ImageVariant& var) -> WorkspaceElement {
             if (std::holds_alternative<GrayscaleImagePtr>(var)) {
@@ -1158,7 +1173,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                         }
                     }
 
-                    QRect cropRect = ImageOperations::findLargestBoundingRectangle(allFrames, targetW, targetH, drizzleScale);
+                    QRect cropRect = ImageOperations::findLargestBoundingRectangle(allFrames, targetW, targetH, drizzleScale, autocropInterpMethod);
 
                     bool performCrop = (cropRect.width() > 0 && cropRect.height() > 0 &&
                                         (cropRect.width() < targetW || cropRect.height() < targetH || cropRect.x() > 0 || cropRect.y() > 0));
@@ -1184,6 +1199,16 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                         }
                     } else {
                         Logger::info("Preprocessing", "Autocrop (mutually aligned): Full frame is covered across all stacks, no crop needed.");
+                        if (!correctPedestal && !clampMax && !platesolveStacks) {
+                            for (const auto& masterName : finalMasterNames) {
+                                if (workspace.contains(masterName)) {
+                                    auto masterElem = workspace.getElement(masterName);
+                                    std::string finalOutPath = outDir + "/" + masterName + ".fits";
+                                    fits.writeImage(finalOutPath, toImageVariant(masterElem));
+                                    Logger::info("Preprocessing", QString("Saved stacked master light to: %1").arg(QString::fromStdString(finalOutPath)));
+                                }
+                            }
+                        }
                     }
 
                     if (m_stepCallback) {
@@ -1230,7 +1255,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                             }
                         }
 
-                        QRect cropRect = ImageOperations::findLargestBoundingRectangle(stackFrames, targetW, targetH, drizzleScale);
+                        QRect cropRect = ImageOperations::findLargestBoundingRectangle(stackFrames, targetW, targetH, drizzleScale, autocropInterpMethod);
 
                         bool performCrop = (cropRect.width() > 0 && cropRect.height() > 0 &&
                                             (cropRect.width() < targetW || cropRect.height() < targetH || cropRect.x() > 0 || cropRect.y() > 0));
@@ -1253,6 +1278,12 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                             }
                         } else {
                             Logger::info("Preprocessing", QString("Autocrop (%1): Full frame is covered, no crop needed.").arg(QString::fromStdString(masterName)));
+                            if (!correctPedestal && !clampMax && !platesolveStacks && workspace.contains(masterName)) {
+                                auto masterElem = workspace.getElement(masterName);
+                                std::string finalOutPath = outDir + "/" + masterName + ".fits";
+                                fits.writeImage(finalOutPath, toImageVariant(masterElem));
+                                Logger::info("Preprocessing", QString("Saved stacked master light to: %1").arg(QString::fromStdString(finalOutPath)));
+                            }
                         }
 
                         if (m_stepCallback) {
@@ -1540,6 +1571,7 @@ std::vector<std::string> PreprocessingPipeline::getPlannedSteps(const std::map<s
         bool correctPedestal = config.count("correct_pedestal") ? (config.at("correct_pedestal") == "true") : false;
         bool clampMax = config.count("clamp_max") ? (config.at("clamp_max") == "true") : false;
         bool platesolveStacks = config.count("platesolve_stacks") ? (config.at("platesolve_stacks") == "true") : false;
+        std::string autocropInterpMethod = config.count("interpolation_method") ? config.at("interpolation_method") : "bilinear";
 
         for (const auto& filter : filters) {
             steps.push_back("Align " + filter + " Frames");

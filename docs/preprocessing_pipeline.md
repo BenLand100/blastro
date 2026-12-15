@@ -43,6 +43,16 @@ $$T_{\text{ref} \to \text{target}} = T_{\text{target}}^{-1} \times T_{\text{ref}
 
 ---
 
-## 4. Suffix Auto-generation for Output Naming
+## 4. Autocrop Postprocessing
+
+When `autocrop` is enabled, Phase 4 computes the largest axis-aligned bounding rectangle (`ImageOperations::findLargestBoundingRectangle`) contained within the valid interior of every registered frame:
+
+- **Source Dimension Preservation**: `AlignAlgorithm` records each frame's original un-upscaled `sourceWidth` and `sourceHeight` in `FrameMetadata`. `PreprocessingPipeline` passes these original dimensions (along with `drizzleScale` and the final post-reference `transform`) so upscaled outputs (`drizzleScale != 1.0`) crop all four borders accurately without reloading aligned FITS files from disk.
+- **Interpolation Kernel Margins**: Interior source bounds match `Warping::warpGrayscale` / `Warping::warpDrizzleGrayscale` support radii (`bilinear`: `[0, N-1)`, `bicubic` / `drizzle`: `[1, N-2)`, `lanczos3`: `[2, N-3)`, `lanczos4`: `[3, N-4)`), with a small floating-point safety epsilon (`1e-5`) to prevent strict upper-bound NaN leaks.
+- **Mutual vs. Per-Stack Cropping**: When `align_mutually` is enabled, a single common rectangle is computed across all batches and applied to every stacked master; otherwise each stack is cropped independently.
+
+---
+
+## 5. Suffix Auto-generation for Output Naming
 
 To prevent overwriting previous runs when re-executing pipelines or stacking passes, `PreprocessingPipeline` checks for naming collisions in the `WorkspaceRegistry` and automatically appends an increasing numeric suffix (e.g. `_1`, `_2`).

@@ -260,11 +260,34 @@ ImageVariant crop(const ImageVariant& img, const QRect& rect) {
 
 QRect findLargestBoundingRectangle(const std::vector<FrameTransformInfo>& frames,
                                    int targetW, int targetH,
-                                   double drizzleScale) {
+                                   double drizzleScale,
+                                   const std::string& interpolation) {
     if (frames.empty() || targetW <= 0 || targetH <= 0) {
         return QRect(0, 0, 0, 0);
     }
     if (drizzleScale <= 0.0) drizzleScale = 1.0;
+
+    // Match the exact interior valid source-coordinate bounds of Warping::warpGrayscale /
+    // Warping::warpDrizzleGrayscale. A small safety epsilon accounts for strict `<` upper
+    // bounds in Warping.cpp and floating-point rounding between (inv_a / scale) * x and
+    // inv_a * (x / scale).
+    double minMargin = 0.0;
+    double maxMargin = 1.0;
+    if (interpolation == "lanczos4") {
+        minMargin = 3.0;
+        maxMargin = 4.0;
+    } else if (interpolation == "lanczos3") {
+        minMargin = 2.0;
+        maxMargin = 3.0;
+    } else if (interpolation == "bicubic" || interpolation == "drizzle") {
+        minMargin = 1.0;
+        maxMargin = 2.0;
+    } else {
+        // Bilinear: valid on [0.0, dim - 1.0)
+        minMargin = 0.0;
+        maxMargin = 1.0;
+    }
+    constexpr double kBoundEps = 1e-5;
 
     struct InvertedFrame {
         double inv_a, inv_b, inv_tx;
@@ -297,10 +320,13 @@ QRect findLargestBoundingRectangle(const std::vector<FrameTransformInfo>& frames
         inv.inv_d = a * inv_det;
         inv.inv_ty = (-a * ty + c * tx) * inv_det;
 
-        inv.minX_src = 1.0;
-        inv.maxX_src = f.width - 2.0;
-        inv.minY_src = 1.0;
-        inv.maxY_src = f.height - 2.0;
+        inv.minX_src = minMargin + kBoundEps;
+        inv.maxX_src = (f.width - maxMargin) - kBoundEps;
+        inv.minY_src = minMargin + kBoundEps;
+        inv.maxY_src = (f.height - maxMargin) - kBoundEps;
+        if (inv.minX_src > inv.maxX_src || inv.minY_src > inv.maxY_src) {
+            return QRect(0, 0, 0, 0);
+        }
 
         invFrames.push_back(inv);
     }

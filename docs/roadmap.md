@@ -59,7 +59,6 @@ This document tracks high-priority issues that need immediate attention as well 
     5. `ui/MainWindow.cpp`: include `*.xisf` in Open File / Open Batch dialogs.
     6. `tests/test_algorithms.cpp`: add unit tests writing synthetic monolithic XISF 1.0 files (uncompressed Float32 Gray/RGB + `zlib+sh` compressed + `<FITSKeyword>` metadata) and verifying `XisfIO` round-trip + PPW master dark matching.
     7. Real-data verification: add `masters/masterDark_*.xisf` to `tests/workflows/sh2_261_mono.json` and verify dark calibration runs end-to-end.
-- **Autocrop Border Audit**: Investigate why `autocrop: true` on mutually-aligned 6248×4176 (1.5× upscaled to 9372×6264) Sh2-261 stacks left `0.02%–0.60%` NaN border pixels uncropped.
 - **OSC Workflow End-to-End Verification**: Run the automated OSC workflow (`tests/workflows/osc_example.json`) on real raw OSC telescope data (calibration, sparse debayer, drizzle, color calibration).
 - **Drizzle Pixel Rejection Audit**: Verify sigma-clipping rejection with drizzle enabled (e.g., satellite trail rejection in Lion Nebula SII 18-frame stack at $2.5\sigma$).
 - **Algorithm Parameter Schema & Documentation**: Formalize algorithm settings definitions, validation, and user-facing descriptions so UI and docs stay automatically aligned.

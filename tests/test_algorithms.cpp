@@ -2326,6 +2326,77 @@ void testAutocropPostprocessing() {
     assert(masterImg->height() == 505);
     std::cout << "  Pipeline Autocrop master size: " << masterImg->width() << "x" << masterImg->height() << std::endl;
 
+    // 3. Regression test: 1.5x upscaled Lanczos-3 with both positive and negative shifts + rotation
+    //    Verifies that right/bottom borders are properly cropped using un-upscaled source dims
+    //    and that the interpolation kernel margin leaves 0 NaN pixels.
+    {
+        WorkspaceRegistry wsUpscaled;
+        std::string lightFile3 = tempDir + "/light_003.fits";
+        createDummyFitsWithHeader(lightFile3, "LIGHT", 10.0, "Ha", true);
+        auto loaderUp = [lightFile1](int) -> ImageVariant {
+            FitsIO io;
+            return io.readImage(lightFile1);
+        };
+        auto batchUp = std::make_shared<ImageBatch>(
+            3, loaderUp,
+            std::vector<std::string>{"u1", "u2", "u3"},
+            std::vector<std::string>{lightFile1, lightFile2, lightFile3});
+        batchUp->setFrameSelected(0, true);
+        batchUp->setFrameSelected(1, true);
+        batchUp->setFrameSelected(2, true);
+
+        FrameMetadata u0, u1, u2;
+        u0.registered = true;
+        u0.transform = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+        u0.snr = 25.0;
+        u1.registered = true;
+        u1.transform = {1.0, 0.0, 10.0, 0.0, 1.0, 6.0};
+        u1.snr = 20.0;
+        u2.registered = true;
+        double ang = 0.01; // ~0.57 deg rotation + negative shift to expose right/bottom borders
+        u2.transform = {std::cos(ang), -std::sin(ang), -12.0, std::sin(ang), std::cos(ang), -8.0};
+        u2.snr = 18.0;
+        batchUp->setFrameMetadata(0, u0);
+        batchUp->setFrameMetadata(1, u1);
+        batchUp->setFrameMetadata(2, u2);
+
+        wsUpscaled.registerElement("preprocessed_lights_Ha", batchUp);
+
+        PreprocessingPipeline pipelineUp;
+        std::map<std::string, std::string> cfgUp = {
+            {"stage", "align_stack"},
+            {"registered_light_batch_name", "preprocessed_lights_Ha"},
+            {"drizzle_scale", "1.5"},
+            {"interpolation_method", "lanczos3"},
+            {"align_ref_mode", "registration"},
+            {"align_mutually", "true"},
+            {"run_bge", "false"},
+            {"autocrop", "true"},
+            {"keep_intermediate", "false"},
+            {"out_dir", tempDir}
+        };
+        pipelineUp.execute(wsUpscaled, cfgUp);
+
+        assert(wsUpscaled.contains("preprocessed_lights_Ha_stacked"));
+        auto upMaster = std::get<GrayscaleImagePtr>(wsUpscaled.getElement("preprocessed_lights_Ha_stacked"));
+        assert(upMaster != nullptr);
+        // Original frame is 512x512 -> 1.5x upscaled is 768x768.
+        // With shifts [+10, -12] and [+6, -8] plus rotation and lanczos3 margin, both axes must be cropped well below 768.
+        assert(upMaster->width() < 740);
+        assert(upMaster->height() < 745);
+
+        const float* data = upMaster->buffer()->data();
+        size_t totalPx = static_cast<size_t>(upMaster->width()) * upMaster->height();
+        size_t nanCount = 0;
+        for (size_t p = 0; p < totalPx; ++p) {
+            if (std::isnan(data[p])) nanCount++;
+        }
+        std::cout << "  Pipeline Autocrop 1.5x Lanczos-3 master size: "
+                  << upMaster->width() << "x" << upMaster->height()
+                  << ", NaN pixels: " << nanCount << std::endl;
+        assert(nanCount == 0);
+    }
+
     std::cout << "[+] Autocrop Postprocessing Test PASSED." << std::endl << std::endl;
     QDir(QString::fromStdString(tempDir)).removeRecursively();
 }

@@ -56,9 +56,12 @@ struct FrameTransformInfo {
 
 // Calculates the largest axis-aligned rectangle contained within the transformed bounds
 // of every provided frame info across target dimensions targetW x targetH.
+// `interpolation` selects the interior kernel support margin matching Warping::warpGrayscale
+// ("bilinear", "bicubic", "lanczos3", "lanczos4", or "drizzle").
 QRect findLargestBoundingRectangle(const std::vector<FrameTransformInfo>& frames,
                                    int targetW, int targetH,
-                                   double drizzleScale = 1.0);
+                                   double drizzleScale = 1.0,
+                                   const std::string& interpolation = "bilinear");
 
 } // namespace ImageOperations
 } // namespace blastro

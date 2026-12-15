@@ -234,6 +234,15 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
 
             ImageVariant frame = batch->getImage(i);
             ImageVariant alignedFrame;
+            int srcWidth = 0;
+            int srcHeight = 0;
+            if (std::holds_alternative<GrayscaleImagePtr>(frame)) {
+                auto g = std::get<GrayscaleImagePtr>(frame);
+                if (g) { srcWidth = g->width(); srcHeight = g->height(); }
+            } else if (std::holds_alternative<RGBImagePtr>(frame)) {
+                auto rgb = std::get<RGBImagePtr>(frame);
+                if (rgb) { srcWidth = rgb->width(); srcHeight = rgb->height(); }
+            }
 
             // Adjust offsets if a reference frame is selected
             std::array<double, 6> targetTransform = meta.transform;
@@ -276,6 +285,8 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
                         finalMeta.dy = targetDy;
                         finalMeta.theta = targetTheta;
                         finalMeta.transform = targetTransform;
+                        finalMeta.sourceWidth = srcWidth;
+                        finalMeta.sourceHeight = srcHeight;
                         finalMetadata[i] = finalMeta;
 
                         if (evictCache) {
@@ -330,6 +341,8 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
                         finalMeta.dy = targetDy;
                         finalMeta.theta = targetTheta;
                         finalMeta.transform = targetTransform;
+                        finalMeta.sourceWidth = srcWidth;
+                        finalMeta.sourceHeight = srcHeight;
                         finalMetadata[i] = finalMeta;
 
                         if (evictCache) {
@@ -374,6 +387,8 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
             finalMeta.dy = targetDy;
             finalMeta.theta = targetTheta;
             finalMeta.transform = targetTransform;
+            finalMeta.sourceWidth = srcWidth;
+            finalMeta.sourceHeight = srcHeight;
             finalMetadata[i] = finalMeta;
 
             // Memory optimization: evict the loaded source frame from RAM

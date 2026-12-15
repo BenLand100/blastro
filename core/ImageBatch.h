@@ -42,6 +42,8 @@ struct FrameMetadata {
     double fwhm = 0.0;
     double snr = 0.0;
     std::vector<Star> stars; // Stored registered stars (in-memory only)
+    int sourceWidth = 0;  // Original un-upscaled frame width (preserved across alignment/drizzle)
+    int sourceHeight = 0; // Original un-upscaled frame height (preserved across alignment/drizzle)
     ImageMetadata baseMetadata;
 };
 
