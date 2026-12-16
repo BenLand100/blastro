@@ -49,6 +49,12 @@ public:
     std::string getProcessFolderName() const;
     void setProcessFolderName(const std::string& name);
 
+    // Expands a process/cache directory template (default "{workdir}/process").
+    // "{workdir}" expands to workdir (or QDir::currentPath() when empty).
+    // Relative paths without "{workdir}" resolve relative to workdir; absolute paths are used as-is.
+    static std::string expandProcessDirTemplate(const std::string& tmpl, const std::string& workdir = "");
+    std::string resolveProcessDir(const std::string& workdir = "") const;
+
     int getThreadCount() const;
     void setThreadCount(int count);
 
@@ -83,6 +89,22 @@ public:
     std::string getGaiaBackupUrl() const;
     void setGaiaBackupUrl(const std::string& url);
 
+    // Local & remote Siril catalog / SPCC database settings
+    std::string getSirilAstrometryCatalogFolder() const;
+    void setSirilAstrometryCatalogFolder(const std::string& path);
+
+    std::string getSirilSpccCatalogFolder() const;
+    void setSirilSpccCatalogFolder(const std::string& path);
+
+    std::string getSirilSpccDatabaseFolder() const;
+    void setSirilSpccDatabaseFolder(const std::string& path);
+
+    std::string getSirilRemotePrimaryUrl() const;
+    void setSirilRemotePrimaryUrl(const std::string& url);
+
+    std::string getSirilRemoteBackupUrl() const;
+    void setSirilRemoteBackupUrl(const std::string& url);
+
     // Save and load
     void load();
     void save();
@@ -110,6 +132,12 @@ private:
     std::string m_apassBackupUrl;
     std::string m_gaiaPrimaryUrl;
     std::string m_gaiaBackupUrl;
+
+    std::string m_sirilAstrometryCatalogFolder;
+    std::string m_sirilSpccCatalogFolder;
+    std::string m_sirilSpccDatabaseFolder;
+    std::string m_sirilRemotePrimaryUrl;
+    std::string m_sirilRemoteBackupUrl;
 
     mutable std::mutex m_mutex;
 };

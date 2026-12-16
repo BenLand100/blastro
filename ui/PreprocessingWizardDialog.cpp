@@ -25,6 +25,7 @@
 #include "algorithms/PreprocessingPipeline.h"
 #include "core/Logger.h"
 #include "core/Preferences.h"
+#include "core/TempDirectory.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QFormLayout>
@@ -68,7 +69,9 @@ PreprocessingWizardDialog::PreprocessingWizardDialog(WorkspaceRegistry& workspac
       m_clearBtn(new QPushButton("Clear All", this)),
       // Output Settings
       m_processDirLabel(new QLabel(this)),
+      m_clearCacheBtn(new QPushButton("Clear Cache", this)),
       m_outPrefixEdit(new QLineEdit(this)),
+      m_useCacheChk(new QCheckBox("Use stage cache (reuse unchanged steps)", this)),
       m_keepIntermediateChk(new QCheckBox("Keep intermediate files", this)),
       m_overwriteMastersChk(new QCheckBox("Overwrite existing master frames", this)),
       m_openCalibStacksChk(new QCheckBox("Open calibration stacks in workspace", this)),
@@ -327,7 +330,21 @@ PreprocessingWizardDialog::PreprocessingWizardDialog(WorkspaceRegistry& workspac
         m_processDirLabel->setStyleSheet("color: #aaa; font-size: 10px;");
         m_processDirLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
         updateProcessDirLabel();
-        form->addRow("Process Folder:", m_processDirLabel);
+        QHBoxLayout* procDirRow = new QHBoxLayout();
+        procDirRow->setContentsMargins(0, 0, 0, 0);
+        procDirRow->addWidget(m_processDirLabel, 1);
+        m_clearCacheBtn->setToolTip("Delete cached stage intermediates inside the Process / Cache Directory.");
+        connect(m_clearCacheBtn, &QPushButton::clicked, this, [this]() {
+            QString resolved = QString::fromStdString(Preferences::instance().resolveProcessDir());
+            if (TempDirectory::cleanCacheDir(resolved.toStdString())) {
+                Logger::info("Preprocessing", QString("Cleared stage cache in %1/cache").arg(resolved));
+            }
+        });
+        procDirRow->addWidget(m_clearCacheBtn);
+        form->addRow("Process / Cache Dir:", procDirRow);
+
+        m_useCacheChk->setChecked(true);
+        form->addRow("", m_useCacheChk);
 
         m_keepIntermediateChk->setChecked(false);
         form->addRow("", m_keepIntermediateChk);
@@ -353,11 +370,11 @@ PreprocessingWizardDialog::PreprocessingWizardDialog(WorkspaceRegistry& workspac
         m_strictDarkChk->setChecked(false);
         form->addRow("Strict Dark Exposure Matching:", m_strictDarkChk);
 
-        m_expToleranceSpin->setRange(0.1, 60.0);
+        m_expToleranceSpin->setRange(0.01, 60.0);
         m_expToleranceSpin->setValue(0.5);
-        m_expToleranceSpin->setSingleStep(0.1);
+        m_expToleranceSpin->setSingleStep(0.05);
         m_expToleranceSpin->setSuffix(" s");
-        m_expToleranceSpin->setDecimals(1);
+        m_expToleranceSpin->setDecimals(2);
         form->addRow("Exposure Tolerance:", m_expToleranceSpin);
 
         form->addRow("", m_debayerChk);
@@ -467,6 +484,7 @@ PreprocessingWizardDialog::PreprocessingWizardDialog(WorkspaceRegistry& workspac
 
         m_alignMethodCombo->addItem("Interpolate", "interpolate");
         m_alignMethodCombo->addItem("Drizzle", "drizzle");
+        m_alignMethodCombo->setCurrentIndex(1); // Default to Drizzle
         form->addRow("Alignment Mode:", m_alignMethodCombo);
 
         m_interpolationMethodCombo->addItem("Bilinear (Fast, Softer)", "bilinear");
@@ -477,7 +495,7 @@ PreprocessingWizardDialog::PreprocessingWizardDialog(WorkspaceRegistry& workspac
         form->addRow("Interpolation Method:", m_interpolationMethodCombo);
 
         m_drizzleScaleSpin->setRange(1.0, 3.0);
-        m_drizzleScaleSpin->setValue(1.5);
+        m_drizzleScaleSpin->setValue(1.0);
         m_drizzleScaleSpin->setSingleStep(0.5);
         m_drizzleScaleSpin->setDecimals(1);
         m_drizzleScaleSpin->setSuffix("×");
@@ -497,7 +515,7 @@ PreprocessingWizardDialog::PreprocessingWizardDialog(WorkspaceRegistry& workspac
         form->addRow("Mutually Align Stacks:", m_alignMutuallyChk);
 
         connect(m_alignMethodCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &PreprocessingWizardDialog::onAlignMethodChanged);
-        onAlignMethodChanged(0);
+        onAlignMethodChanged(m_alignMethodCombo->currentIndex());
     }
 
     controlLayout->addSpacing(4);
@@ -942,6 +960,7 @@ void PreprocessingWizardDialog::addFilesList(const QStringList& filepaths) {
             entry.width = info.width;
             entry.height = info.height;
             entry.gain = info.gain;
+            entry.hasGain = info.hasGain;
             entry.objectName = QString::fromStdString(info.objectName);
             m_stagedFiles.push_back(entry);
         }
@@ -993,7 +1012,7 @@ void PreprocessingWizardDialog::addFilesList(const QStringList& filepaths) {
         m_filesTable->setItem(i, 4, new QTableWidgetItem(QString("%1x%2").arg(f.binningX).arg(f.binningY)));
         m_filesTable->setItem(i, 5, new QTableWidgetItem(QString::number(f.width)));
         m_filesTable->setItem(i, 6, new QTableWidgetItem(QString::number(f.height)));
-        m_filesTable->setItem(i, 7, new QTableWidgetItem(QString::number(f.gain)));
+        m_filesTable->setItem(i, 7, new QTableWidgetItem(f.hasGain ? QString::number(f.gain) : QString("—")));
     }
     m_filesTable->setSortingEnabled(true);
     m_filesTable->resizeColumnsToContents();
@@ -1242,7 +1261,7 @@ void PreprocessingWizardDialog::updatePreview() {
         root->setText(1, QString::number(g.filepaths.size()));
         root->setText(2, (g.type == "Light" || g.type == "Flat") ? QString::fromStdString(g.filter) : "");
         root->setText(3, QString("%1s").arg(g.exposure));
-        root->setText(4, QString::number(g.gain));
+        root->setText(4, g.hasGain ? QString::number(g.gain) : QString("—"));
         root->setText(5, QString("%1x%2").arg(g.binningX).arg(g.binningY));
 
         for (const auto& f : g.filepaths) {
@@ -1262,30 +1281,38 @@ void PreprocessingWizardDialog::updatePreview() {
     QStringList formulas;
 
     auto findBestDark = [&](const PreprocessingGroup& rawGroup) -> const PreprocessingGroup* {
-        const PreprocessingGroup* bestDark = nullptr;
-        double bestDarkExp = -1.0;
         bool strict = m_strictDarkChk->isChecked();
         double tol = m_expToleranceSpin->value();
-        for (const auto& g : groups) {
-            if (g.type != "Dark") continue;
-            if (g.binningX != rawGroup.binningX || g.binningY != rawGroup.binningY || g.width != rawGroup.width || g.height != rawGroup.height) continue;
-            if (static_cast<int>(g.gain) != static_cast<int>(rawGroup.gain)) continue;
-            
-            bool match = false;
-            if (strict) {
-                match = (std::abs(g.exposure - rawGroup.exposure) <= tol);
-            } else {
-                match = (g.exposure <= rawGroup.exposure + tol);
-            }
-            
-            if (match) {
-                if (g.exposure > bestDarkExp) {
-                    bestDarkExp = g.exposure;
-                    bestDark = &g;
+        auto searchWithGain = [&](bool requireGainMatch) -> const PreprocessingGroup* {
+            const PreprocessingGroup* bestWithinTol = nullptr;
+            double bestTolDiff = std::numeric_limits<double>::max();
+            const PreprocessingGroup* bestLongestUnder = nullptr;
+            double bestLongestExp = -1.0;
+
+            for (const auto& g : groups) {
+                if (g.type != "Dark") continue;
+                if (g.binningX != rawGroup.binningX || g.binningY != rawGroup.binningY || g.width != rawGroup.width || g.height != rawGroup.height) continue;
+                if (requireGainMatch && (!g.hasGain || !rawGroup.hasGain || static_cast<int>(g.gain) != static_cast<int>(rawGroup.gain))) continue;
+
+                double diff = std::abs(g.exposure - rawGroup.exposure);
+                if (diff <= tol) {
+                    if (!bestWithinTol || diff < bestTolDiff - 1e-9 ||
+                        (std::abs(diff - bestTolDiff) <= 1e-9 && g.exposure > bestWithinTol->exposure)) {
+                        bestWithinTol = &g;
+                        bestTolDiff = diff;
+                    }
+                } else if (!strict && g.exposure <= rawGroup.exposure + tol) {
+                    if (g.exposure > bestLongestExp) {
+                        bestLongestExp = g.exposure;
+                        bestLongestUnder = &g;
+                    }
                 }
             }
-        }
-        return bestDark;
+            return bestWithinTol ? bestWithinTol : bestLongestUnder;
+        };
+
+        const PreprocessingGroup* exact = searchWithGain(true);
+        return exact ? exact : searchWithGain(false);
     };
 
     auto findBias = [&](const PreprocessingGroup& rawGroup) -> const PreprocessingGroup* {
@@ -1293,6 +1320,11 @@ void PreprocessingWizardDialog::updatePreview() {
             if (g.type != "Bias") continue;
             if (g.binningX != rawGroup.binningX || g.binningY != rawGroup.binningY || g.width != rawGroup.width || g.height != rawGroup.height) continue;
             if (static_cast<int>(g.gain) != static_cast<int>(rawGroup.gain)) continue;
+            return &g;
+        }
+        for (const auto& g : groups) {
+            if (g.type != "Bias") continue;
+            if (g.binningX != rawGroup.binningX || g.binningY != rawGroup.binningY || g.width != rawGroup.width || g.height != rawGroup.height) continue;
             return &g;
         }
         return nullptr;
@@ -1306,7 +1338,7 @@ void PreprocessingWizardDialog::updatePreview() {
         lightNode->setText(1, QString::number(lg.filepaths.size()));
         lightNode->setText(2, QString::fromStdString(lg.filter));
         lightNode->setText(3, QString("%1s").arg(lg.exposure));
-        lightNode->setText(4, QString::number(lg.gain));
+        lightNode->setText(4, lg.hasGain ? QString::number(lg.gain) : QString("—"));
         lightNode->setText(5, QString("%1x%2").arg(lg.binningX).arg(lg.binningY));
 
         // Check matching Calibration masters
@@ -1346,7 +1378,7 @@ void PreprocessingWizardDialog::updatePreview() {
             darkNode->setText(1, QString::number(darkMatch->filepaths.size()));
             darkNode->setText(2, "");
             darkNode->setText(3, QString("%1s").arg(darkMatch->exposure));
-            darkNode->setText(4, QString::number(darkMatch->gain));
+            darkNode->setText(4, darkMatch->hasGain ? QString::number(darkMatch->gain) : QString("—"));
             darkNode->setText(5, QString("%1x%2").arg(darkMatch->binningX).arg(darkMatch->binningY));
 
             addInputFramesNode(darkNode, darkMatch->filepaths);
@@ -1356,7 +1388,7 @@ void PreprocessingWizardDialog::updatePreview() {
             biasNode->setText(1, QString::number(biasMatch->filepaths.size()));
             biasNode->setText(2, "");
             biasNode->setText(3, QString("%1s").arg(biasMatch->exposure));
-            biasNode->setText(4, QString::number(biasMatch->gain));
+            biasNode->setText(4, biasMatch->hasGain ? QString::number(biasMatch->gain) : QString("—"));
             biasNode->setText(5, QString("%1x%2").arg(biasMatch->binningX).arg(biasMatch->binningY));
 
             addInputFramesNode(biasNode, biasMatch->filepaths);
@@ -1379,7 +1411,7 @@ void PreprocessingWizardDialog::updatePreview() {
             flatNode->setText(1, QString::number(flatMatch->filepaths.size()));
             flatNode->setText(2, QString::fromStdString(flatMatch->filter));
             flatNode->setText(3, QString("%1s").arg(flatMatch->exposure));
-            flatNode->setText(4, QString::number(flatMatch->gain));
+            flatNode->setText(4, flatMatch->hasGain ? QString::number(flatMatch->gain) : QString("—"));
             flatNode->setText(5, QString("%1x%2").arg(flatMatch->binningX).arg(flatMatch->binningY));
 
             const PreprocessingGroup* matchedFlatDark = findBestDark(*flatMatch);
@@ -1416,7 +1448,7 @@ void PreprocessingWizardDialog::updatePreview() {
                 fdNode->setText(1, QString::number(flatDarkMatch->filepaths.size()));
                 fdNode->setText(2, "");
                 fdNode->setText(3, QString("%1s").arg(flatDarkMatch->exposure));
-                fdNode->setText(4, QString::number(flatDarkMatch->gain));
+                fdNode->setText(4, flatDarkMatch->hasGain ? QString::number(flatDarkMatch->gain) : QString("—"));
                 fdNode->setText(5, QString("%1x%2").arg(flatDarkMatch->binningX).arg(flatDarkMatch->binningY));
 
                 addInputFramesNode(fdNode, flatDarkMatch->filepaths);
@@ -1426,7 +1458,7 @@ void PreprocessingWizardDialog::updatePreview() {
                 fbNode->setText(1, QString::number(flatBiasMatch->filepaths.size()));
                 fbNode->setText(2, "");
                 fbNode->setText(3, QString("%1s").arg(flatBiasMatch->exposure));
-                fbNode->setText(4, QString::number(flatBiasMatch->gain));
+                fbNode->setText(4, flatBiasMatch->hasGain ? QString::number(flatBiasMatch->gain) : QString("—"));
                 fbNode->setText(5, QString("%1x%2").arg(flatBiasMatch->binningX).arg(flatBiasMatch->binningY));
 
                 addInputFramesNode(fbNode, flatBiasMatch->filepaths);
@@ -1548,8 +1580,8 @@ void PreprocessingWizardDialog::onRunCalibrationRegister() {
     config["debayer"] = m_debayerChk->isChecked() ? "true" : "false";
     config["bayer_pattern"] = m_bayerPatternCombo->currentText().toStdString();
     config["debayer_method"] = m_debayerMethodCombo->currentText().toStdString();
-    config["out_dir"] = QDir::current().filePath(
-        QString::fromStdString(Preferences::instance().getProcessFolderName())).toStdString();
+    config["out_dir"] = Preferences::instance().resolveProcessDir();
+    config["use_cache"] = m_useCacheChk->isChecked() ? "true" : "false";
     config["keep_intermediate"] = m_keepIntermediateChk->isChecked() ? "true" : "false";
     config["star_min_snr"] = QString::number(m_starMinSnrSpin->value()).toStdString();
     config["star_min_fwhm"] = QString::number(m_starMinFwhmSpin->value()).toStdString();
@@ -1894,8 +1926,8 @@ void PreprocessingWizardDialog::onResumeStacking() {
     config["align_mutually"] = m_alignMutuallyChk->isChecked() ? "true" : "false";
     config["transformation_model"] = m_transformationModelCombo->currentData().toString().toStdString();
     config["keep_intermediate"] = m_keepIntermediateChk->isChecked() ? "true" : "false";
-    config["out_dir"] = QDir::current().filePath(
-        QString::fromStdString(Preferences::instance().getProcessFolderName())).toStdString();
+    config["use_cache"] = m_useCacheChk->isChecked() ? "true" : "false";
+    config["out_dir"] = Preferences::instance().resolveProcessDir();
     config["star_min_snr"] = QString::number(m_starMinSnrSpin->value()).toStdString();
     config["star_min_fwhm"] = QString::number(m_starMinFwhmSpin->value()).toStdString();
     config["star_detection_method"] = m_starDetectionMethodCombo->currentData().toString().toStdString();
@@ -2596,8 +2628,7 @@ void PreprocessingWizardDialog::changeEvent(QEvent* event) {
 }
 
 void PreprocessingWizardDialog::updateProcessDirLabel() {
-    QString folderName = QString::fromStdString(Preferences::instance().getProcessFolderName());
-    QString resolved = QDir::current().filePath(folderName);
+    QString resolved = QString::fromStdString(Preferences::instance().resolveProcessDir());
     m_processDirLabel->setText(resolved);
     m_processDirLabel->setToolTip(resolved);
 }
@@ -2605,6 +2636,7 @@ void PreprocessingWizardDialog::updateProcessDirLabel() {
 QJsonObject PreprocessingWizardDialog::serializeControlState() const {
     QJsonObject obj;
     obj["out_prefix"] = m_outPrefixEdit->text();
+    obj["use_cache"] = m_useCacheChk->isChecked();
     obj["keep_intermediate"] = m_keepIntermediateChk->isChecked();
     obj["overwrite_masters"] = m_overwriteMastersChk->isChecked();
     obj["open_calib_stacks"] = m_openCalibStacksChk->isChecked();
@@ -2687,6 +2719,7 @@ void PreprocessingWizardDialog::restoreControlState(const QJsonObject& obj) {
         if (idx >= 0) combo->setCurrentIndex(idx);
     };
     if (obj.contains("out_prefix")) m_outPrefixEdit->setText(obj["out_prefix"].toString());
+    if (obj.contains("use_cache")) m_useCacheChk->setChecked(obj["use_cache"].toBool());
     if (obj.contains("keep_intermediate")) m_keepIntermediateChk->setChecked(obj["keep_intermediate"].toBool());
     if (obj.contains("overwrite_masters")) m_overwriteMastersChk->setChecked(obj["overwrite_masters"].toBool());
     if (obj.contains("open_calib_stacks")) m_openCalibStacksChk->setChecked(obj["open_calib_stacks"].toBool());

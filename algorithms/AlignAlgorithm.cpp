@@ -70,13 +70,13 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
                              ProgressCallback progress) {
     std::string inputName = config.at("input_name");
     std::string outputName = config.at("output_name");
-    double drizzleScale = std::stod(config.at("drizzle_scale"));
+    double drizzleScale = config.count("drizzle_scale") ? std::stod(config.at("drizzle_scale")) : 1.0;
     int threads = config.count("threads") ? std::stoi(config.at("threads")) : -1;
     if (threads <= 0) {
         threads = Preferences::instance().getThreadCount();
     }
     bool evictCache = config.at("evict_cache") == "true";
-    std::string interpolation = config.count("interpolation_method") ? config.at("interpolation_method") : "bilinear";
+    std::string interpolation = config.count("interpolation_method") ? config.at("interpolation_method") : "drizzle";
 
     if (interpolation == "drizzle") {
         double dropShrink = config.count("drop_shrink") ? std::stod(config.at("drop_shrink")) : 1.0;
@@ -179,8 +179,10 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
         }
     }
 
-    // 1. Create a unique temporary directory to write the aligned FITS frames
-    std::string tempDir = TempDirectory::createTempDir("aligned");
+    // 1. Use deterministic output_dir if provided, otherwise create a new intermediate directory
+    std::string tempDir = (config.count("output_dir") && !config.at("output_dir").empty())
+        ? TempDirectory::ensureDir(config.at("output_dir"))
+        : TempDirectory::createTempDir("aligned");
     if (tempDir.empty()) {
         throw std::runtime_error("Failed to create temporary directory for aligned frames");
     }
@@ -287,6 +289,7 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
                         finalMeta.transform = targetTransform;
                         finalMeta.sourceWidth = srcWidth;
                         finalMeta.sourceHeight = srcHeight;
+                        finalMeta.baseMetadata.fitsKeywords["DRIZZLED"] = "1";
                         finalMetadata[i] = finalMeta;
 
                         if (evictCache) {
@@ -343,6 +346,7 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
                         finalMeta.transform = targetTransform;
                         finalMeta.sourceWidth = srcWidth;
                         finalMeta.sourceHeight = srcHeight;
+                        finalMeta.baseMetadata.fitsKeywords["DRIZZLED"] = "1";
                         finalMetadata[i] = finalMeta;
 
                         if (evictCache) {

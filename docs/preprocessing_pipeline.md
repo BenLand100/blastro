@@ -18,8 +18,8 @@ This document covers the execution phases, frame matching, and batch alignment m
 The pipeline is split into two primary asynchronous execution phases to support user frame review:
 1. **Stage 1 (`calibrate_register`)**:
    - Scans FITS (`.fits`, `.fit`, `.fts`) and monolithic XISF 1.0 (`.xisf`) headers via `ImageReader::readHeaderInfoAuto()` (fast header-only parsing that skips pixel payloads).
-   - Groups calibration frames (bias, darks, flats) and light frames, recognizing pre-built masters (`Master Bias`, `Master Dark`, `Master Flat` in `IMAGETYP` or XISF `imageType`). Single-file pre-built masters are loaded directly without re-stacking.
-   - Matches calibration frames to light frames by sensor `GAIN`, image dimensions, exposure time, binning, and filter.
+   - Groups calibration frames (bias, darks, flats) and light frames, recognizing pre-built masters (`Master Bias`, `Master Dark`, `Master Flat` in `IMAGETYP` or XISF `imageType`, as well as calibration frames with `STACKCNT > 1` or `master` in the filename such as Siril's `dark_master.fit` / `flat_master.fit`). Single-file pre-built masters are kept in individual groups (never merged across exposures) and loaded directly without re-stacking or re-calibrating.
+   - Matches calibration frames to flat and light frames by image dimensions, binning, filter, sensor `GAIN` (falling back to a gain-agnostic match if no exact-gain master exists, e.g., PixInsight XISF masters that omit `GAIN`), and exposure time using two-tier dark selection: first picking the closest dark within `exp_tolerance` (supporting sub-second exposures), and otherwise—when `strict_dark` is disabled—falling back to the longest available dark `<= exposure + exp_tolerance`. Each Flat and Light calibration step logs its matched Dark, Bias, and Flat names/exposures.
    - Executes calibration and star detection.
 2. **Stage 2 (`align_stack`)**:
    - Executes mutual alignment, batch background normalization, and final master stacking.
@@ -54,6 +54,16 @@ When `autocrop` is enabled, Phase 4 computes the largest axis-aligned bounding r
 
 ---
 
-## 5. Suffix Auto-generation for Output Naming
+## 5. Persistent Stage Cache & Process Directory (`{workdir}/process`)
+
+Intermediates and per-stage caches are stored inside the configurable **Process / Cache Directory** (default `{workdir}/process`, configured in **File -> Preferences**, `--process-dir`, or workflow JSON `"process_dir"`):
+- `{workdir}` expands to the current working directory (where outputs go and relative paths resolve from). Omitting `{workdir}` resolves a relative subpath against `{workdir}` or uses an absolute path directly (e.g., `/mnt/nvme/blastro_cache`).
+- Intermediates are **never** automatically deleted on application exit; clean them manually, via the **Clear Cache** button in PPW, or via `--clean-cache`.
+- When **Use stage cache** (`use_cache=true`, default) is enabled, `StageCache` stores deterministic stage folders under `{processDir}/cache/` (`calib_*`, `debayer_*`, `stars_*`, `register_*`, `bge_*`, `align_*`) along with a `cache_manifest.json` containing the SHA-256 fingerprint of input file signatures (`path|size|mtime`) and stage parameters.
+- Changing only downstream parameters (e.g., switching Alignment from Lanczos-3 to Drizzle `1.0×` or tweaking Stacking rejection) reuses all unchanged upstream stages (including cached star lists and registration transforms) without recomputing them.
+
+---
+
+## 6. Suffix Auto-generation for Output Naming
 
 To prevent overwriting previous runs when re-executing pipelines or stacking passes, `PreprocessingPipeline` checks for naming collisions in the `WorkspaceRegistry` and automatically appends an increasing numeric suffix (e.g. `_1`, `_2`).

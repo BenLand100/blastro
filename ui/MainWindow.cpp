@@ -1030,7 +1030,8 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     }
 
     m_pclBridge.reset(); // Cleanly unload PCL modules after their widgets are destroyed
-    TempDirectory::cleanup(); // Clean up temporary directories
+    // Intermediates and stage caches in the configured process directory are persisted
+    // for reuse across runs and are only cleaned when explicitly requested.
     QMainWindow::closeEvent(event);
     QApplication::quit(); // Explicitly terminate the process
 }

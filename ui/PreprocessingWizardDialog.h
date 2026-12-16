@@ -115,8 +115,10 @@ private:
     QPushButton* m_clearBtn;
 
     // Control Tab — Output Settings section
-    QLabel* m_processDirLabel;  // Read-only; shows {CWD}/{processFolderName}
+    QLabel* m_processDirLabel;  // Read-only; shows resolved process/cache directory
+    QPushButton* m_clearCacheBtn;
     QLineEdit* m_outPrefixEdit;
+    QCheckBox* m_useCacheChk;
     QCheckBox* m_keepIntermediateChk;
     QCheckBox* m_overwriteMastersChk;
     QCheckBox* m_openCalibStacksChk;
@@ -231,6 +233,7 @@ private:
         int width = 0;
         int height = 0;
         double gain = 0.0;
+        bool hasGain = false;
         QString objectName;
     };
     std::vector<FileEntry> m_stagedFiles;

@@ -28,6 +28,8 @@
 #include "PlatesolveAlgorithm.h"
 #include "core/Logger.h"
 #include "core/TempDirectory.h"
+#include "core/StageCache.h"
+#include "core/Preferences.h"
 #include "core/MathUtils.h"
 #include "core/GrayscaleImage.h"
 #include "core/RGBImage.h"
@@ -100,18 +102,22 @@ std::vector<PreprocessingGroup> PreprocessingPipeline::groupFiles(
             info.binningX = 1;
             info.binningY = 1;
             info.gain = 0.0;
+            info.hasGain = false;
         }
         if (info.imageType.empty()) info.imageType = defaultType;
 
         bool found = false;
         for (auto& g : groups) {
+            // Never merge pre-built master frames together; each master stays its own group.
+            if (g.isMaster || info.isMaster) continue;
             if (g.type == info.imageType &&
                 g.isMaster == info.isMaster &&
                 g.binningX == info.binningX &&
                 g.binningY == info.binningY &&
                 g.width == info.width &&
                 g.height == info.height &&
-                std::abs(g.gain - info.gain) < 1e-4) 
+                g.hasGain == info.hasGain &&
+                (!g.hasGain || std::abs(g.gain - info.gain) < 1e-4)) 
             {
                 if (g.type == "Bias") {
                     found = true;
@@ -147,6 +153,7 @@ std::vector<PreprocessingGroup> PreprocessingPipeline::groupFiles(
             newGroup.width = info.width;
             newGroup.height = info.height;
             newGroup.gain = info.gain;
+            newGroup.hasGain = info.hasGain;
             newGroup.filepaths.push_back(filepath);
             groups.push_back(newGroup);
         }
@@ -175,7 +182,9 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
     CancelScope cancelScope(m_cancelCallback);
 
     std::string stage = config.count("stage") ? config.at("stage") : "calibrate_register";
-    std::string outDir = config.count("out_dir") ? config.at("out_dir") : ".";
+    std::string outDir = (config.count("out_dir") && !config.at("out_dir").empty())
+        ? config.at("out_dir")
+        : Preferences::instance().resolveProcessDir();
 
     // Ensure output directory exists
     QDir dir(QString::fromStdString(outDir));
@@ -192,8 +201,54 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
     double dropShrink = config.count("drop_shrink") ? std::stod(config.at("drop_shrink")) : 1.0;
     bool keepIntermediate = config.count("keep_intermediate") ? (config.at("keep_intermediate") == "true") : false;
     bool overwriteMasters = config.count("overwrite_masters") ? (config.at("overwrite_masters") == "true") : false;
+    bool useCache = config.count("use_cache") ? (config.at("use_cache") == "true") : true;
     bool openCalibStacks = config.count("open_calib_stacks") ? (config.at("open_calib_stacks") == "true") : false;
     bool openLightMasters = config.count("open_light_masters") ? (config.at("open_light_masters") == "true") : true;
+
+    auto buildBatchFromCache = [](const std::vector<CachedFrameEntry>& entries) -> ImageBatchPtr {
+        std::vector<std::string> names;
+        std::vector<std::string> filepaths;
+        names.reserve(entries.size());
+        filepaths.reserve(entries.size());
+        for (const auto& e : entries) {
+            names.push_back(e.name);
+            filepaths.push_back(e.filepath);
+        }
+        auto batch = std::make_shared<ImageBatch>(
+            static_cast<int>(entries.size()),
+            [filepaths](int idx) -> ImageVariant {
+                return ImageReader::readImageAuto(filepaths[idx]);
+            },
+            names,
+            filepaths
+        );
+        for (size_t i = 0; i < entries.size(); ++i) {
+            batch->setFrameSelected(static_cast<int>(i), entries[i].selected);
+            batch->setFrameMetadata(static_cast<int>(i), entries[i].metadata);
+        }
+        return batch;
+    };
+
+    auto batchInputSignatures = [](const ImageBatchPtr& batch, bool includeRegistration) -> std::vector<std::string> {
+        std::vector<std::string> sigs;
+        if (!batch) return sigs;
+        int n = batch->count();
+        sigs.reserve(n);
+        for (int i = 0; i < n; ++i) {
+            std::string fp = batch->frameFilepath(i);
+            std::string s = fp.empty() ? ("mem:" + batch->frameName(i)) : StageCache::fileSignature(fp);
+            if (includeRegistration) {
+                FrameMetadata fm = batch->frameMetadata(i);
+                s += "|sel=" + std::string(batch->isFrameSelected(i) ? "1" : "0");
+                s += "|reg=" + std::string(fm.registered ? "1" : "0");
+                for (double v : fm.transform) {
+                    s += "|" + QString::number(v, 'g', 17).toStdString();
+                }
+            }
+            sigs.push_back(std::move(s));
+        }
+        return sigs;
+    };
 
     FitsIO fits;
 
@@ -282,8 +337,10 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
             for (const auto& g : groups) {
                 if (g.binningX != firstBinX || g.binningY != firstBinY) hasMultipleBinnings = true;
                 if (g.width != firstW || g.height != firstH) hasMultipleResolutions = true;
-                allGains.insert(g.gain);
-                filterGains[g.filter].insert(g.gain);
+                if (g.hasGain) {
+                    allGains.insert(g.gain);
+                    filterGains[g.filter].insert(g.gain);
+                }
             }
             hasMultipleGains = (allGains.size() > 1);
         }
@@ -312,7 +369,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 showGain = hasMultipleGains;
             }
             
-            if (showGain) {
+            if (g.hasGain && showGain) {
                 if (!key.empty()) key += "_";
                 key += "g" + std::to_string(static_cast<int>(g.gain));
             }
@@ -332,9 +389,84 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
         };
 
         // Find/group masters
-        std::map<std::string, std::string> masterBiasNames; // key: binningX_binningY_width_height
-        std::map<std::string, std::string> masterDarkNames; // key: binningX_binningY_width_height_exposure
-        std::map<std::string, std::string> masterFlatNames; // key: binningX_binningY_width_height_filter
+        struct MasterDarkEntry {
+            int binningX;
+            int binningY;
+            int width;
+            int height;
+            double gain;
+            bool hasGain;
+            double exposure;
+            std::string masterName;
+        };
+        std::map<std::string, std::string> masterBiasNames; // key: binningX_binningY_width_height_gGain
+        std::vector<MasterDarkEntry> masterDarks;
+        std::map<std::string, std::string> masterFlatNames; // key: binningX_binningY_width_height_gGain_filter
+        std::map<std::string, std::string> masterFilePaths; // master workspace name -> source/saved filepath for cache fingerprinting
+
+        auto markStepCached = [&]() {
+            if (m_stepCallback) {
+                m_stepCallback(currentStepIndex, 100, 0.0, true, true, true);
+            }
+            if (progress) {
+                progress((currentStepIndex + 1) * 100 / totalSteps);
+            }
+            currentStepIndex++;
+        };
+
+        auto findMatchingBias = [&](const PreprocessingGroup& target) -> std::string {
+            std::string exactKey = std::to_string(target.binningX) + "_" + std::to_string(target.binningY) + "_" +
+                                   std::to_string(target.width) + "_" + std::to_string(target.height) +
+                                   "_g" + std::to_string(static_cast<int>(target.gain));
+            if (masterBiasNames.count(exactKey)) {
+                return masterBiasNames[exactKey];
+            }
+            std::string prefix = std::to_string(target.binningX) + "_" + std::to_string(target.binningY) + "_" +
+                                 std::to_string(target.width) + "_" + std::to_string(target.height) + "_g";
+            for (const auto& pair : masterBiasNames) {
+                if (pair.first.find(prefix) == 0) {
+                    return pair.second;
+                }
+            }
+            return "";
+        };
+
+        auto findMatchingDark = [&](const PreprocessingGroup& target) -> const MasterDarkEntry* {
+            auto searchWithGain = [&](bool requireGainMatch) -> const MasterDarkEntry* {
+                const MasterDarkEntry* bestWithinTol = nullptr;
+                double bestTolDiff = std::numeric_limits<double>::max();
+                const MasterDarkEntry* bestLongestUnder = nullptr;
+                double bestLongestExp = -1.0;
+
+                for (const auto& d : masterDarks) {
+                    if (d.binningX != target.binningX || d.binningY != target.binningY ||
+                        d.width != target.width || d.height != target.height) {
+                        continue;
+                    }
+                    if (requireGainMatch && (!d.hasGain || !target.hasGain || static_cast<int>(d.gain) != static_cast<int>(target.gain))) {
+                        continue;
+                    }
+
+                    double diff = std::abs(d.exposure - target.exposure);
+                    if (diff <= expTolerance) {
+                        if (!bestWithinTol || diff < bestTolDiff - 1e-9 ||
+                            (std::abs(diff - bestTolDiff) <= 1e-9 && d.exposure > bestWithinTol->exposure)) {
+                            bestWithinTol = &d;
+                            bestTolDiff = diff;
+                        }
+                    } else if (!strictDark && d.exposure <= target.exposure + expTolerance) {
+                        if (d.exposure > bestLongestExp) {
+                            bestLongestExp = d.exposure;
+                            bestLongestUnder = &d;
+                        }
+                    }
+                }
+                return bestWithinTol ? bestWithinTol : bestLongestUnder;
+            };
+
+            const MasterDarkEntry* exact = searchWithGain(true);
+            return exact ? exact : searchWithGain(false);
+        };
 
         // 1. Stack (or Load Pre-Built) Biases
         for (const auto& g : groups) {
@@ -349,6 +481,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                     auto masterImg = ImageReader::readImageAuto(g.filepaths[0]);
                     workspace.registerElement(masterName, std::visit([](auto&& arg) -> WorkspaceElement { return arg; }, masterImg), openCalibStacks);
                     masterBiasNames[key] = masterName;
+                    masterFilePaths[masterName] = g.filepaths[0];
                     if (m_stepCallback) {
                         m_stepCallback(currentStepIndex, 100, 0.0, true, true, true);
                     }
@@ -362,6 +495,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                     auto masterImg = fits.readImage(masterPath);
                     workspace.registerElement(masterName, std::visit([](auto&& arg) -> WorkspaceElement { return arg; }, masterImg), openCalibStacks);
                     masterBiasNames[key] = masterName;
+                    masterFilePaths[masterName] = masterPath;
                     if (m_stepCallback) {
                         m_stepCallback(currentStepIndex, 100, 0.0, true, true, true);
                     }
@@ -394,6 +528,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                         masterBiasNames[key] = masterName;
                         auto masterElem = workspace.getElement(masterName);
                         fits.writeImage(masterPath, std::holds_alternative<GrayscaleImagePtr>(masterElem) ? ImageVariant{std::get<GrayscaleImagePtr>(masterElem)} : ImageVariant{std::get<RGBImagePtr>(masterElem)});
+                        masterFilePaths[masterName] = masterPath;
                     });
                 }
             }
@@ -402,16 +537,23 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
         // 2. Stack (or Load Pre-Built) Darks
         for (const auto& g : groups) {
             if (g.type == "Dark") {
-                std::string key = std::to_string(g.binningX) + "_" + std::to_string(g.binningY) + "_" + std::to_string(g.width) + "_" + std::to_string(g.height) + "_g" + std::to_string(static_cast<int>(g.gain)) + "_" + std::to_string(static_cast<int>(g.exposure));
                 std::string shortKey = getShortNameKey(g, false, true);
+                std::string key = std::to_string(g.binningX) + "_" + std::to_string(g.binningY) + "_" +
+                                  std::to_string(g.width) + "_" + std::to_string(g.height) +
+                                  "_g" + std::to_string(static_cast<int>(g.gain)) + "_" +
+                                  (shortKey.empty() ? std::to_string(g.exposure) : shortKey);
                 std::string masterName = outPrefix + "master_dark" + (shortKey.empty() ? "" : "_" + shortKey);
                 std::string masterPath = outDir + "/" + masterName + ".fits";
 
                 if (g.isMaster && g.filepaths.size() == 1) {
-                    Logger::info("Preprocessing", QString("Using pre-built Master Dark directly: %1").arg(QString::fromStdString(g.filepaths[0])));
+                    Logger::info("Preprocessing", QString("Using pre-built Master Dark directly (%1s, %2) as '%3': %4")
+                        .arg(g.exposure)
+                        .arg(g.hasGain ? QString("gain %1").arg(g.gain) : "no gain metadata")
+                        .arg(QString::fromStdString(masterName), QString::fromStdString(g.filepaths[0])));
                     auto masterImg = ImageReader::readImageAuto(g.filepaths[0]);
                     workspace.registerElement(masterName, std::visit([](auto&& arg) -> WorkspaceElement { return arg; }, masterImg), openCalibStacks);
-                    masterDarkNames[key] = masterName;
+                    masterDarks.push_back({g.binningX, g.binningY, g.width, g.height, g.gain, g.hasGain, g.exposure, masterName});
+                    masterFilePaths[masterName] = g.filepaths[0];
                     if (m_stepCallback) {
                         m_stepCallback(currentStepIndex, 100, 0.0, true, true, true);
                     }
@@ -424,7 +566,8 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                     Logger::info("Preprocessing", QString("Step '%1' skipped: using cached master.").arg(QString::fromStdString(steps[currentStepIndex])));
                     auto masterImg = fits.readImage(masterPath);
                     workspace.registerElement(masterName, std::visit([](auto&& arg) -> WorkspaceElement { return arg; }, masterImg), openCalibStacks);
-                    masterDarkNames[key] = masterName;
+                    masterDarks.push_back({g.binningX, g.binningY, g.width, g.height, g.gain, g.hasGain, g.exposure, masterName});
+                    masterFilePaths[masterName] = masterPath;
                     if (m_stepCallback) {
                         m_stepCallback(currentStepIndex, 100, 0.0, true, true, true);
                     }
@@ -454,9 +597,10 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                         {"quantile_high", "0.2"}
                     }, [&]() {
                         workspace.unregisterElement(tempBatchName);
-                        masterDarkNames[key] = masterName;
+                        masterDarks.push_back({g.binningX, g.binningY, g.width, g.height, g.gain, g.hasGain, g.exposure, masterName});
                         auto masterElem = workspace.getElement(masterName);
                         fits.writeImage(masterPath, std::holds_alternative<GrayscaleImagePtr>(masterElem) ? ImageVariant{std::get<GrayscaleImagePtr>(masterElem)} : ImageVariant{std::get<RGBImagePtr>(masterElem)});
+                        masterFilePaths[masterName] = masterPath;
                     });
                 }
             }
@@ -475,6 +619,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                     auto masterImg = ImageReader::readImageAuto(g.filepaths[0]);
                     workspace.registerElement(masterName, std::visit([](auto&& arg) -> WorkspaceElement { return arg; }, masterImg), openCalibStacks);
                     masterFlatNames[key] = masterName;
+                    masterFilePaths[masterName] = g.filepaths[0];
                     if (m_stepCallback) {
                         m_stepCallback(currentStepIndex, 100, 0.0, true, true, true);
                     }
@@ -487,6 +632,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                     auto masterImg = fits.readImage(masterPath);
                     workspace.registerElement(masterName, std::visit([](auto&& arg) -> WorkspaceElement { return arg; }, masterImg), openCalibStacks);
                     masterFlatNames[key] = masterName;
+                    masterFilePaths[masterName] = masterPath;
                     for (int step = 0; step < 2; ++step) {
                         Logger::info("Preprocessing", QString("Step '%1' skipped: using cached master.").arg(QString::fromStdString(steps[currentStepIndex])));
                         if (m_stepCallback) {
@@ -498,41 +644,24 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                         currentStepIndex++;
                     }
                 } else {
-                    Logger::info("Preprocessing", QString("Calibrating and Stacking Master Flat for filter %1 gain %2").arg(QString::fromStdString(g.filter)).arg(g.gain));
-
                     // Resolve matching calibration master for flats
-                    std::string matchBiasKey = std::to_string(g.binningX) + "_" + std::to_string(g.binningY) + "_" + std::to_string(g.width) + "_" + std::to_string(g.height) + "_g" + std::to_string(static_cast<int>(g.gain));
-                    std::string biasMaster = masterBiasNames.count(matchBiasKey) ? masterBiasNames[matchBiasKey] : "";
-
-                    std::string darkMaster = "";
-                    double bestDarkExp = -1.0;
-                    for (const auto& pair : masterDarkNames) {
-                        if (pair.first.find(matchBiasKey) == 0) { // Same dimensions/binning/gain
-                            double darkExp = std::stod(splitString(pair.first, '_').back());
-                            
-                            bool match = false;
-                            if (strictDark) {
-                                match = (std::abs(darkExp - g.exposure) <= expTolerance);
-                            } else {
-                                match = (darkExp <= g.exposure + expTolerance);
-                            }
-                            
-                            if (match) {
-                                if (darkExp > bestDarkExp) {
-                                    bestDarkExp = darkExp;
-                                    darkMaster = pair.second;
-                                }
-                            }
-                        }
-                    }
+                    std::string biasMaster = findMatchingBias(g);
+                    const MasterDarkEntry* matchedDark = findMatchingDark(g);
 
                     std::string finalDark = "";
                     std::string finalBias = "";
-                    if (!darkMaster.empty()) {
-                        finalDark = darkMaster;
+                    if (matchedDark) {
+                        finalDark = matchedDark->masterName;
                     } else if (!biasMaster.empty()) {
                         finalBias = biasMaster;
                     }
+
+                    Logger::info("Preprocessing", QString("Calibrating and Stacking Master Flat for filter %1 (%2s, gain %3) -> Dark: %4, Bias: %5")
+                        .arg(QString::fromStdString(g.filter))
+                        .arg(g.exposure)
+                        .arg(g.gain)
+                        .arg(matchedDark ? QString("%1 (%2s)").arg(QString::fromStdString(matchedDark->masterName)).arg(matchedDark->exposure) : "None")
+                        .arg(finalBias.empty() ? "None" : QString::fromStdString(finalBias)));
 
                     auto batch = ImageReader::readBatchAuto(g.filepaths);
                     std::string tempBatchName = "temp_flat_batch_" + key;
@@ -593,37 +722,14 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 std::string key = std::to_string(g.binningX) + "_" + std::to_string(g.binningY) + "_" + std::to_string(g.width) + "_" + std::to_string(g.height) + "_g" + std::to_string(static_cast<int>(g.gain)) + "_" + g.filter + "_" + std::to_string(static_cast<int>(g.exposure));
                 std::string calibBatchName = "calib_light_batch_" + key;
 
-                Logger::info("Preprocessing", QString("Calibrating Light batch for filter %1 gain %2").arg(QString::fromStdString(g.filter)).arg(g.gain));
-
                 std::string matchBiasKey = std::to_string(g.binningX) + "_" + std::to_string(g.binningY) + "_" + std::to_string(g.width) + "_" + std::to_string(g.height) + "_g" + std::to_string(static_cast<int>(g.gain));
-                std::string biasMaster = masterBiasNames.count(matchBiasKey) ? masterBiasNames[matchBiasKey] : "";
-
-                std::string darkMaster = "";
-                double bestDarkExp = -1.0;
-                for (const auto& pair : masterDarkNames) {
-                    if (pair.first.find(matchBiasKey) == 0) {
-                        double darkExp = std::stod(splitString(pair.first, '_').back());
-                        
-                        bool match = false;
-                        if (strictDark) {
-                            match = (std::abs(darkExp - g.exposure) <= expTolerance);
-                        } else {
-                            match = (darkExp <= g.exposure + expTolerance);
-                        }
-                        
-                        if (match) {
-                            if (darkExp > bestDarkExp) {
-                                bestDarkExp = darkExp;
-                                darkMaster = pair.second;
-                            }
-                        }
-                    }
-                }
+                std::string biasMaster = findMatchingBias(g);
+                const MasterDarkEntry* matchedDark = findMatchingDark(g);
 
                 std::string finalDark = "";
                 std::string finalBias = "";
-                if (!darkMaster.empty()) {
-                    finalDark = darkMaster;
+                if (matchedDark) {
+                    finalDark = matchedDark->masterName;
                 } else if (!biasMaster.empty()) {
                     finalBias = biasMaster;
                 }
@@ -646,47 +752,117 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                     }
                 }
 
-                auto batch = ImageReader::readBatchAuto(g.filepaths);
-                std::string tempBatchName = "temp_light_batch_" + key;
-                workspace.registerElement(tempBatchName, batch, false);
+                Logger::info("Preprocessing", QString("Calibrating Light batch for filter %1 (%2s, gain %3) -> Dark: %4, Bias: %5, Flat: %6")
+                    .arg(QString::fromStdString(g.filter))
+                    .arg(g.exposure)
+                    .arg(g.gain)
+                    .arg(matchedDark ? QString("%1 (%2s)").arg(QString::fromStdString(matchedDark->masterName)).arg(matchedDark->exposure) : "None")
+                    .arg(finalBias.empty() ? "None" : QString::fromStdString(finalBias))
+                    .arg(flatMaster.empty() ? "None" : QString::fromStdString(flatMaster)));
 
-                CalibrationAlgorithm calibrator;
-                runStep(calibrator, {
-                    {"input_name", tempBatchName},
-                    {"output_name", calibBatchName},
-                    {"visible", "false"},
-                    {"bias_name", finalBias},
-                    {"dark_name", finalDark},
-                    {"flat_name", flatMaster}
-                }, [&]() {
-                    workspace.unregisterElement(tempBatchName);
-                    if (keepIntermediate) {
-                        relocateBatchFiles(workspace, calibBatchName, "light_calib", outDir, true);
-                    }
+                // Compute Light Calibration cache fingerprint
+                std::vector<std::string> calibInputSigs;
+                calibInputSigs.reserve(g.filepaths.size() + 3);
+                for (const auto& fp : g.filepaths) {
+                    calibInputSigs.push_back(StageCache::fileSignature(fp));
+                }
+                calibInputSigs.push_back("bias=" + (finalBias.empty() ? std::string("none") : (masterFilePaths.count(finalBias) ? StageCache::fileSignature(masterFilePaths[finalBias]) : finalBias)));
+                calibInputSigs.push_back("dark=" + (finalDark.empty() ? std::string("none") : (masterFilePaths.count(finalDark) ? StageCache::fileSignature(masterFilePaths[finalDark]) : finalDark)));
+                calibInputSigs.push_back("flat=" + (flatMaster.empty() ? std::string("none") : (masterFilePaths.count(flatMaster) ? StageCache::fileSignature(masterFilePaths[flatMaster]) : flatMaster)));
+
+                std::string calibStageDir = StageCache::stageDir(outDir, "calib_" + key);
+                std::string calibFp = StageCache::computeFingerprint("calibrate_light", calibInputSigs, {
+                    {"bias", finalBias}, {"dark", finalDark}, {"flat", flatMaster}
                 });
 
+                std::vector<CachedFrameEntry> cachedEntries;
+                if (useCache && StageCache::loadBatchManifest(calibStageDir, calibFp, cachedEntries, true)) {
+                    Logger::info("Preprocessing", QString("Cache hit for Light Calibration (%1 frames) in %2")
+                                 .arg(cachedEntries.size()).arg(QString::fromStdString(calibStageDir)));
+                    workspace.registerElement(calibBatchName, buildBatchFromCache(cachedEntries), false);
+                    markStepCached();
+                } else {
+                    auto batch = ImageReader::readBatchAuto(g.filepaths);
+                    std::string tempBatchName = "temp_light_batch_" + key;
+                    workspace.registerElement(tempBatchName, batch, false);
+
+                    std::map<std::string, std::string> calibCfg = {
+                        {"input_name", tempBatchName},
+                        {"output_name", calibBatchName},
+                        {"visible", "false"},
+                        {"bias_name", finalBias},
+                        {"dark_name", finalDark},
+                        {"flat_name", flatMaster}
+                    };
+                    if (useCache) {
+                        StageCache::resetStageDir(calibStageDir);
+                        calibCfg["output_dir"] = calibStageDir;
+                    }
+
+                    CalibrationAlgorithm calibrator;
+                    runStep(calibrator, calibCfg, [&]() {
+                        workspace.unregisterElement(tempBatchName);
+                        if (useCache && workspace.contains(calibBatchName)) {
+                            StageCache::saveBatchManifest(calibStageDir, "calibrate_light", calibFp,
+                                std::get<ImageBatchPtr>(workspace.getElement(calibBatchName)), false);
+                        }
+                        if (keepIntermediate) {
+                            relocateBatchFiles(workspace, calibBatchName, "light_calib", outDir, !useCache);
+                        }
+                    });
+                }
+
                 std::string registerInputName = calibBatchName;
+                std::string upstreamFp = calibFp;
 
                 // Optionally Debayer
                 if (debayer) {
                     std::string debayerBatchName = "debayer_light_batch_" + key;
-                    Logger::info("Preprocessing", "Debayering calibrated lights...");
-                    DebayerAlgorithm debayerer;
-                    runStep(debayerer, {
-                        {"input_name", calibBatchName},
-                        {"output_name", debayerBatchName},
-                        {"visible", "false"},
+                    std::string greenEq = config.count("green_equalize") ? config.at("green_equalize") : "false";
+                    std::string debayerStageDir = StageCache::stageDir(outDir, "debayer_" + key);
+                    std::string debayerFp = StageCache::computeFingerprint("debayer_light", {calibFp}, {
                         {"pattern", bayerPattern},
                         {"method", debayerMethod},
-                        {"green_equalize", config.count("green_equalize") ? config.at("green_equalize") : "false"}
-                    }, [&]() {
-                        if (keepIntermediate) {
-                            relocateBatchFiles(workspace, debayerBatchName, "light_calib", outDir, true);
-                        } else {
+                        {"green_equalize", greenEq}
+                    });
+
+                    if (useCache && StageCache::loadBatchManifest(debayerStageDir, debayerFp, cachedEntries, true)) {
+                        Logger::info("Preprocessing", QString("Cache hit for Debayer (%1 frames) in %2")
+                                     .arg(cachedEntries.size()).arg(QString::fromStdString(debayerStageDir)));
+                        workspace.registerElement(debayerBatchName, buildBatchFromCache(cachedEntries), false);
+                        if (!keepIntermediate) {
                             workspace.unregisterElement(calibBatchName);
                         }
-                    });
+                        markStepCached();
+                    } else {
+                        Logger::info("Preprocessing", "Debayering calibrated lights...");
+                        std::map<std::string, std::string> debayerCfg = {
+                            {"input_name", calibBatchName},
+                            {"output_name", debayerBatchName},
+                            {"visible", "false"},
+                            {"pattern", bayerPattern},
+                            {"method", debayerMethod},
+                            {"green_equalize", greenEq}
+                        };
+                        if (useCache) {
+                            StageCache::resetStageDir(debayerStageDir);
+                            debayerCfg["output_dir"] = debayerStageDir;
+                        }
+                        DebayerAlgorithm debayerer;
+                        runStep(debayerer, debayerCfg, [&]() {
+                            if (useCache && workspace.contains(debayerBatchName)) {
+                                StageCache::saveBatchManifest(debayerStageDir, "debayer_light", debayerFp,
+                                    std::get<ImageBatchPtr>(workspace.getElement(debayerBatchName)), false);
+                            }
+                            if (keepIntermediate) {
+                                relocateBatchFiles(workspace, debayerBatchName, "light_calib", outDir, !useCache);
+                            } else {
+                                workspace.unregisterElement(calibBatchName);
+                            }
+                        });
+                    }
                     registerInputName = debayerBatchName;
+                    upstreamFp = debayerFp;
                 }
 
                 std::string starMinSnr = config.count("star_min_snr") ? config.at("star_min_snr") : "4.0";
@@ -698,11 +874,9 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 std::string transModel = config.count("transformation_model") ? config.at("transformation_model") : "rigid";
                 std::string registerMaxStars = config.count("register_max_stars") ? config.at("register_max_stars") : starMaxRefinedStars;
 
-                // Star finding
-                Logger::info("Preprocessing", "Detecting stars in calibrated light frames...");
-                StarFindingAlgorithm finder;
-                runStep(finder, {
-                    {"input_name", registerInputName},
+                // Star finding (metadata-only cache)
+                std::string starsStageDir = StageCache::stageDir(outDir, "stars_" + key);
+                std::string starsFp = StageCache::computeFingerprint("star_finding", {upstreamFp}, {
                     {"detection_method", starDetectMethod},
                     {"snr_min", starMinSnr},
                     {"min_fwhm", starMinFwhm},
@@ -711,17 +885,109 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                     {"max_eccentricity", starMaxEcc}
                 });
 
-                // Register batch
-                Logger::info("Preprocessing", "Registering calibrated light frames...");
-                RegisterAlgorithm registerer;
-                runStep(registerer, {
-                    {"input_name", registerInputName},
-                    {"ref_frame_index", config.count("ref_frame_index") ? config.at("ref_frame_index") : ""},
-                    {"reference_strategy", config.count("reference_strategy") ? config.at("reference_strategy") : "snr"},
+                if (useCache && StageCache::loadBatchManifest(starsStageDir, starsFp, cachedEntries, false)) {
+                    auto targetBatch = std::get<ImageBatchPtr>(workspace.getElement(registerInputName));
+                    if (targetBatch && static_cast<int>(cachedEntries.size()) == targetBatch->count()) {
+                        for (size_t i = 0; i < cachedEntries.size(); ++i) {
+                            targetBatch->setFrameMetadata(static_cast<int>(i), cachedEntries[i].metadata);
+                        }
+                        Logger::info("Preprocessing", QString("Cache hit for Star Finding (%1 frames) in %2")
+                                     .arg(cachedEntries.size()).arg(QString::fromStdString(starsStageDir)));
+                        markStepCached();
+                    } else {
+                        Logger::info("Preprocessing", "Detecting stars in calibrated light frames...");
+                        StarFindingAlgorithm finder;
+                        runStep(finder, {
+                            {"input_name", registerInputName},
+                            {"detection_method", starDetectMethod},
+                            {"snr_min", starMinSnr},
+                            {"min_fwhm", starMinFwhm},
+                            {"max_stars", starMaxStars},
+                            {"max_refined_stars", starMaxRefinedStars},
+                            {"max_eccentricity", starMaxEcc}
+                        }, [&]() {
+                            if (useCache && workspace.contains(registerInputName)) {
+                                StageCache::saveBatchManifest(starsStageDir, "star_finding", starsFp,
+                                    std::get<ImageBatchPtr>(workspace.getElement(registerInputName)), true);
+                            }
+                        });
+                    }
+                } else {
+                    Logger::info("Preprocessing", "Detecting stars in calibrated light frames...");
+                    StarFindingAlgorithm finder;
+                    runStep(finder, {
+                        {"input_name", registerInputName},
+                        {"detection_method", starDetectMethod},
+                        {"snr_min", starMinSnr},
+                        {"min_fwhm", starMinFwhm},
+                        {"max_stars", starMaxStars},
+                        {"max_refined_stars", starMaxRefinedStars},
+                        {"max_eccentricity", starMaxEcc}
+                    }, [&]() {
+                        if (useCache && workspace.contains(registerInputName)) {
+                            StageCache::saveBatchManifest(starsStageDir, "star_finding", starsFp,
+                                std::get<ImageBatchPtr>(workspace.getElement(registerInputName)), true);
+                        }
+                    });
+                }
+
+                // Register batch (metadata-only cache)
+                std::string refIdxStr = config.count("ref_frame_index") ? config.at("ref_frame_index") : "";
+                std::string refStratStr = config.count("reference_strategy") ? config.at("reference_strategy") : "snr";
+                std::string matchTolStr = config.count("match_tolerance") ? config.at("match_tolerance") : "1.5";
+                std::string regStageDir = StageCache::stageDir(outDir, "register_" + key);
+                std::string regFp = StageCache::computeFingerprint("register", {starsFp}, {
+                    {"ref_frame_index", refIdxStr},
+                    {"reference_strategy", refStratStr},
                     {"max_stars", registerMaxStars},
-                    {"match_tolerance", config.count("match_tolerance") ? config.at("match_tolerance") : "1.5"},
+                    {"match_tolerance", matchTolStr},
                     {"transformation_model", transModel}
                 });
+
+                if (useCache && StageCache::loadBatchManifest(regStageDir, regFp, cachedEntries, false)) {
+                    auto targetBatch = std::get<ImageBatchPtr>(workspace.getElement(registerInputName));
+                    if (targetBatch && static_cast<int>(cachedEntries.size()) == targetBatch->count()) {
+                        for (size_t i = 0; i < cachedEntries.size(); ++i) {
+                            targetBatch->setFrameSelected(static_cast<int>(i), cachedEntries[i].selected);
+                            targetBatch->setFrameMetadata(static_cast<int>(i), cachedEntries[i].metadata);
+                        }
+                        Logger::info("Preprocessing", QString("Cache hit for Registration (%1 frames) in %2")
+                                     .arg(cachedEntries.size()).arg(QString::fromStdString(regStageDir)));
+                        markStepCached();
+                    } else {
+                        Logger::info("Preprocessing", "Registering calibrated light frames...");
+                        RegisterAlgorithm registerer;
+                        runStep(registerer, {
+                            {"input_name", registerInputName},
+                            {"ref_frame_index", refIdxStr},
+                            {"reference_strategy", refStratStr},
+                            {"max_stars", registerMaxStars},
+                            {"match_tolerance", matchTolStr},
+                            {"transformation_model", transModel}
+                        }, [&]() {
+                            if (useCache && workspace.contains(registerInputName)) {
+                                StageCache::saveBatchManifest(regStageDir, "register", regFp,
+                                    std::get<ImageBatchPtr>(workspace.getElement(registerInputName)), true);
+                            }
+                        });
+                    }
+                } else {
+                    Logger::info("Preprocessing", "Registering calibrated light frames...");
+                    RegisterAlgorithm registerer;
+                    runStep(registerer, {
+                        {"input_name", registerInputName},
+                        {"ref_frame_index", refIdxStr},
+                        {"reference_strategy", refStratStr},
+                        {"max_stars", registerMaxStars},
+                        {"match_tolerance", matchTolStr},
+                        {"transformation_model", transModel}
+                    }, [&]() {
+                        if (useCache && workspace.contains(registerInputName)) {
+                            StageCache::saveBatchManifest(regStageDir, "register", regFp,
+                                std::get<ImageBatchPtr>(workspace.getElement(registerInputName)), true);
+                        }
+                    });
+                }
 
 
                 std::string finalBatchName = outPrefix + "preprocessed_lights_" + g.filter;
@@ -979,6 +1245,16 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
         }
         currentStepIndex++;
 
+        auto markStepCachedStage2 = [&]() {
+            if (m_stepCallback) {
+                m_stepCallback(currentStepIndex, 100, 0.0, true, true, true);
+            }
+            if (progress) {
+                progress((currentStepIndex + 1) * 100 / totalSteps);
+            }
+            currentStepIndex++;
+        };
+
         // 1.5 Background Normalization Phase (BGE)
         if (runBGE) {
             for (size_t k = 0; k < batchNames.size(); ++k) {
@@ -990,7 +1266,6 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 int rows = config.count("bge_grid_rows") ? std::stoi(config.at("bge_grid_rows")) : 10;
                 int gridSize = std::max(cols, rows);
 
-                BackgroundExtractionAlgorithm bge;
                 std::map<std::string, std::string> bgeConfig = {
                     {"input_name", name},
                     {"output_name", bgeBatchName},
@@ -1005,12 +1280,54 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                     {"normalize", "true"},
                     {"ref_frame_index", std::to_string(bestFrameIdx)}
                 };
-                
-                Logger::info("Preprocessing", QString("Running Background Normalization on batch '%1'...").arg(QString::fromStdString(name)));
-                runStep(bge, bgeConfig, [&]() {
+
+                auto inBatch = std::get<ImageBatchPtr>(workspace.getElement(name));
+                bool canCacheBge = useCache && !outDir.empty() && inBatch && inBatch->count() > 0 && !inBatch->frameFilepath(0).empty();
+                // Strip outPrefix so different workflow variants (e.g. drizzle vs interpolate) share the BGE cache
+                std::string stage2Prefix = (config.count("out_prefix") && !config.at("out_prefix").empty())
+                    ? (config.at("out_prefix") + "_")
+                    : "";
+                std::string bgeBaseKey = name;
+                if (!stage2Prefix.empty() && bgeBaseKey.rfind(stage2Prefix, 0) == 0) {
+                    bgeBaseKey = bgeBaseKey.substr(stage2Prefix.size());
+                }
+                std::string bgeStageDir = StageCache::stageDir(outDir, "bge_" + bgeBaseKey);
+                std::string bgeFp = canCacheBge ? StageCache::computeFingerprint("bge", batchInputSignatures(inBatch, true), {
+                    {"order", bgeConfig["order"]},
+                    {"grid_size", bgeConfig["grid_size"]},
+                    {"method", bgeConfig["method"]},
+                    {"rbf_smoothing", bgeConfig["rbf_smoothing"]},
+                    {"auto_exclude", bgeConfig["auto_exclude"]},
+                    {"max_deviation", bgeConfig["max_deviation"]},
+                    {"max_structure", bgeConfig["max_structure"]},
+                    {"normalize", bgeConfig["normalize"]},
+                    {"ref_frame_index", bgeConfig["ref_frame_index"]}
+                }) : "";
+
+                std::vector<CachedFrameEntry> cachedEntries;
+                if (canCacheBge && StageCache::loadBatchManifest(bgeStageDir, bgeFp, cachedEntries, true)) {
+                    Logger::info("Preprocessing", QString("Cache hit for Background Normalization (%1 frames) in %2")
+                                 .arg(cachedEntries.size()).arg(QString::fromStdString(bgeStageDir)));
+                    workspace.registerElement(bgeBatchName, buildBatchFromCache(cachedEntries), false);
                     currentBatchNames[k] = bgeBatchName;
                     batchRegs[k].name = bgeBatchName;
-                });
+                    markStepCachedStage2();
+                } else {
+                    if (canCacheBge) {
+                        StageCache::resetStageDir(bgeStageDir);
+                        bgeConfig["output_dir"] = bgeStageDir;
+                    }
+                    BackgroundExtractionAlgorithm bge;
+                    Logger::info("Preprocessing", QString("Running Background Normalization on batch '%1'...").arg(QString::fromStdString(name)));
+                    runStep(bge, bgeConfig, [&]() {
+                        if (canCacheBge && workspace.contains(bgeBatchName)) {
+                            StageCache::saveBatchManifest(bgeStageDir, "bge", bgeFp,
+                                std::get<ImageBatchPtr>(workspace.getElement(bgeBatchName)), false);
+                        }
+                        currentBatchNames[k] = bgeBatchName;
+                        batchRegs[k].name = bgeBatchName;
+                    });
+                }
             }
         }
 
@@ -1027,9 +1344,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
             }
 
             std::string alignedBatchName = name + "_aligned";
-            Logger::info("Preprocessing", QString("Aligning light frames to reference for batch %1...").arg(QString::fromStdString(name)));
-
-            std::string interpMethod = config.count("interpolation_method") ? config.at("interpolation_method") : "bilinear";
+            std::string interpMethod = config.count("interpolation_method") ? config.at("interpolation_method") : "drizzle";
             std::map<std::string, std::string> alignConfig = {
                 {"input_name", name},
                 {"output_name", alignedBatchName},
@@ -1041,17 +1356,59 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 {"evict_cache", "true"}
             };
             if (hasCustomRef) {
-                alignConfig["ref_dx"] = std::to_string(globalRefDx);
-                alignConfig["ref_dy"] = std::to_string(globalRefDy);
-                alignConfig["ref_theta"] = std::to_string(globalRefTheta);
+                alignConfig["ref_dx"] = QString::number(globalRefDx, 'g', 17).toStdString();
+                alignConfig["ref_dy"] = QString::number(globalRefDy, 'g', 17).toStdString();
+                alignConfig["ref_theta"] = QString::number(globalRefTheta, 'g', 17).toStdString();
             }
 
-            AlignAlgorithm aligner;
-            runStep(aligner, alignConfig, [&]() {
-                if (keepIntermediate) {
-                    relocateBatchFiles(workspace, alignedBatchName, "light_align", outDir, true);
+            auto alignInBatch = std::get<ImageBatchPtr>(workspace.getElement(name));
+            bool canCacheAlign = useCache && !outDir.empty() && alignInBatch && alignInBatch->count() > 0 && !alignInBatch->frameFilepath(0).empty();
+            std::string stage2Prefix = (config.count("out_prefix") && !config.at("out_prefix").empty())
+                ? (config.at("out_prefix") + "_")
+                : "";
+            std::string alignBaseKey = origName;
+            if (!stage2Prefix.empty() && alignBaseKey.rfind(stage2Prefix, 0) == 0) {
+                alignBaseKey = alignBaseKey.substr(stage2Prefix.size());
+            }
+            std::string alignStageDir = StageCache::stageDir(outDir, "align_" + alignBaseKey + "_" + interpMethod);
+            std::map<std::string, std::string> alignFpParams = {
+                {"drizzle_scale", alignConfig["drizzle_scale"]},
+                {"reference_mode", alignConfig["reference_mode"]},
+                {"interpolation_method", alignConfig["interpolation_method"]},
+                {"drop_shrink", alignConfig["drop_shrink"]}
+            };
+            if (hasCustomRef) {
+                alignFpParams["ref_dx"] = alignConfig["ref_dx"];
+                alignFpParams["ref_dy"] = alignConfig["ref_dy"];
+                alignFpParams["ref_theta"] = alignConfig["ref_theta"];
+            }
+            std::string alignFp = canCacheAlign
+                ? StageCache::computeFingerprint("align", batchInputSignatures(alignInBatch, true), alignFpParams)
+                : "";
+
+            std::vector<CachedFrameEntry> cachedAlignEntries;
+            if (canCacheAlign && StageCache::loadBatchManifest(alignStageDir, alignFp, cachedAlignEntries, true)) {
+                Logger::info("Preprocessing", QString("Cache hit for Alignment (%1 frames) in %2")
+                             .arg(cachedAlignEntries.size()).arg(QString::fromStdString(alignStageDir)));
+                workspace.registerElement(alignedBatchName, buildBatchFromCache(cachedAlignEntries), false);
+                markStepCachedStage2();
+            } else {
+                Logger::info("Preprocessing", QString("Aligning light frames to reference for batch %1...").arg(QString::fromStdString(name)));
+                if (canCacheAlign) {
+                    StageCache::resetStageDir(alignStageDir);
+                    alignConfig["output_dir"] = alignStageDir;
                 }
-            });
+                AlignAlgorithm aligner;
+                runStep(aligner, alignConfig, [&]() {
+                    if (canCacheAlign && workspace.contains(alignedBatchName)) {
+                        StageCache::saveBatchManifest(alignStageDir, "align", alignFp,
+                            std::get<ImageBatchPtr>(workspace.getElement(alignedBatchName)), false);
+                    }
+                    if (keepIntermediate) {
+                        relocateBatchFiles(workspace, alignedBatchName, "light_align", outDir, !canCacheAlign);
+                    }
+                });
+            }
 
             std::vector<ImageOperations::FrameTransformInfo> batchFrames;
             std::string sourceBatchName = workspace.contains(alignedBatchName) ? alignedBatchName : (workspace.contains(name) ? name : "");
@@ -1157,7 +1514,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
         bool correctPedestal = config.count("correct_pedestal") ? (config.at("correct_pedestal") == "true") : false;
         bool clampMax = config.count("clamp_max") ? (config.at("clamp_max") == "true") : false;
         bool platesolveStacks = config.count("platesolve_stacks") ? (config.at("platesolve_stacks") == "true") : false;
-        std::string autocropInterpMethod = config.count("interpolation_method") ? config.at("interpolation_method") : "bilinear";
+        std::string autocropInterpMethod = config.count("interpolation_method") ? config.at("interpolation_method") : "drizzle";
 
         auto toWorkspaceElement = [](const ImageVariant& var) -> WorkspaceElement {
             if (std::holds_alternative<GrayscaleImagePtr>(var)) {
@@ -1494,8 +1851,10 @@ std::vector<std::string> PreprocessingPipeline::getPlannedSteps(const std::map<s
             for (const auto& g : groups) {
                 if (g.binningX != firstBinX || g.binningY != firstBinY) hasMultipleBinnings = true;
                 if (g.width != firstW || g.height != firstH) hasMultipleResolutions = true;
-                allGains.insert(g.gain);
-                filterGains[g.filter].insert(g.gain);
+                if (g.hasGain) {
+                    allGains.insert(g.gain);
+                    filterGains[g.filter].insert(g.gain);
+                }
             }
             hasMultipleGains = (allGains.size() > 1);
         }
@@ -1524,7 +1883,7 @@ std::vector<std::string> PreprocessingPipeline::getPlannedSteps(const std::map<s
                 showGain = hasMultipleGains;
             }
             
-            if (showGain) {
+            if (g.hasGain && showGain) {
                 if (!key.empty()) key += "_";
                 key += "g" + std::to_string(static_cast<int>(g.gain));
             }
@@ -1614,7 +1973,7 @@ std::vector<std::string> PreprocessingPipeline::getPlannedSteps(const std::map<s
         bool correctPedestal = config.count("correct_pedestal") ? (config.at("correct_pedestal") == "true") : false;
         bool clampMax = config.count("clamp_max") ? (config.at("clamp_max") == "true") : false;
         bool platesolveStacks = config.count("platesolve_stacks") ? (config.at("platesolve_stacks") == "true") : false;
-        std::string autocropInterpMethod = config.count("interpolation_method") ? config.at("interpolation_method") : "bilinear";
+        std::string autocropInterpMethod = config.count("interpolation_method") ? config.at("interpolation_method") : "drizzle";
 
         for (const auto& filter : filters) {
             steps.push_back("Align " + filter + " Frames");

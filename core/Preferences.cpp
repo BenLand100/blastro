@@ -19,6 +19,7 @@
 #include "Preferences.h"
 #include <QSettings>
 #include <QDir>
+#include <QFileInfo>
 #include <QStandardPaths>
 #include <thread>
 
@@ -41,7 +42,7 @@ Preferences::Preferences() {
     m_pclPreloadLibDir = false;
     m_pclTensorflowDownloadUrl = "https://download.starnetastro.com/pixinsight/legacy/tensorflow-runtime/pixinsight_tensorflow_runtime_linux_TF_x64.zip";
     m_temporaryFolder = "/tmp";
-    m_processFolderName = "process";
+    m_processFolderName = "{workdir}/process";
     
     // Default thread count to hardware concurrency
     unsigned int cores = std::thread::hardware_concurrency();
@@ -57,6 +58,12 @@ Preferences::Preferences() {
     m_apassBackupUrl = "https://tapvizier.u-strasbg.fr/TAPVizieR/tap/sync";
     m_gaiaPrimaryUrl = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
     m_gaiaBackupUrl = "https://tapvizier.u-strasbg.fr/TAPVizieR/tap/sync";
+
+    m_sirilAstrometryCatalogFolder = "";
+    m_sirilSpccCatalogFolder = "";
+    m_sirilSpccDatabaseFolder = "";
+    m_sirilRemotePrimaryUrl = "https://zenodo.org/api/records/17988559/files/siril_cat1_healpix8_xpsamp_{chunk}.dat/content";
+    m_sirilRemoteBackupUrl = "https://huggingface.co/datasets/siril-spcc/gaia/resolve/main/siril_cat1_healpix8_xpsamp_{chunk}.dat";
     
     load();
 }
@@ -129,6 +136,25 @@ std::string Preferences::getProcessFolderName() const {
 void Preferences::setProcessFolderName(const std::string& name) {
     std::lock_guard<std::mutex> lock(m_mutex);
     m_processFolderName = name;
+}
+
+std::string Preferences::expandProcessDirTemplate(const std::string& tmpl, const std::string& workdir) {
+    QString baseDir = workdir.empty() ? QDir::currentPath() : QDir::cleanPath(QString::fromStdString(workdir));
+    QString raw = QString::fromStdString(tmpl).trimmed();
+    if (raw.isEmpty()) {
+        raw = "{workdir}/process";
+    }
+    raw.replace("{workdir}", baseDir);
+    QFileInfo fi(raw);
+    if (fi.isAbsolute()) {
+        return QDir::cleanPath(raw).toStdString();
+    }
+    return QDir::cleanPath(QDir(baseDir).filePath(raw)).toStdString();
+}
+
+std::string Preferences::resolveProcessDir(const std::string& workdir) const {
+    std::string tmpl = getProcessFolderName();
+    return expandProcessDirTemplate(tmpl, workdir);
 }
 
 int Preferences::getThreadCount() const {
@@ -241,6 +267,56 @@ void Preferences::setGaiaBackupUrl(const std::string& url) {
     m_gaiaBackupUrl = url;
 }
 
+std::string Preferences::getSirilAstrometryCatalogFolder() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_sirilAstrometryCatalogFolder;
+}
+
+void Preferences::setSirilAstrometryCatalogFolder(const std::string& path) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_sirilAstrometryCatalogFolder = path;
+}
+
+std::string Preferences::getSirilSpccCatalogFolder() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_sirilSpccCatalogFolder;
+}
+
+void Preferences::setSirilSpccCatalogFolder(const std::string& path) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_sirilSpccCatalogFolder = path;
+}
+
+std::string Preferences::getSirilSpccDatabaseFolder() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_sirilSpccDatabaseFolder;
+}
+
+void Preferences::setSirilSpccDatabaseFolder(const std::string& path) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_sirilSpccDatabaseFolder = path;
+}
+
+std::string Preferences::getSirilRemotePrimaryUrl() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_sirilRemotePrimaryUrl;
+}
+
+void Preferences::setSirilRemotePrimaryUrl(const std::string& url) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_sirilRemotePrimaryUrl = url;
+}
+
+std::string Preferences::getSirilRemoteBackupUrl() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_sirilRemoteBackupUrl;
+}
+
+void Preferences::setSirilRemoteBackupUrl(const std::string& url) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_sirilRemoteBackupUrl = url;
+}
+
 void Preferences::load() {
     std::lock_guard<std::mutex> lock(m_mutex);
     QSettings settings("BLastro", "BLastro");
@@ -261,6 +337,12 @@ void Preferences::load() {
     m_apassBackupUrl = settings.value("Preferences/ApassBackupUrl", QString::fromStdString(m_apassBackupUrl)).toString().toStdString();
     m_gaiaPrimaryUrl = settings.value("Preferences/GaiaPrimaryUrl", QString::fromStdString(m_gaiaPrimaryUrl)).toString().toStdString();
     m_gaiaBackupUrl = settings.value("Preferences/GaiaBackupUrl", QString::fromStdString(m_gaiaBackupUrl)).toString().toStdString();
+
+    m_sirilAstrometryCatalogFolder = settings.value("Preferences/SirilAstrometryCatalogFolder", QString::fromStdString(m_sirilAstrometryCatalogFolder)).toString().toStdString();
+    m_sirilSpccCatalogFolder = settings.value("Preferences/SirilSpccCatalogFolder", QString::fromStdString(m_sirilSpccCatalogFolder)).toString().toStdString();
+    m_sirilSpccDatabaseFolder = settings.value("Preferences/SirilSpccDatabaseFolder", QString::fromStdString(m_sirilSpccDatabaseFolder)).toString().toStdString();
+    m_sirilRemotePrimaryUrl = settings.value("Preferences/SirilRemotePrimaryUrl", QString::fromStdString(m_sirilRemotePrimaryUrl)).toString().toStdString();
+    m_sirilRemoteBackupUrl = settings.value("Preferences/SirilRemoteBackupUrl", QString::fromStdString(m_sirilRemoteBackupUrl)).toString().toStdString();
 
     m_astapBinaryPath = settings.value("astrometry/astap_binary", QString::fromStdString(m_astapBinaryPath)).toString().toStdString();
     m_solveFieldBinaryPath = settings.value("astrometry/solve_field_binary", QString::fromStdString(m_solveFieldBinaryPath)).toString().toStdString();
@@ -296,6 +378,12 @@ void Preferences::save() {
     settings.setValue("Preferences/ApassBackupUrl", QString::fromStdString(m_apassBackupUrl));
     settings.setValue("Preferences/GaiaPrimaryUrl", QString::fromStdString(m_gaiaPrimaryUrl));
     settings.setValue("Preferences/GaiaBackupUrl", QString::fromStdString(m_gaiaBackupUrl));
+
+    settings.setValue("Preferences/SirilAstrometryCatalogFolder", QString::fromStdString(m_sirilAstrometryCatalogFolder));
+    settings.setValue("Preferences/SirilSpccCatalogFolder", QString::fromStdString(m_sirilSpccCatalogFolder));
+    settings.setValue("Preferences/SirilSpccDatabaseFolder", QString::fromStdString(m_sirilSpccDatabaseFolder));
+    settings.setValue("Preferences/SirilRemotePrimaryUrl", QString::fromStdString(m_sirilRemotePrimaryUrl));
+    settings.setValue("Preferences/SirilRemoteBackupUrl", QString::fromStdString(m_sirilRemoteBackupUrl));
 
     QVariantList reposList;
     for (const auto& r : m_updateRepositories) {

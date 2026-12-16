@@ -93,6 +93,29 @@ Open **Algorithms -> Color Calibration** to neutralize sky background offsets an
   - Direct sliders and spinboxes for per-channel shifts and scale gains, with **Sample Background Neutralization** and **Reset Gains to 1.0** shortcuts.
 - **Live Preview**: Toggle **Live Preview** to inspect calibration adjustments in the viewport before applying.
 
+### Downloading & Configuring Local Siril Catalogs (Optional)
+
+To avoid VizieR TAP rate limits and prepare local Gaia DR3 / SPCC datasets (licensed under **GPLv3** packaging with **ESA Gaia DR3** open astronomical data), BLastro provides [`tools/download_siril_data.py`](../tools/download_siril_data.py):
+
+```bash
+# Download all three datasets, extract .dat.bz2 files, and update ~/.config/BLastro/BLastro.conf
+./tools/download_siril_data.py --dest /path/to/SirilData --write-config
+```
+
+This creates three subdirectories under your chosen root folder:
+
+| Subdirectory | Dataset | Upstream Source | Approx. Size |
+| :--- | :--- | :--- | :--- |
+| `astrometry/` | Siril Gaia DR3 Astrometry Catalogue (`siril_cat_healpix8_astro.dat`) | Zenodo [`14692304`](https://zenodo.org/records/14692304) | ~1.06 GB compressed |
+| `spcc_catalog/` | Siril Gaia DR3 Spectrophotometric XP Catalogue (48 HEALPix `.dat` chunks) | Zenodo [`14697692`](https://zenodo.org/records/14697692) (latest [`14738271`](https://zenodo.org/records/14738271)) or uncompressed [`17988559`](https://zenodo.org/records/17988559) | ~9.83 GB compressed / ~20 GB unpacked |
+| `spcc_database/` | Siril SPCC Sensor QE, Filter Transmission & White-Ref JSONs | GitLab [`free-astro/siril-spcc-database`](https://gitlab.com/free-astro/siril-spcc-database) | < 5 MB |
+
+To configure or change these paths in the GUI, open **File -> Preferences -> Catalogs** and set:
+- **Astrometry Catalog Folder** (`Preferences/SirilAstrometryCatalogFolder`)
+- **SPCC XP Catalog Folder** (`Preferences/SirilSpccCatalogFolder`)
+- **SPCC Sensor/Filter DB Folder** (`Preferences/SirilSpccDatabaseFolder`)
+- **Remote Range Primary / Backup URLs** (`Preferences/SirilRemotePrimaryUrl`, `Preferences/SirilRemoteBackupUrl`) — used automatically via HTTP `Range` requests when local `.dat` files are not installed, before falling back to legacy VizieR TAP/ASU servers.
+
 ---
 
 ## 7. Astrometry & Platesolving
@@ -111,7 +134,7 @@ Open **Automation -> Preprocessing Wizard** to automate calibration, star detect
 
 - **Supported Formats**: Accepts FITS (`.fits`, `.fit`, `.fts`) and monolithic XISF 1.0 (`.xisf`) files, including pre-built PixInsight WBPP calibration masters (`MasterBias`, `MasterDark`, `MasterFlat`) which are loaded directly without re-stacking.
 - **Stage 1 (Calibration, Star Finding & Registration)**: Matches bias/dark/flat masters to light frames by sensor gain, dimensions, exposure, binning, and filter, then detects stars and registers frames so you can inspect and filter them before stacking.
-- **Stage 2 (Background Normalization, Alignment & Stacking)**: Re-projects reference background sample grids onto target frames, performs single-pass mutual alignment, and stacks with optional additive/multiplicative normalization.
+- **Stage 2 (Background Normalization, Alignment & Stacking)**: Re-projects reference background sample grids onto target frames, performs single-pass mutual alignment (defaulting to **Drizzle** at `1.0×` scale for both mono and OSC), and stacks with optional additive/multiplicative normalization.
 - **Output Controls**:
   - **Open Calibration Stacks / Open Light Masters**: Automatically opens master frames in the workspace upon completion.
   - **Keep Intermediate Files**: Moves calibrated flats, calibrated/debayered lights, and aligned lights into structured subfolders (`flat_calib`, `light_calib`, `light_align`) inside your output directory.
@@ -140,6 +163,8 @@ Open **Automation -> Preprocessing Wizard** to automate calibration, star detect
 | `--run-algo <name>` | Run a built-in algorithm by name (e.g., `Register`, `Stack`). |
 | `--run-pcl <plugin_path>` | Load a PCL module and execute its process on the active image. |
 | `--run-workflow <json>` | Execute an automated end-to-end UI workflow (OSC or MONO) from a JSON spec (see `tests/workflows/`). |
+| `--process-dir <template>` | Override the intermediate/cache directory template (default `{workdir}/process`; `{workdir}` expands to CWD and may be omitted for an absolute path). |
+| `--clean-cache` | Remove cached stage intermediates in `{processDir}/cache` before running. |
 | `--opts <k=v,...>` | Comma-separated `key=value` options for `--run-algo` or `--run-pcl`. |
 | `-e, --exit` | Automatically exit after completing CLI actions. |
 | `-h, --help` / `-v, --version` | Display CLI help or BLastro version. |

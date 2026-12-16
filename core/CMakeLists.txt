@@ -23,6 +23,7 @@ add_library(blastro_core
     PCLBridge.cpp
     PCLStubs.cpp
     TempDirectory.cpp
+    StageCache.cpp
     Preferences.cpp
     Logger.cpp
     ProjectDataSerializer.cpp

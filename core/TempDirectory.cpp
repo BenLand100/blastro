@@ -31,8 +31,8 @@ std::mutex TempDirectory::s_mutex;
 std::string TempDirectory::createTempDir(const std::string& prefix) {
     std::lock_guard<std::mutex> lock(s_mutex);
     
-    // Create base folder from the configured Process Folder Name relative to CWD
-    QString processFolder = QDir::current().filePath(QString::fromStdString(Preferences::instance().getProcessFolderName()));
+    // Create base folder from the resolved Process/Cache Directory template (default "{workdir}/process")
+    QString processFolder = QString::fromStdString(Preferences::instance().resolveProcessDir());
     QDir baseDir(processFolder);
     if (!baseDir.exists()) {
         baseDir.mkpath(".");
@@ -49,6 +49,29 @@ std::string TempDirectory::createTempDir(const std::string& prefix) {
     }
     
     return "";
+}
+
+std::string TempDirectory::ensureDir(const std::string& fullPath) {
+    if (fullPath.empty()) return "";
+    QDir dir(QString::fromStdString(fullPath));
+    if (!dir.exists()) {
+        if (!dir.mkpath(".")) {
+            return "";
+        }
+    }
+    return dir.absolutePath().toStdString();
+}
+
+bool TempDirectory::cleanCacheDir(const std::string& processDir) {
+    QString base = processDir.empty()
+        ? QString::fromStdString(Preferences::instance().resolveProcessDir())
+        : QString::fromStdString(processDir);
+    QDir cacheDir(QDir(base).filePath("cache"));
+    if (!cacheDir.exists()) {
+        return true;
+    }
+    qDebug() << "[TempDirectory] Cleaning stage cache directory:" << cacheDir.absolutePath();
+    return cacheDir.removeRecursively();
 }
 
 void TempDirectory::cleanup() {

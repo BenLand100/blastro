@@ -250,7 +250,9 @@ void CalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
         int count = inputBatch->count();
         Logger::info("Calibration", QString("Calibrating batch of %1 frames...").arg(count));
         
-        std::string tempDir = TempDirectory::createTempDir("calibrated");
+        std::string tempDir = (config.count("output_dir") && !config.at("output_dir").empty())
+            ? TempDirectory::ensureDir(config.at("output_dir"))
+            : TempDirectory::createTempDir("calibrated");
         if (tempDir.empty()) {
             throw std::runtime_error("Failed to create intermediate directory for calibration");
         }

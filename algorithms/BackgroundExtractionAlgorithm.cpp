@@ -134,7 +134,9 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
         Logger::info("BackgroundExtraction", QString("Established %1 sample points on reference frame").arg(refPts.size()));
         inputBatch->clearCache(refFrameIdx);
 
-        std::string tempDir = TempDirectory::createTempDir("bge");
+        std::string tempDir = (config.count("output_dir") && !config.at("output_dir").empty())
+            ? TempDirectory::ensureDir(config.at("output_dir"))
+            : TempDirectory::createTempDir("bge");
         if (tempDir.empty())
             throw std::runtime_error("Failed to create intermediate directory for background extraction");
 

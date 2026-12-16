@@ -19,6 +19,8 @@
 #include "ui/MainWindow.h"
 #include "ui/LogWindow.h"
 #include "core/PCLBridge.h"
+#include "core/Preferences.h"
+#include "core/TempDirectory.h"
 #include <QApplication>
 #include <QIcon>
 #include <QTimer>
@@ -109,6 +111,12 @@ int main(int argc, char* argv[]) {
     QCommandLineOption runWorkflowOption("run-workflow", "Run an automated end-to-end UI workflow from a JSON file.", "workflow_json");
     parser.addOption(runWorkflowOption);
 
+    QCommandLineOption processDirOption("process-dir", "Intermediate/cache directory template (default: {workdir}/process).", "path_template");
+    parser.addOption(processDirOption);
+
+    QCommandLineOption cleanCacheOption("clean-cache", "Clear cached stage intermediates in the resolved process directory before running.");
+    parser.addOption(cleanCacheOption);
+
     QCommandLineOption testRegisterOption("test-register", "Run a registration test on a cube.", "cube_path");
     parser.addOption(testRegisterOption);
 
@@ -121,6 +129,13 @@ int main(int argc, char* argv[]) {
     parser.addPositionalArgument("images", "Image files to load on startup.", "[images...]");
 
     parser.process(app);
+
+    if (parser.isSet(processDirOption)) {
+        blastro::Preferences::instance().setProcessFolderName(parser.value(processDirOption).trimmed().toStdString());
+    }
+    if (parser.isSet(cleanCacheOption)) {
+        blastro::TempDirectory::cleanCacheDir();
+    }
 
     blastro::StartupOptions startupOpts;
     startupOpts.noRestore = parser.isSet(noRestoreOption);

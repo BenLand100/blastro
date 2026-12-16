@@ -25,10 +25,17 @@ namespace blastro {
 
 class TempDirectory {
 public:
-    // Returns the path to a newly created unique temporary subdirectory inside the workspace-relative .blastro_temp/ folder.
+    // Returns the path to a newly created unique subdirectory inside the resolved process/cache folder.
     static std::string createTempDir(const std::string& prefix);
-    
-    // Cleans up all registered temporary directories and their contents.
+
+    // Ensures a deterministic directory exists (creating parent directories if needed).
+    static std::string ensureDir(const std::string& fullPath);
+
+    // Explicitly removes the persistent stage cache folder ({processDir}/cache).
+    // Returns true if removed or already absent.
+    static bool cleanCacheDir(const std::string& processDir = "");
+
+    // Cleans up all registered temporary directories and their contents (used only on explicit request / tests).
     static void cleanup();
 
     // Splits off extension, adds suffix, and re-appends extension

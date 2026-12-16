@@ -224,8 +224,10 @@ void DebayerAlgorithm::execute(WorkspaceRegistry& workspace,
         auto inputBatch = std::get<ImageBatchPtr>(inputElem);
         int count = inputBatch->count();
 
-        // 1. Create a unique temporary directory to save debayered files
-        std::string tempDir = TempDirectory::createTempDir("debayered");
+        // 1. Use deterministic output_dir if provided, otherwise create a new intermediate directory
+        std::string tempDir = (config.count("output_dir") && !config.at("output_dir").empty())
+            ? TempDirectory::ensureDir(config.at("output_dir"))
+            : TempDirectory::createTempDir("debayered");
         if (tempDir.empty()) {
             throw std::runtime_error("Failed to create temporary directory for debayered frames");
         }
