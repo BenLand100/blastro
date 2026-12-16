@@ -1,0 +1,1048 @@
+/*
+ * BLastro - Astronomical Image Processing Software
+ * Copyright (C) 2026 Benjamin Land
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+
+#include "tests/TestCommon.h"
+#include "algorithms/StarFinder.h"
+#include "algorithms/ImageOperations.h"
+#include "algorithms/ConstellationMatcher.h"
+#include "algorithms/StackingAlgorithm.h"
+#include "algorithms/CalibrationAlgorithm.h"
+#include "algorithms/RegisterAlgorithm.h"
+#include "algorithms/StarFindingAlgorithm.h"
+#include "algorithms/AlignAlgorithm.h"
+#include "algorithms/BackgroundExtractionAlgorithm.h"
+#include "algorithms/StretchingAlgorithm.h"
+#include "algorithms/PreprocessingPipeline.h"
+#include "algorithms/PlatesolveAlgorithm.h"
+#include "algorithms/PixelMathAlgorithm.h"
+#include "algorithms/ColorCalibrationAlgorithm.h"
+#include "algorithms/SirilCatalogReader.h"
+#include "core/WorkspaceRegistry.h"
+#include "core/ImageBatch.h"
+#include "core/GrayscaleImage.h"
+#include "core/RGBImage.h"
+#include "core/ImageBuffer.h"
+#include "core/TempDirectory.h"
+#include "core/StageCache.h"
+#include "core/Preferences.h"
+#include "io/FitsIO.h"
+#include "io/XisfIO.h"
+#include "io/ImageReader.h"
+#include <QUuid>
+#include <QtEndian>
+#include <limits>
+#include <memory>
+#include <random>
+#include <fstream>
+
+using namespace blastro;
+
+void testPreprocessingPipeline() {
+    std::cout << "Running Preprocessing Pipeline Integration Test..." << std::endl;
+
+    std::string tempDir = TempDirectory::createTempDir("preprocessing_test");
+    assert(!tempDir.empty() && "Failed to create temp directory");
+
+    std::string biasFile = tempDir + "/bias_001.fits";
+    std::string darkFile = tempDir + "/dark_001.fits";
+    std::string flatFile = tempDir + "/flat_001.fits";
+    std::string lightFile1 = tempDir + "/light_001.fits";
+    std::string lightFile2 = tempDir + "/light_002.fits";
+
+    createDummyFitsWithHeader(biasFile, "BIAS", 0.0, "None", false);
+    createDummyFitsWithHeader(darkFile, "DARK", 10.0, "None", false);
+    createDummyFitsWithHeader(flatFile, "FLAT", 2.0, "Ha", false);
+    createDummyFitsWithHeader(lightFile1, "LIGHT", 10.0, "Ha", true);
+    createDummyFitsWithHeader(lightFile2, "LIGHT", 10.0, "Ha", true);
+
+    WorkspaceRegistry workspace;
+
+    PreprocessingPipeline pipeline;
+    std::map<std::string, std::string> config = {
+        {"stage", "calibrate_register"},
+        {"strict_dark", "false"},
+        {"exp_tolerance", "0.5"},
+        {"debayer", "false"},
+        {"out_dir", tempDir},
+        {"bias_files", biasFile},
+        {"dark_files", darkFile},
+        {"flat_files", flatFile},
+        {"light_files", lightFile1 + ";" + lightFile2},
+        {"keep_intermediate", "true"}
+    };
+
+    pipeline.execute(workspace, config);
+
+    std::string batchName = "preprocessed_lights_Ha";
+    assert(workspace.contains(batchName) && "Registered lights batch not found in workspace");
+
+    auto batch = std::get<ImageBatchPtr>(workspace.getElement(batchName));
+    assert(batch->count() == 2 && "Light batch frame count is incorrect");
+
+    batch->setFrameSelected(0, true);
+    batch->setFrameSelected(1, true);
+
+    FrameMetadata meta1, meta2;
+    meta1.registered = true;
+    meta1.dx = 0.0; meta1.dy = 0.0; meta1.theta = 0.0;
+    meta1.starCount = 10;
+    meta1.snr = 20.0;
+    batch->setFrameMetadata(0, meta1);
+
+    meta2.registered = true;
+    meta2.dx = 1.0; meta2.dy = 0.0; meta2.theta = 0.0;
+    meta2.starCount = 8;
+    meta2.snr = 15.0;
+    batch->setFrameMetadata(1, meta2);
+
+    std::map<std::string, std::string> configAlign = {
+        {"stage", "align_stack"},
+        {"registered_light_batch_name", batchName},
+        {"drizzle_scale", "1.0"},
+        {"keep_intermediate", "true"},
+        {"out_dir", tempDir}
+    };
+
+    pipeline.execute(workspace, configAlign);
+
+    std::string finalMaster = batchName + "_stacked";
+    assert(workspace.contains(finalMaster) && "Final master stacked image not found in workspace");
+
+    std::cout << "[+] Preprocessing Pipeline Integration Test PASSED." << std::endl << std::endl;
+
+    QDir(QString::fromStdString(tempDir)).removeRecursively();
+}
+
+
+void testPreprocessingCalibrationSelection() {
+    std::cout << "Running Preprocessing Calibration Selection Test..." << std::endl;
+
+    std::string tempDir = TempDirectory::createTempDir("selection_test");
+    assert(!tempDir.empty() && "Failed to create temp directory");
+
+    std::string biasFile = tempDir + "/bias_001.fits";
+    std::string darkFile10s = tempDir + "/dark_10s.fits";
+    std::string darkFile2s = tempDir + "/dark_2s.fits";
+    std::string flatFile = tempDir + "/flat_001.fits";
+    std::string lightFile = tempDir + "/light_001.fits";
+
+    createDummyFitsWithHeader(biasFile, "BIAS", 0.0, "None", false);
+    createDummyFitsWithHeader(darkFile10s, "DARK", 10.0, "None", false);
+    createDummyFitsWithHeader(darkFile2s, "DARK", 2.0, "None", false);
+    createDummyFitsWithHeader(flatFile, "FLAT", 2.0, "Ha", false);
+    createDummyFitsWithHeader(lightFile, "LIGHT", 10.0, "Ha", true);
+
+    // Scenario 1: strict_dark = false (loose matching)
+    // Flat (2.0s) should match 2s dark (which is <= 2s + tolerance).
+    // Light (10.0s) should match 10s dark (which is <= 10s + tolerance).
+    {
+        WorkspaceRegistry workspace;
+        PreprocessingPipeline pipeline;
+        std::map<std::string, std::string> config = {
+            {"stage", "calibrate_register"},
+            {"strict_dark", "false"},
+            {"exp_tolerance", "0.5"},
+            {"debayer", "false"},
+            {"out_dir", tempDir},
+            {"bias_files", biasFile},
+            {"dark_files", darkFile10s + ";" + darkFile2s},
+            {"flat_files", flatFile},
+            {"light_files", lightFile},
+            {"keep_intermediate", "true"}
+        };
+        pipeline.execute(workspace, config);
+        
+        assert(workspace.contains("master_bias"));
+        assert(workspace.contains("master_dark_10s"));
+        assert(workspace.contains("master_dark_2s"));
+    }
+
+    // Scenario 2: strict_dark = true
+    // When strict_dark is true, flat (2s) should match 2s dark strictly.
+    // If we only provide 10s dark and bias:
+    // Flat (2s) should match bias (since 10s dark does not match 2s flat).
+    // Light (10s) should match 10s dark.
+    {
+        WorkspaceRegistry workspace;
+        PreprocessingPipeline pipeline;
+        std::map<std::string, std::string> config = {
+            {"stage", "calibrate_register"},
+            {"strict_dark", "true"},
+            {"exp_tolerance", "0.5"},
+            {"debayer", "false"},
+            {"out_dir", tempDir},
+            {"bias_files", biasFile},
+            {"dark_files", darkFile10s},
+            {"flat_files", flatFile},
+            {"light_files", lightFile},
+            {"keep_intermediate", "true"}
+        };
+        pipeline.execute(workspace, config);
+        
+        assert(workspace.contains("master_bias"));
+        assert(workspace.contains("master_dark_10s"));
+    }
+
+    // Scenario 3: Loose flat gain matching
+    // Flat has gain 300.0. Light has gain 100.0.
+    // They should still match and complete calibration.
+    {
+        std::string flatFile300g = tempDir + "/flat_300g.fits";
+        createDummyFitsWithHeader(flatFile300g, "FLAT", 2.0, "Ha", false, 300.0);
+
+        WorkspaceRegistry workspace;
+        PreprocessingPipeline pipeline;
+        std::map<std::string, std::string> config = {
+            {"stage", "calibrate_register"},
+            {"strict_dark", "false"},
+            {"exp_tolerance", "0.5"},
+            {"debayer", "false"},
+            {"out_dir", tempDir},
+            {"bias_files", biasFile},
+            {"dark_files", darkFile10s},
+            {"flat_files", flatFile300g},
+            {"light_files", lightFile},
+            {"keep_intermediate", "true"}
+        };
+        pipeline.execute(workspace, config);
+
+        assert(workspace.contains("master_flat_g300_Ha"));
+        assert(workspace.contains("preprocessed_lights_Ha"));
+    }
+
+    // Scenario 4: Sub-second pre-built Master Darks with missing/0 gain + gain-100 flats & lights
+    // Verifies:
+    //  - Pre-built master darks (0.1s, 0.2s, 0.8s) are NOT merged even when exp_tolerance=0.5
+    //  - Sub-second dark keys do not collide (100ms, 200ms, 800ms)
+    //  - Gain-agnostic dark fallback matches gain-0 master darks to gain-100 flats & lights
+    //  - Each flat gets its exact time-matched dark (0.1s -> 0.1s, 0.2s -> 0.2s)
+    //  - Each light (120s) gets its filter-matched flat and the longest dark (0.8s)
+    {
+        std::string subDir = tempDir + "/subsec_test";
+        QDir().mkpath(QString::fromStdString(subDir));
+
+        std::string md01 = subDir + "/masterDark_0.1s.fits";
+        std::string md02 = subDir + "/masterDark_0.2s.fits";
+        std::string md08 = subDir + "/masterDark_0.8s.fits";
+        std::string flatG = subDir + "/flat_G_0.1s.fits";
+        std::string flatB = subDir + "/flat_B_0.2s.fits";
+        std::string lightG = subDir + "/light_G_120s.fits";
+
+        createDummyFitsWithHeader(md01, "Master Dark", 0.10, "None", false, -1.0, 0.01f);
+        createDummyFitsWithHeader(md02, "Master Dark", 0.20, "None", false, -1.0, 0.02f);
+        createDummyFitsWithHeader(md08, "Master Dark", 0.80, "None", false, -1.0, 0.08f);
+        createDummyFitsWithHeader(flatG, "FLAT", 0.10, "G", false, 100.0, 0.51f);
+        createDummyFitsWithHeader(flatB, "FLAT", 0.20, "B", false, 100.0, 0.52f);
+        createDummyFitsWithHeader(lightG, "LIGHT", 120.0, "G", true, 100.0, 0.58f);
+
+        WorkspaceRegistry workspace;
+        PreprocessingPipeline pipeline;
+        std::map<std::string, std::string> config = {
+            {"stage", "calibrate_register"},
+            {"strict_dark", "false"},
+            {"exp_tolerance", "0.5"},
+            {"debayer", "false"},
+            {"out_dir", subDir},
+            {"dark_files", md01 + ";" + md02 + ";" + md08},
+            {"flat_files", flatG + ";" + flatB},
+            {"light_files", lightG},
+            {"keep_intermediate", "true"}
+        };
+        pipeline.execute(workspace, config);
+
+        assert(workspace.contains("master_dark_100ms"));
+        assert(workspace.contains("master_dark_200ms"));
+        assert(workspace.contains("master_dark_800ms"));
+        assert(!workspace.contains("master_dark_g0_100ms"));
+        assert(workspace.contains("master_flat_G"));
+        assert(workspace.contains("master_flat_B"));
+
+        // Verify flat G subtracted 0.1s dark (0.51 - 0.01 = 0.50)
+        auto mfG = std::get<GrayscaleImagePtr>(workspace.getElement("master_flat_G"));
+        assert(std::abs(mfG->buffer()->data()[0] - 0.50f) < 1e-4f && "Flat G did not subtract 0.1s dark");
+
+        // Verify flat B subtracted 0.2s dark (0.52 - 0.02 = 0.50)
+        auto mfB = std::get<GrayscaleImagePtr>(workspace.getElement("master_flat_B"));
+        assert(std::abs(mfB->buffer()->data()[0] - 0.50f) < 1e-4f && "Flat B did not subtract 0.2s dark");
+
+        // Verify light G subtracted 0.8s (longest) dark (0.58 - 0.08 = 0.50, divided by unit-normalized flat)
+        auto batchG = std::get<ImageBatchPtr>(workspace.getElement("preprocessed_lights_G"));
+        auto calLightG = std::get<GrayscaleImagePtr>(batchG->getImage(0));
+        assert(std::abs(calLightG->buffer()->data()[0] - 0.50f) < 1e-4f && "Light G did not subtract 0.8s longest dark");
+    }
+
+    std::cout << "[+] Preprocessing Calibration Selection Test PASSED." << std::endl << std::endl;
+    QDir(QString::fromStdString(tempDir)).removeRecursively();
+}
+
+
+void testPreprocessingPostprocessing() {
+    std::cout << "Running Preprocessing Pipeline Postprocessing Test..." << std::endl;
+
+    std::string tempDir = TempDirectory::createTempDir("postprocess_test");
+    WorkspaceRegistry workspace;
+
+    auto img1 = std::make_shared<GrayscaleImage>(64, 64);
+    auto img2 = std::make_shared<GrayscaleImage>(64, 64);
+
+    img1->buffer()->data()[0] = -0.25f;
+    img1->buffer()->data()[1] = 1.50f;
+    img1->buffer()->data()[2] = 0.50f;
+    img1->metadata().fitsKeywords["CRVAL1"] = "188.736";
+    img1->metadata().fitsKeywords["CRVAL2"] = "45.241";
+    img1->metadata().fitsKeywords["FOCALLEN"] = "850.0";
+    img1->metadata().fitsKeywords["XPIXSZ"] = "3.76";
+
+    img2->buffer()->data()[0] = 0.10f;
+    img2->buffer()->data()[1] = 0.80f;
+
+    std::string fits1 = tempDir + "/light_001.fits";
+    std::string fits2 = tempDir + "/light_002.fits";
+    FitsIO fits;
+    fits.writeImage(fits1, ImageVariant{img1});
+    fits.writeImage(fits2, ImageVariant{img2});
+
+    FitsHeaderInfo sampledInfo;
+    bool readOk = FitsIO::readHeaderInfo(fits1, sampledInfo);
+    assert(readOk && "readHeaderInfo failed on written FITS");
+    assert(sampledInfo.hasRaDec && std::abs(sampledInfo.raHint - 188.736) < 0.001 && std::abs(sampledInfo.decHint - 45.241) < 0.001);
+    assert(std::abs(sampledInfo.focalLength - 850.0) < 0.1);
+    assert(std::abs(sampledInfo.pixelSize - 3.76) < 0.01);
+
+    std::vector<std::string> paths = {fits1, fits2};
+    auto batch = fits.readBatch(paths);
+    FrameMetadata meta1 = batch->frameMetadata(0);
+    meta1.registered = true;
+    batch->setFrameMetadata(0, meta1);
+    FrameMetadata meta2 = batch->frameMetadata(1);
+    meta2.registered = true;
+    batch->setFrameMetadata(1, meta2);
+
+    workspace.registerElement("preprocessed_lights_L", batch);
+
+    std::map<std::string, std::string> config = {
+        {"stage", "align_stack"},
+        {"registered_light_batch_name", "preprocessed_lights_L"},
+        {"out_dir", tempDir},
+        {"run_bge", "false"},
+        {"align_mutually", "false"},
+        {"light_scale_additive", "false"},
+        {"light_scale_multiplicative", "false"},
+        {"correct_pedestal", "true"},
+        {"clamp_max", "true"},
+        {"platesolve_stacks", "false"}
+    };
+
+    auto steps = PreprocessingPipeline::getPlannedSteps(config);
+    bool foundPostprocessStep = false;
+    for (const auto& step : steps) {
+        if (step == "Postprocess L") {
+            foundPostprocessStep = true;
+        }
+    }
+    assert(foundPostprocessStep && "Planned steps missing 'Postprocess L'");
+
+    PreprocessingPipeline pipeline;
+    pipeline.execute(workspace, config);
+
+    assert(workspace.contains("preprocessed_lights_L_stacked") && "Master stacked image not found");
+    auto masterVar = workspace.getElement("preprocessed_lights_L_stacked");
+    assert(std::holds_alternative<GrayscaleImagePtr>(masterVar) && "Master image is not GrayscaleImage");
+    auto masterImg = std::get<GrayscaleImagePtr>(masterVar);
+
+    float* data = masterImg->buffer()->data();
+    int numPixels = masterImg->width() * masterImg->height();
+    float minVal = std::numeric_limits<float>::max();
+    float maxVal = -std::numeric_limits<float>::max();
+    for (int i = 0; i < numPixels; ++i) {
+        if (!std::isnan(data[i])) {
+            if (data[i] < minVal) minVal = data[i];
+            if (data[i] > maxVal) maxVal = data[i];
+        }
+    }
+
+    std::cout << "  Postprocessed master min: " << minVal << ", max: " << maxVal << std::endl;
+    assert(minVal >= 0.0f && "Pedestal correction failed: minimum is negative!");
+    assert(maxVal <= 1.0f && "Max clamping failed: maximum exceeds 1.0!");
+
+    std::cout << "[+] Preprocessing Pipeline Postprocessing Test PASSED." << std::endl << std::endl;
+    QDir(QString::fromStdString(tempDir)).removeRecursively();
+}
+
+
+void testAutocropPostprocessing() {
+    std::cout << "Running Autocrop Postprocessing Test..." << std::endl;
+
+    // 1. Test direct math of findLargestBoundingRectangle
+    std::vector<ImageOperations::FrameTransformInfo> frames = {
+        {{1.0, 0.0, 0.0, 0.0, 1.0, 0.0}, 100, 100},
+        {{1.0, 0.0, 10.0, 0.0, 1.0, -5.0}, 100, 100}
+    };
+    QRect cropRect = ImageOperations::findLargestBoundingRectangle(frames, 100, 100, 1.0);
+    assert(cropRect.x() == 11);
+    assert(cropRect.y() == 1);
+    assert(cropRect.width() == 88);
+    assert(cropRect.height() == 93);
+    std::cout << "  findLargestBoundingRectangle math check passed: ("
+              << cropRect.x() << ", " << cropRect.y() << ", "
+              << cropRect.width() << "x" << cropRect.height() << ")" << std::endl;
+
+    // 2. Test pipeline integration
+    std::string tempDir = TempDirectory::createTempDir("autocrop_test");
+    std::string lightFile1 = tempDir + "/light_001.fits";
+    std::string lightFile2 = tempDir + "/light_002.fits";
+    createDummyFitsWithHeader(lightFile1, "LIGHT", 10.0, "Ha", true);
+    createDummyFitsWithHeader(lightFile2, "LIGHT", 10.0, "Ha", true);
+
+    WorkspaceRegistry workspace;
+    auto loader = [lightFile1](int) -> ImageVariant {
+        FitsIO io;
+        return io.readImage(lightFile1);
+    };
+    auto batch = std::make_shared<ImageBatch>(2, loader, std::vector<std::string>{"f1", "f2"}, std::vector<std::string>{lightFile1, lightFile2});
+    batch->setFrameSelected(0, true);
+    batch->setFrameSelected(1, true);
+
+    FrameMetadata m0;
+    m0.registered = true;
+    m0.transform = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+    m0.snr = 20.0;
+    batch->setFrameMetadata(0, m0);
+
+    FrameMetadata m1;
+    m1.registered = true;
+    m1.transform = {1.0, 0.0, 10.0, 0.0, 1.0, 5.0};
+    m1.snr = 18.0;
+    batch->setFrameMetadata(1, m1);
+
+    workspace.registerElement("preprocessed_lights_Ha", batch);
+
+    PreprocessingPipeline pipeline;
+    std::map<std::string, std::string> config = {
+        {"stage", "align_stack"},
+        {"registered_light_batch_name", "preprocessed_lights_Ha"},
+        {"drizzle_scale", "1.0"},
+        {"interpolation_method", "bilinear"},
+        {"align_ref_mode", "registration"},
+        {"align_mutually", "true"},
+        {"run_bge", "false"},
+        {"autocrop", "true"},
+        {"keep_intermediate", "false"},
+        {"out_dir", tempDir}
+    };
+    pipeline.execute(workspace, config);
+
+    assert(workspace.contains("preprocessed_lights_Ha_stacked"));
+    auto masterElem = workspace.getElement("preprocessed_lights_Ha_stacked");
+    assert(std::holds_alternative<GrayscaleImagePtr>(masterElem));
+    auto masterImg = std::get<GrayscaleImagePtr>(masterElem);
+
+    assert(masterImg->width() == 500);
+    assert(masterImg->height() == 505);
+    std::cout << "  Pipeline Autocrop master size: " << masterImg->width() << "x" << masterImg->height() << std::endl;
+
+    // 3. Regression test: 1.5x upscaled Lanczos-3 with both positive and negative shifts + rotation
+    //    Verifies that right/bottom borders are properly cropped using un-upscaled source dims
+    //    and that the interpolation kernel margin leaves 0 NaN pixels.
+    {
+        WorkspaceRegistry wsUpscaled;
+        std::string lightFile3 = tempDir + "/light_003.fits";
+        createDummyFitsWithHeader(lightFile3, "LIGHT", 10.0, "Ha", true);
+        auto loaderUp = [lightFile1](int) -> ImageVariant {
+            FitsIO io;
+            return io.readImage(lightFile1);
+        };
+        auto batchUp = std::make_shared<ImageBatch>(
+            3, loaderUp,
+            std::vector<std::string>{"u1", "u2", "u3"},
+            std::vector<std::string>{lightFile1, lightFile2, lightFile3});
+        batchUp->setFrameSelected(0, true);
+        batchUp->setFrameSelected(1, true);
+        batchUp->setFrameSelected(2, true);
+
+        FrameMetadata u0, u1, u2;
+        u0.registered = true;
+        u0.transform = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+        u0.snr = 25.0;
+        u1.registered = true;
+        u1.transform = {1.0, 0.0, 10.0, 0.0, 1.0, 6.0};
+        u1.snr = 20.0;
+        u2.registered = true;
+        double ang = 0.01; // ~0.57 deg rotation + negative shift to expose right/bottom borders
+        u2.transform = {std::cos(ang), -std::sin(ang), -12.0, std::sin(ang), std::cos(ang), -8.0};
+        u2.snr = 18.0;
+        batchUp->setFrameMetadata(0, u0);
+        batchUp->setFrameMetadata(1, u1);
+        batchUp->setFrameMetadata(2, u2);
+
+        wsUpscaled.registerElement("preprocessed_lights_Ha", batchUp);
+
+        PreprocessingPipeline pipelineUp;
+        std::map<std::string, std::string> cfgUp = {
+            {"stage", "align_stack"},
+            {"registered_light_batch_name", "preprocessed_lights_Ha"},
+            {"drizzle_scale", "1.5"},
+            {"interpolation_method", "lanczos3"},
+            {"align_ref_mode", "registration"},
+            {"align_mutually", "true"},
+            {"run_bge", "false"},
+            {"autocrop", "true"},
+            {"keep_intermediate", "false"},
+            {"out_dir", tempDir}
+        };
+        pipelineUp.execute(wsUpscaled, cfgUp);
+
+        assert(wsUpscaled.contains("preprocessed_lights_Ha_stacked"));
+        auto upMaster = std::get<GrayscaleImagePtr>(wsUpscaled.getElement("preprocessed_lights_Ha_stacked"));
+        assert(upMaster != nullptr);
+        // Original frame is 512x512 -> 1.5x upscaled is 768x768.
+        // With shifts [+10, -12] and [+6, -8] plus rotation and lanczos3 margin, both axes must be cropped well below 768.
+        assert(upMaster->width() < 740);
+        assert(upMaster->height() < 745);
+
+        const float* data = upMaster->buffer()->data();
+        size_t totalPx = static_cast<size_t>(upMaster->width()) * upMaster->height();
+        size_t nanCount = 0;
+        for (size_t p = 0; p < totalPx; ++p) {
+            if (std::isnan(data[p])) nanCount++;
+        }
+        std::cout << "  Pipeline Autocrop 1.5x Lanczos-3 master size: "
+                  << upMaster->width() << "x" << upMaster->height()
+                  << ", NaN pixels: " << nanCount << std::endl;
+        assert(nanCount == 0);
+    }
+
+    // 4. Regression test: tiny residual rotation (theta ~ 2.9e-7 rad) must not trigger int32 overflow in findLargestBoundingRectangle
+    {
+        double tinyTheta = -2.9e-7;
+        double c = std::cos(tinyTheta);
+        double s = std::sin(tinyTheta);
+        std::vector<ImageOperations::FrameTransformInfo> tinyRotFrames = {
+            {{c, -s, 0.0, s, c, 0.0}, 6248, 4176}
+        };
+        QRect cropTiny = ImageOperations::findLargestBoundingRectangle(tinyRotFrames, 9372, 6264, 1.5, "lanczos3");
+        std::cout << "  Tiny-rotation (2.9e-7 rad) 1.5x Lanczos-3 autocrop: "
+                  << cropTiny.width() << "x" << cropTiny.height() << std::endl;
+        assert(cropTiny.width() > 9300 && cropTiny.height() > 6200);
+    }
+
+    std::cout << "[+] Autocrop Postprocessing Test PASSED." << std::endl << std::endl;
+    QDir(QString::fromStdString(tempDir)).removeRecursively();
+}
+
+
+static bool writeSyntheticXisfFile(const std::string& filepath,
+                                   const std::string& xmlTemplateWithPlaceholder,
+                                   const std::vector<uint8_t>& attachmentData) {
+    // Build a monolithic XISF 1.0 file, computing attachment offset iteratively
+    // Placeholder "{OFFSET}" and "{SIZE}" in xmlTemplateWithPlaceholder will be replaced.
+    std::string xml = xmlTemplateWithPlaceholder;
+    auto replaceAll = [](std::string s, const std::string& from, const std::string& to) {
+        size_t pos = 0;
+        while ((pos = s.find(from, pos)) != std::string::npos) {
+            s.replace(pos, from.size(), to);
+            pos += to.size();
+        }
+        return s;
+    };
+
+    size_t offset = 0;
+    std::string finalXml;
+    for (int iter = 0; iter < 4; ++iter) {
+        std::string candidate = replaceAll(xml, "{SIZE}", std::to_string(attachmentData.size()));
+        candidate = replaceAll(candidate, "{OFFSET}", std::to_string(offset));
+        size_t newOffset = 16 + candidate.size();
+        if (newOffset == offset && iter > 0) {
+            finalXml = candidate;
+            break;
+        }
+        offset = newOffset;
+        finalXml = candidate;
+    }
+
+    QFile f(QString::fromStdString(filepath));
+    if (!f.open(QIODevice::WriteOnly)) return false;
+
+    char hdr[16] = {0};
+    std::memcpy(hdr, "XISF0100", 8);
+    qToLittleEndian<uint32_t>(static_cast<uint32_t>(finalXml.size()), reinterpret_cast<uchar*>(hdr + 8));
+    f.write(hdr, 16);
+    f.write(finalXml.data(), static_cast<qint64>(finalXml.size()));
+    if (!attachmentData.empty()) {
+        f.write(reinterpret_cast<const char*>(attachmentData.data()), static_cast<qint64>(attachmentData.size()));
+    }
+    f.close();
+    return true;
+}
+
+void testXisfReaderAndMasterDarkPPW() {
+    std::cout << "--- Testing XISF 1.0 Reader & PPW Master Dark Integration ---" << std::endl;
+
+    QString tmpDir = QDir::tempPath() + "/blastro_test_xisf";
+    QDir().mkpath(tmpDir);
+
+    const int w = 16;
+    const int h = 12;
+    const size_t nPix = static_cast<size_t>(w * h);
+
+    // 1. Multi-image XISF (rejection_low first, integration second) with Float32 Grayscale + FITSKeyword + WCS
+    std::vector<float> rejPixels(nPix, 0.99f);
+    std::vector<float> darkPixels(nPix);
+    for (size_t i = 0; i < nPix; ++i) {
+        darkPixels[i] = 0.05f + 0.0001f * static_cast<float>(i);
+    }
+
+    std::vector<uint8_t> multiPayload(nPix * sizeof(float) * 2);
+    std::memcpy(multiPayload.data(), rejPixels.data(), nPix * sizeof(float));
+    std::memcpy(multiPayload.data() + nPix * sizeof(float), darkPixels.data(), nPix * sizeof(float));
+
+    // Compute two offsets manually by writing a clean XML header with fixed-width padding
+    {
+        std::string path1 = (tmpDir + "/masterDark_180s.xisf").toStdString();
+        size_t rejSize = nPix * sizeof(float);
+        size_t intSize = nPix * sizeof(float);
+
+        // Build XML with two attachments after a 4096-byte header alignment
+        std::ostringstream oss;
+        oss << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            << "<xisf version=\"1.0\" xmlns=\"http://www.pixinsight.com/xisf\">\n"
+            << "  <Image id=\"rejection_low\" geometry=\"" << w << ":" << h << ":1\" sampleFormat=\"Float32\" "
+            << "bounds=\"0:1\" pixelStorage=\"Planar\" location=\"attachment:4096:" << rejSize << "\"/>\n"
+            << "  <Image id=\"integration\" geometry=\"" << w << ":" << h << ":1\" sampleFormat=\"Float32\" "
+            << "bounds=\"0:1\" pixelStorage=\"Planar\" imageType=\"MasterDark\" "
+            << "location=\"attachment:" << (4096 + rejSize) << ":" << intSize << "\">\n"
+            << "    <FITSKeyword name=\"IMAGETYP\" value=\"'Master Dark'\" comment=\"Frame type\"/>\n"
+            << "    <FITSKeyword name=\"EXPTIME\" value=\"180.0\" comment=\"Exposure time\"/>\n"
+            << "    <FITSKeyword name=\"GAIN\" value=\"100\" comment=\"Gain\"/>\n"
+            << "    <FITSKeyword name=\"XBINNING\" value=\"1\" comment=\"\"/>\n"
+            << "    <FITSKeyword name=\"YBINNING\" value=\"1\" comment=\"\"/>\n"
+            << "    <FITSKeyword name=\"CRVAL1\" value=\"92.5\" comment=\"RA\"/>\n"
+            << "    <FITSKeyword name=\"CRVAL2\" value=\"15.75\" comment=\"Dec\"/>\n"
+            << "    <FITSKeyword name=\"CD1_1\" value=\"-0.0005\" comment=\"\"/>\n"
+            << "    <FITSKeyword name=\"CD1_2\" value=\"0.0\" comment=\"\"/>\n"
+            << "    <FITSKeyword name=\"CD2_1\" value=\"0.0\" comment=\"\"/>\n"
+            << "    <FITSKeyword name=\"CD2_2\" value=\"0.0005\" comment=\"\"/>\n"
+            << "  </Image>\n"
+            << "</xisf>";
+        std::string xmlStr = oss.str();
+        assert(16 + xmlStr.size() <= 4096);
+
+        QFile f(QString::fromStdString(path1));
+        assert(f.open(QIODevice::WriteOnly));
+        char hdr[16] = {0};
+        std::memcpy(hdr, "XISF0100", 8);
+        qToLittleEndian<uint32_t>(static_cast<uint32_t>(xmlStr.size()), reinterpret_cast<uchar*>(hdr + 8));
+        f.write(hdr, 16);
+        f.write(xmlStr.data(), static_cast<qint64>(xmlStr.size()));
+        QByteArray pad(4096 - 16 - static_cast<int>(xmlStr.size()), '\0');
+        f.write(pad);
+        f.write(reinterpret_cast<const char*>(multiPayload.data()), static_cast<qint64>(multiPayload.size()));
+        f.close();
+
+        // Test fast header-only read
+        FitsHeaderInfo hInfo;
+        assert(ImageReader::readHeaderInfoAuto(path1, hInfo));
+        assert(hInfo.width == w && hInfo.height == h);
+        assert(hInfo.imageType == "Dark");
+        assert(hInfo.isMaster == true);
+        assert(std::abs(hInfo.exposureTime - 180.0) < 1e-6);
+        assert(std::abs(hInfo.gain - 100.0) < 1e-6);
+        assert(hInfo.binningX == 1 && hInfo.binningY == 1);
+        assert(hInfo.hasRaDec && std::abs(hInfo.raHint - 92.5) < 1e-6 && std::abs(hInfo.decHint - 15.75) < 1e-6);
+
+        // Test full read via ImageReader::readImageAuto (must pick id="integration", NOT rejection_low!)
+        ImageVariant loaded = ImageReader::readImageAuto(path1);
+        assert(std::holds_alternative<GrayscaleImagePtr>(loaded));
+        auto gray = std::get<GrayscaleImagePtr>(loaded);
+        assert(gray->width() == w && gray->height() == h);
+        assert(gray->metadata().wcsSolved == true);
+        assert(std::abs(gray->metadata().wcsRaCenter - 92.5) < 1e-6);
+        assert(std::abs(gray->metadata().wcsDecCenter - 15.75) < 1e-6);
+        assert(std::abs(gray->metadata().exposureTime - 180.0) < 1e-6);
+        assert(std::abs(gray->metadata().gain - 100.0) < 1e-6);
+        const float* data = gray->buffer()->data();
+        for (size_t i = 0; i < nPix; ++i) {
+            assert(std::abs(data[i] - darkPixels[i]) < 1e-6f);
+        }
+
+        // 5. Test PPW grouping and calibration using this single .xisf Master Dark + FITS Lights
+        std::string lightPath = (tmpDir + "/light_ha_180s.fits").toStdString();
+        auto lightImg = std::make_shared<GrayscaleImage>(w, h);
+        float* lData = lightImg->buffer()->data();
+        for (size_t i = 0; i < nPix; ++i) {
+            lData[i] = 0.25f + darkPixels[i]; // signal = 0.25 + dark
+        }
+        lightImg->metadata().exposureTime = 180.0;
+        lightImg->metadata().gain = 100.0;
+        lightImg->metadata().filter = "Ha";
+        lightImg->metadata().fitsKeywords["IMAGETYP"] = "Light";
+        lightImg->metadata().fitsKeywords["XBINNING"] = "1";
+        lightImg->metadata().fitsKeywords["YBINNING"] = "1";
+        FitsIO fits;
+        assert(fits.writeImage(lightPath, lightImg));
+
+        auto groups = PreprocessingPipeline::groupFiles({}, {path1}, {}, {lightPath}, 0.5);
+        assert(groups.size() == 2);
+        bool foundMasterDark = false;
+        for (const auto& g : groups) {
+            if (g.type == "Dark") {
+                assert(g.isMaster == true);
+                assert(g.filepaths.size() == 1);
+                foundMasterDark = true;
+            }
+        }
+        assert(foundMasterDark);
+
+        std::map<std::string, std::string> ppwCfg = {
+            {"stage", "calibrate_register"},
+            {"out_dir", (tmpDir + "/ppw_out").toStdString()},
+            {"dark_files", path1},
+            {"light_files", lightPath},
+            {"out_prefix", "xisf_test"},
+            {"debayer", "false"}
+        };
+        auto planned = PreprocessingPipeline::getPlannedSteps(ppwCfg);
+        assert(!planned.empty());
+        assert(planned[0].find("Load ") == 0); // Single master dark must be Loaded, not Stacked!
+
+        // Verify direct calibration via CalibrationAlgorithm after loading the XISF master dark
+        WorkspaceRegistry ws;
+        ws.registerElement("master_dark_xisf", gray, false);
+        auto lightBatch = ImageReader::readBatchAuto({lightPath});
+        ws.registerElement("lights", lightBatch, false);
+
+        CalibrationAlgorithm calib;
+        calib.execute(ws, {
+            {"input_name", "lights"},
+            {"output_name", "calib_lights"},
+            {"bias_name", ""},
+            {"dark_name", "master_dark_xisf"},
+            {"flat_name", ""},
+            {"visible", "false"}
+        });
+        assert(ws.contains("calib_lights"));
+        auto calibBatch = std::get<ImageBatchPtr>(ws.getElement("calib_lights"));
+        auto calibLight = std::get<GrayscaleImagePtr>(calibBatch->getImage(0));
+        const float* cData = calibLight->buffer()->data();
+        for (size_t i = 0; i < nPix; ++i) {
+            assert(std::abs(cData[i] - 0.25f) < 1e-4f);
+        }
+    }
+
+    // 2. zlib+sh compressed Float32 Grayscale XISF
+    {
+        std::vector<uint8_t> rawBytes(nPix * sizeof(float));
+        std::memcpy(rawBytes.data(), darkPixels.data(), rawBytes.size());
+
+        // Byte-shuffle with itemSize = 4
+        const size_t itemSize = 4;
+        const size_t items = rawBytes.size() / itemSize;
+        std::vector<uint8_t> shuffled(rawBytes.size());
+        for (size_t i = 0; i < items; ++i) {
+            for (size_t b = 0; b < itemSize; ++b) {
+                shuffled[b * items + i] = rawBytes[i * itemSize + b];
+            }
+        }
+
+        // Compress with qCompress and strip Qt's 4-byte big-endian uncompressed-length prefix
+        QByteArray qComp = qCompress(shuffled.data(), static_cast<int>(shuffled.size()), 6);
+        assert(qComp.size() > 4);
+        std::vector<uint8_t> zlibStream(static_cast<size_t>(qComp.size() - 4));
+        std::memcpy(zlibStream.data(), qComp.constData() + 4, zlibStream.size());
+
+        std::string pathZlib = (tmpDir + "/compressed_zlib_sh.xisf").toStdString();
+        std::ostringstream oss;
+        oss << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            << "<xisf version=\"1.0\">\n"
+            << "  <Image geometry=\"" << w << ":" << h << ":1\" sampleFormat=\"Float32\" "
+            << "compression=\"zlib+sh:" << rawBytes.size() << ":4\" "
+            << "location=\"attachment:{OFFSET}:{SIZE}\">\n"
+            << "    <Property id=\"Instrument:FrameExposureTime\" type=\"Float64\" value=\"60.5\"/>\n"
+            << "    <Property id=\"Instrument:Filter:Name\" type=\"String\">OIII</Property>\n"
+            << "  </Image>\n"
+            << "</xisf>";
+        assert(writeSyntheticXisfFile(pathZlib, oss.str(), zlibStream));
+
+        ImageVariant loaded = ImageReader::readImageAuto(pathZlib);
+        assert(std::holds_alternative<GrayscaleImagePtr>(loaded));
+        auto gray = std::get<GrayscaleImagePtr>(loaded);
+        assert(std::abs(gray->metadata().exposureTime - 60.5) < 1e-6);
+        assert(gray->metadata().filter == "OIII");
+        const float* data = gray->buffer()->data();
+        for (size_t i = 0; i < nPix; ++i) {
+            assert(std::abs(data[i] - darkPixels[i]) < 1e-6f);
+        }
+    }
+
+    // 3. RGB Normal (interleaved) Float32 XISF + Embedded UInt16 Planar RGB XISF
+    {
+        std::vector<float> interleaved(nPix * 3);
+        for (size_t i = 0; i < nPix; ++i) {
+            interleaved[i * 3 + 0] = 0.1f;
+            interleaved[i * 3 + 1] = 0.5f;
+            interleaved[i * 3 + 2] = 0.9f;
+        }
+        std::vector<uint8_t> rawRgb(interleaved.size() * sizeof(float));
+        std::memcpy(rawRgb.data(), interleaved.data(), rawRgb.size());
+
+        std::string pathRgb = (tmpDir + "/rgb_normal.xisf").toStdString();
+        std::ostringstream oss;
+        oss << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+            << "<xisf version=\"1.0\">\n"
+            << "  <Image geometry=\"" << w << ":" << h << ":3\" sampleFormat=\"Float32\" "
+            << "pixelStorage=\"Normal\" location=\"attachment:{OFFSET}:{SIZE}\"/>\n"
+            << "</xisf>";
+        assert(writeSyntheticXisfFile(pathRgb, oss.str(), rawRgb));
+
+        ImageVariant loaded = ImageReader::readImageAuto(pathRgb);
+        assert(std::holds_alternative<RGBImagePtr>(loaded));
+        auto rgb = std::get<RGBImagePtr>(loaded);
+        assert(std::abs(rgb->r()->buffer()->data()[0] - 0.1f) < 1e-6f);
+        assert(std::abs(rgb->g()->buffer()->data()[0] - 0.5f) < 1e-6f);
+        assert(std::abs(rgb->b()->buffer()->data()[0] - 0.9f) < 1e-6f);
+
+        // Embedded base64 UInt16 Planar RGB
+        std::vector<uint16_t> u16Planar(nPix * 3);
+        for (size_t i = 0; i < nPix; ++i) {
+            u16Planar[0 * nPix + i] = qToLittleEndian<uint16_t>(65535);
+            u16Planar[1 * nPix + i] = qToLittleEndian<uint16_t>(32768);
+            u16Planar[2 * nPix + i] = qToLittleEndian<uint16_t>(0);
+        }
+        QByteArray b64 = QByteArray(reinterpret_cast<const char*>(u16Planar.data()),
+                                    static_cast<int>(u16Planar.size() * sizeof(uint16_t))).toBase64();
+        std::string pathEmb = (tmpDir + "/rgb_u16_embedded.xisf").toStdString();
+        std::ostringstream oss2;
+        oss2 << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+             << "<xisf version=\"1.0\">\n"
+             << "  <Image geometry=\"" << w << ":" << h << ":3\" sampleFormat=\"UInt16\" "
+             << "pixelStorage=\"Planar\" location=\"embedded\">\n"
+             << "    <Data encoding=\"base64\">" << b64.toStdString() << "</Data>\n"
+             << "  </Image>\n"
+             << "</xisf>";
+        assert(writeSyntheticXisfFile(pathEmb, oss2.str(), {}));
+
+        ImageVariant loadedEmb = ImageReader::readImageAuto(pathEmb);
+        assert(std::holds_alternative<RGBImagePtr>(loadedEmb));
+        auto rgbEmb = std::get<RGBImagePtr>(loadedEmb);
+        assert(std::abs(rgbEmb->r()->buffer()->data()[0] - 1.0f) < 1e-5f);
+        assert(std::abs(rgbEmb->g()->buffer()->data()[0] - (32768.0f / 65535.0f)) < 1e-5f);
+        assert(std::abs(rgbEmb->b()->buffer()->data()[0] - 0.0f) < 1e-5f);
+
+        // 4. XisfIO::writeImage() round-trip test (Grayscale + RGB with WCS & metadata)
+        XisfIO xisfWriter;
+        auto grayOut = std::make_shared<GrayscaleImage>(w, h);
+        for (size_t i = 0; i < nPix; ++i) {
+            grayOut->buffer()->data()[i] = darkPixels[i];
+        }
+        grayOut->metadata().exposureTime = 120.0;
+        grayOut->metadata().gain = 56.0;
+        grayOut->metadata().filter = "SII";
+        grayOut->metadata().wcsSolved = true;
+        grayOut->metadata().wcsRaCenter = 123.45;
+        grayOut->metadata().wcsDecCenter = -22.5;
+        grayOut->metadata().wcsPixelScale = 1.8;
+        grayOut->metadata().wcsRotation = 15.0;
+        grayOut->metadata().fitsKeywords["OBJECT"] = "NGC 1234";
+
+        std::string grayOutPath = (tmpDir + "/written_gray.xisf").toStdString();
+        assert(xisfWriter.writeImage(grayOutPath, grayOut));
+
+        ImageVariant grayBackVar = ImageReader::readImageAuto(grayOutPath);
+        assert(std::holds_alternative<GrayscaleImagePtr>(grayBackVar));
+        auto grayBack = std::get<GrayscaleImagePtr>(grayBackVar);
+        assert(grayBack->width() == w && grayBack->height() == h);
+        assert(std::abs(grayBack->metadata().exposureTime - 120.0) < 1e-5);
+        assert(std::abs(grayBack->metadata().gain - 56.0) < 1e-5);
+        assert(grayBack->metadata().filter == "SII");
+        assert(grayBack->metadata().wcsSolved == true);
+        assert(std::abs(grayBack->metadata().wcsRaCenter - 123.45) < 1e-5);
+        assert(std::abs(grayBack->metadata().wcsDecCenter - (-22.5)) < 1e-5);
+        assert(std::abs(grayBack->metadata().wcsPixelScale - 1.8) < 1e-3);
+        assert(grayBack->metadata().fitsKeywords["OBJECT"] == "NGC 1234");
+        for (size_t i = 0; i < nPix; ++i) {
+            assert(std::abs(grayBack->buffer()->data()[i] - darkPixels[i]) < 1e-6f);
+        }
+
+        std::string rgbOutPath = (tmpDir + "/written_rgb.xisf").toStdString();
+        assert(xisfWriter.writeImage(rgbOutPath, rgb));
+        ImageVariant rgbBackVar = ImageReader::readImageAuto(rgbOutPath);
+        assert(std::holds_alternative<RGBImagePtr>(rgbBackVar));
+        auto rgbBack = std::get<RGBImagePtr>(rgbBackVar);
+        assert(std::abs(rgbBack->r()->buffer()->data()[0] - 0.1f) < 1e-6f);
+        assert(std::abs(rgbBack->g()->buffer()->data()[0] - 0.5f) < 1e-6f);
+        assert(std::abs(rgbBack->b()->buffer()->data()[0] - 0.9f) < 1e-6f);
+    }
+
+    QDir(tmpDir).removeRecursively();
+    std::cout << "[+] XISF 1.0 Reader & PPW Master Dark Test PASSED." << std::endl << std::endl;
+}
+
+
+void testStageCacheAndWorkdirExpansion() {
+    std::cout << "Running Stage Cache & Workdir Expansion Test..." << std::endl;
+
+    // 1. Test {workdir} template expansion
+    assert(Preferences::expandProcessDirTemplate("{workdir}/process", "/tmp/my_run") == "/tmp/my_run/process");
+    assert(Preferences::expandProcessDirTemplate("process", "/tmp/my_run") == "/tmp/my_run/process");
+    assert(Preferences::expandProcessDirTemplate("/mnt/fast_ssd/cache", "/tmp/my_run") == "/mnt/fast_ssd/cache");
+    assert(Preferences::expandProcessDirTemplate("{workdir}", "/tmp/my_run") == "/tmp/my_run");
+    assert(Preferences::expandProcessDirTemplate("", "/tmp/my_run") == "/tmp/my_run/process");
+
+    // 2. Test end-to-end PPW stage caching and selective downstream invalidation
+    QString tmpRoot = QDir::temp().filePath("blastro_stage_cache_test_" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    QDir().mkpath(tmpRoot);
+    std::string outDir = Preferences::expandProcessDirTemplate("{workdir}/process", tmpRoot.toStdString());
+
+    FitsIO fits;
+    std::vector<std::string> lightPaths;
+    for (int f = 0; f < 3; ++f) {
+        auto img = std::make_shared<GrayscaleImage>(128, 128);
+        float* d = img->buffer()->data();
+        std::mt19937 rng(42 + f);
+        std::normal_distribution<float> noise(0.05f, 0.001f);
+        for (int i = 0; i < 128 * 128; ++i) d[i] = noise(rng);
+
+        // Place 12 bright stars shifted slightly per frame
+        double dx = f * 1.5;
+        double dy = -f * 1.0;
+        const std::vector<std::pair<double, double>> stars = {
+            {20, 22}, {45, 18}, {85, 25}, {108, 30},
+            {25, 60}, {62, 58}, {95, 64}, {110, 82},
+            {22, 102}, {55, 98}, {88, 105}, {104, 110}
+        };
+        for (const auto& st : stars) {
+            double sx = st.first + dx, sy = st.second + dy;
+            for (int y = 0; y < 128; ++y) {
+                for (int x = 0; x < 128; ++x) {
+                    double r2 = (x - sx) * (x - sx) + (y - sy) * (y - sy);
+                    if (r2 < 64.0) {
+                        d[y * 128 + x] += static_cast<float>(0.5 * std::exp(-r2 / (2.0 * 1.5 * 1.5)));
+                    }
+                }
+            }
+        }
+        ImageMetadata meta;
+        meta.exposureTime = 60.0;
+        meta.fitsKeywords["IMAGETYP"] = "Light Frame";
+        meta.fitsKeywords["FILTER"] = "L";
+        meta.fitsKeywords["EXPTIME"] = "60";
+        meta.fitsKeywords["GAIN"] = "100";
+        img->setMetadata(meta);
+
+        std::string p = (tmpRoot + QString("/light_%1.fits").arg(f)).toStdString();
+        assert(fits.writeImage(p, img));
+        lightPaths.push_back(p);
+    }
+
+    std::string joinedLights;
+    for (size_t i = 0; i < lightPaths.size(); ++i) {
+        if (i > 0) joinedLights += ";";
+        joinedLights += lightPaths[i];
+    }
+
+    // Run 1: Stage 1 + Stage 2 with bilinear interpolation (populates cache)
+    WorkspaceRegistry ws1;
+    PreprocessingPipeline pipe1;
+    std::vector<bool> run1Stage1Skipped;
+    pipe1.setStepCallback([&](int, int, double, bool done, bool, bool skipped) {
+        if (done) run1Stage1Skipped.push_back(skipped);
+    });
+    std::map<std::string, std::string> cfg1 = {
+        {"stage", "calibrate_register"},
+        {"light_files", joinedLights},
+        {"out_dir", outDir},
+        {"use_cache", "true"},
+        {"debayer", "false"},
+        {"star_min_snr", "4.0"}
+    };
+    pipe1.execute(ws1, cfg1);
+    assert(!run1Stage1Skipped.empty());
+    for (bool sk : run1Stage1Skipped) assert(!sk); // First run: no cache hits
+
+    std::vector<bool> run1Stage2Skipped;
+    pipe1.setStepCallback([&](int, int, double, bool done, bool, bool skipped) {
+        if (done) run1Stage2Skipped.push_back(skipped);
+    });
+    std::map<std::string, std::string> cfg2Bilinear = {
+        {"stage", "align_stack"},
+        {"registered_light_batch_name", "preprocessed_lights_None"},
+        {"out_dir", outDir},
+        {"use_cache", "true"},
+        {"interpolation_method", "bilinear"},
+        {"drizzle_scale", "1.0"},
+        {"run_bge", "true"},
+        {"autocrop", "false"}
+    };
+    pipe1.execute(ws1, cfg2Bilinear);
+
+    // Run 2: Same inputs, switch Align from bilinear -> drizzle.
+    // Stage 1 (Calibrate, StarFinding, Register) and Stage 2 BGE MUST hit cache; Align MUST recompute!
+    WorkspaceRegistry ws2;
+    PreprocessingPipeline pipe2;
+    std::vector<bool> run2Stage1Skipped;
+    pipe2.setStepCallback([&](int, int, double, bool done, bool, bool skipped) {
+        if (done) run2Stage1Skipped.push_back(skipped);
+    });
+    pipe2.execute(ws2, cfg1);
+    assert(run2Stage1Skipped.size() == 3); // Calibrate, StarFinding, Register
+    for (bool sk : run2Stage1Skipped) {
+        assert(sk && "Expected Stage 1 step to hit StageCache on second run");
+    }
+
+    std::vector<bool> run2Stage2Skipped;
+    pipe2.setStepCallback([&](int, int, double, bool done, bool, bool skipped) {
+        if (done) run2Stage2Skipped.push_back(skipped);
+    });
+    std::map<std::string, std::string> cfg2Drizzle = cfg2Bilinear;
+    cfg2Drizzle["interpolation_method"] = "drizzle";
+    pipe2.execute(ws2, cfg2Drizzle);
+    // Stage 2 steps: [0] Finalize Reg (not skipped), [1] BGE (CACHED=true), [2] Align (MISS=false), [3] Stack (not skipped)
+    assert(run2Stage2Skipped.size() >= 4);
+    assert(run2Stage2Skipped[1] == true && "Expected BGE to hit StageCache when only Align method changed");
+    assert(run2Stage2Skipped[2] == false && "Expected Align to recompute when switching bilinear -> drizzle");
+
+    // Clean cache explicitly and verify removal
+    assert(TempDirectory::cleanCacheDir(outDir));
+    assert(!QDir(QString::fromStdString(outDir) + "/cache").exists());
+
+    QDir(tmpRoot).removeRecursively();
+    std::cout << "[+] Stage Cache & Workdir Expansion Test PASSED." << std::endl << std::endl;
+}
+
+
+int main(int argc, char** argv) {
+    QCoreApplication app(argc, argv);
+    blastro_test::installSilentMessageHandler();
+
+    std::cout << "========================================" << std::endl;
+    std::cout << "Starting Preprocessing & I/O Tests..." << std::endl;
+    std::cout << "========================================" << std::endl << std::endl;
+
+    RUN_TEST(testPreprocessingPipeline);
+    RUN_TEST(testPreprocessingCalibrationSelection);
+    RUN_TEST(testPreprocessingPostprocessing);
+    RUN_TEST(testAutocropPostprocessing);
+    RUN_TEST(testXisfReaderAndMasterDarkPPW);
+    RUN_TEST(testStageCacheAndWorkdirExpansion);
+
+    std::cout << "========================================" << std::endl;
+    std::cout << "All Preprocessing & I/O Tests PASSED!" << std::endl;
+    std::cout << "========================================" << std::endl;
+    return 0;
+}

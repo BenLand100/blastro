@@ -16,37 +16,54 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
+#include "tests/TestCommon.h"
 #include "algorithms/ColorCalibrationAlgorithm.h"
+#include "algorithms/PlatesolveAlgorithm.h"
+#include "core/WorkspaceRegistry.h"
 #include "io/FitsIO.h"
 #include "core/RGBImage.h"
 #include "core/GrayscaleImage.h"
-#include <QApplication>
+#include <QCoreApplication>
+#include <QDir>
 #include <QFile>
 #include <iostream>
 #include <string>
-#include <cassert>
-#include <cstdlib>
 
 using namespace blastro;
 
 int main(int argc, char** argv) {
-    qputenv("QT_QPA_PLATFORM", "offscreen");
-    QApplication app(argc, argv);
+    QCoreApplication app(argc, argv);
 
-    std::string imagePath = "Image1.fit";
-    if (argc > 1) {
-        imagePath = argv[1];
+    blastro_test::TestConfig cfg = blastro_test::loadTestConfig(true);
+
+    std::string imagePath;
+    bool runOnlineApass = cfg.enableNetworkTests;
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--online") {
+            runOnlineApass = true;
+        } else if (imagePath.empty()) {
+            imagePath = arg;
+        }
+    }
+
+    if (imagePath.empty()) {
+        imagePath = cfg.referenceOscFits;
     }
 
     std::cout << "========================================" << std::endl;
-    std::cout << "Testing Photometric Color Calibration..." << std::endl;
+    std::cout << "Testing Platesolve + PCC / SPCC..." << std::endl;
+    if (cfg.loaded) {
+        std::cout << "Test Config: " << cfg.configPath << std::endl;
+        std::cout << "Siril SPCC Catalog: " << cfg.sirilSpccCatalogFolder << std::endl;
+        std::cout << "solve-field Binary: " << cfg.solveFieldBinary << std::endl;
+    }
     std::cout << "Target FITS File: " << imagePath << std::endl;
     std::cout << "========================================" << std::endl;
 
-    if (!QFile::exists(QString::fromStdString(imagePath))) {
-        std::cerr << "Error: File not found: " << imagePath << std::endl;
-        std::cerr << "Usage: " << argv[0] << " [path/to/solved_image.fit]" << std::endl;
-        return 1;
+    if (imagePath.empty() || !QFile::exists(QString::fromStdString(imagePath))) {
+        std::cout << "[SKIP] No reference FITS configured or found (create tests/test_config.local.json or pass a FITS path)." << std::endl;
+        return 0;
     }
 
     FitsIO io;
@@ -66,49 +83,89 @@ int main(int argc, char** argv) {
 
     ImageMetadata meta = img->metadata();
     std::cout << "Image Dimensions: " << img->width() << "x" << img->height() << std::endl;
-    std::cout << "WCS Solved: " << (meta.wcsSolved ? "YES" : "NO") << std::endl;
+    std::cout << "WCS Solved (on load): " << (meta.wcsSolved ? "YES" : "NO") << std::endl;
+
     if (!meta.wcsSolved) {
-        std::cerr << "Error: FITS image is not WCS plate-solved." << std::endl;
-        return 1;
+        std::string solveFieldBin = Preferences::instance().getSolveFieldBinaryPath();
+        if (solveFieldBin.empty() || !QFile::exists(QString::fromStdString(solveFieldBin))) {
+            std::cout << "[SKIP] Image is not WCS-solved and solve-field binary not found at: " << solveFieldBin << std::endl;
+            return 0;
+        }
+
+        std::cout << "\n[0/3] Running PlatesolveAlgorithm via solve-field..." << std::endl;
+        WorkspaceRegistry workspace;
+        workspace.registerElement("pcc_target", img);
+
+        std::map<std::string, std::string> psConfig = {
+            {"input_name", "pcc_target"},
+            {"solver", "solve-field"},
+            {"blind_solve", "false"}
+        };
+
+        PlatesolveAlgorithm psAlgo;
+        psAlgo.execute(workspace, psConfig);
+
+        auto elem = workspace.getElement("pcc_target");
+        img = std::get<RGBImagePtr>(elem);
+        meta = img->metadata();
+        if (!meta.wcsSolved) {
+            std::cerr << "Error: PlatesolveAlgorithm failed to produce a WCS solution." << std::endl;
+            return 1;
+        }
+        std::cout << "Platesolve SUCCESS!" << std::endl;
     }
 
     std::cout << "WCS Center: RA=" << meta.wcsRaCenter << " deg, DEC=" << meta.wcsDecCenter << " deg" << std::endl;
     std::cout << "WCS Pixel Scale: " << meta.wcsPixelScale << " arcsec/px, Rotation: " << meta.wcsRotation << " deg" << std::endl;
+
+    std::string spccFolder = Preferences::instance().getSirilSpccCatalogFolder();
+    bool hasLocalSiril = !spccFolder.empty() && QDir(QString::fromStdString(spccFolder)).exists();
+    if (!hasLocalSiril && !runOnlineApass) {
+        std::cout << "[SKIP] Local Siril SPCC catalog not accessible (" << spccFolder
+                  << ") and network tests disabled." << std::endl;
+        return 0;
+    }
 
     double rShift = 0.0, gShift = 0.0, bShift = 0.0;
     double rScale = 1.0, gScale = 1.0, bScale = 1.0;
     std::string infoMsg;
 
     std::cout << "\n[1/3] Testing Photometric calibration with Gaia DR3 catalog..." << std::endl;
-    bool okGaia = ColorCalibrationAlgorithm::computePhotometricCalibration(img, rShift, gShift, bShift, rScale, gScale, bScale, infoMsg, "gaia_dr3", "", 5.0, 500, 500, 7.0, 16.0);
+    bool okGaia = ColorCalibrationAlgorithm::computePhotometricCalibration(
+        img, rShift, gShift, bShift, rScale, gScale, bScale, infoMsg,
+        "gaia_dr3", "", 5.0, 500, 500, 7.0, 16.0);
     std::cout << "Result: " << (okGaia ? "SUCCESS" : "FAILED") << " (" << infoMsg << ")" << std::endl;
-
     if (!okGaia) {
         std::cerr << "Gaia DR3 Photometric calibration failed!" << std::endl;
         return 1;
     }
 
-    std::cout << "\n[2/3] Testing Photometric calibration with APASS DR9 catalog..." << std::endl;
-    bool okApass = ColorCalibrationAlgorithm::computePhotometricCalibration(img, rShift, gShift, bShift, rScale, gScale, bScale, infoMsg, "apass", "", 5.0, 500, 500, 7.0, 16.0);
-    std::cout << "Result: " << (okApass ? "SUCCESS" : "FAILED") << " (" << infoMsg << ")" << std::endl;
-
-    if (!okApass) {
-        std::cerr << "APASS DR9 Photometric calibration failed!" << std::endl;
-        return 1;
-    }
-
-    std::cout << "\n[3/3] Testing Spectral calibration..." << std::endl;
-    bool okSpcc = ColorCalibrationAlgorithm::computeSpectralCalibration(img, rShift, gShift, bShift, rScale, gScale, bScale, infoMsg, "gaia_dr3", 5.0, 500, 500, 7.0, 16.0, "imx571", "baader_lrgb", "avg_spiral");
+    std::cout << "\n[2/3] Testing Spectral calibration (SPCC) with Gaia DR3 XP spectra..." << std::endl;
+    bool okSpcc = ColorCalibrationAlgorithm::computeSpectralCalibration(
+        img, rShift, gShift, bShift, rScale, gScale, bScale, infoMsg,
+        "gaia_dr3", 5.0, 500, 500, 7.0, 16.0, "imx571", "baader_lrgb", "avg_spiral");
     std::cout << "Result: " << (okSpcc ? "SUCCESS" : "FAILED") << " (" << infoMsg << ")" << std::endl;
-
     if (!okSpcc) {
         std::cerr << "Spectral calibration failed!" << std::endl;
         return 1;
     }
 
-    std::cout << "\n========================================" << std::endl;
-    std::cout << "Photometric & Spectral Color Calibration Test PASSED!" << std::endl;
-    std::cout << "========================================" << std::endl;
+    if (runOnlineApass) {
+        std::cout << "\n[3/3] Testing Photometric calibration with APASS DR9 catalog (online)..." << std::endl;
+        bool okApass = ColorCalibrationAlgorithm::computePhotometricCalibration(
+            img, rShift, gShift, bShift, rScale, gScale, bScale, infoMsg,
+            "apass", "", 5.0, 500, 500, 7.0, 16.0);
+        std::cout << "Result: " << (okApass ? "SUCCESS" : "FAILED") << " (" << infoMsg << ")" << std::endl;
+        if (!okApass) {
+            std::cerr << "APASS DR9 Photometric calibration failed!" << std::endl;
+            return 1;
+        }
+    } else {
+        std::cout << "\n[3/3] Skipping online APASS DR9 test (pass --online or set enable_network_tests=true)." << std::endl;
+    }
 
+    std::cout << "\n========================================" << std::endl;
+    std::cout << "Platesolve + PCC / SPCC Test PASSED!" << std::endl;
+    std::cout << "========================================" << std::endl;
     return 0;
 }

@@ -293,15 +293,12 @@ void PCCResultsWindow::setResults(const std::vector<PCCStarMatch>& matches,
     int n = static_cast<int>(matches.size());
 
     // Compute R/G and B/G transform slopes (obs/cat — the color transform coefficient)
-    double sumResRG = 0.0, sumResBG = 0.0;
     double sumSqRG  = 0.0, sumSqBG  = 0.0;
     double sumObs2RG = 0.0, sumObsCatRG = 0.0;
     double sumObs2BG = 0.0, sumObsCatBG = 0.0;
     for (const auto& m : matches) {
         double dRG = m.obsRG - m.catRG;
         double dBG = m.obsBG - m.catBG;
-        sumResRG += dRG;
-        sumResBG += dBG;
         sumSqRG  += dRG * dRG;
         sumSqBG  += dBG * dBG;
         sumObs2RG   += m.obsRG * m.obsRG;

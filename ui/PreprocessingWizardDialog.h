@@ -95,6 +95,7 @@ private slots:
     void onSelectionCurrentRowChanged(int currentRow, int currentColumn, int previousRow, int previousColumn);
 
 private:
+    QWidget* createControlTab();
     void addFilesList(const QStringList& filepaths);
     void logMessage(const QString& msg);
     QMdiArea* findMdiArea() const;

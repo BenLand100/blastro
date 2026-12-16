@@ -75,6 +75,7 @@ include_directories(
 )
 
 add_subdirectory(core)
+add_subdirectory(pcl)
 add_subdirectory(io)
 add_subdirectory(algorithms)
 add_subdirectory(ui)
@@ -82,6 +83,7 @@ add_subdirectory(ui)
 add_executable(blastro main.cpp ui/resources.qrc)
 target_link_libraries(blastro PRIVATE
     blastro_core
+    blastro_pcl
     blastro_io
     blastro_algorithms
     blastro_ui
@@ -89,38 +91,7 @@ target_link_libraries(blastro PRIVATE
     ${CCFITS_LIBRARY}
     ${CFITSIO_LIBRARY}
     OpenMP::OpenMP_CXX
-)
-
-add_executable(test_algorithms tests/test_algorithms.cpp)
-target_link_libraries(test_algorithms PRIVATE
-    blastro_core
-    blastro_ui
-    blastro_algorithms
-    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network
-    OpenMP::OpenMP_CXX
-)
-
-add_executable(test_pcc tests/test_pcc.cpp)
-target_link_libraries(test_pcc PRIVATE
-    blastro_core
-    blastro_ui
-    blastro_algorithms
-    blastro_io
-    Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network
-    ${CCFITS_LIBRARY}
-    ${CFITSIO_LIBRARY}
-    OpenMP::OpenMP_CXX
-)
-
-add_executable(test_ui_workflows tests/test_ui_workflows.cpp)
-target_link_libraries(test_ui_workflows PRIVATE
-    blastro_core
-    blastro_io
-    Qt6::Core
-    ${CCFITS_LIBRARY}
-    ${CFITSIO_LIBRARY}
 )
 
 enable_testing()
-add_test(NAME test_algorithms COMMAND test_algorithms)
-add_test(NAME test_ui_workflows COMMAND test_ui_workflows $<TARGET_FILE:blastro>)
+add_subdirectory(tests)

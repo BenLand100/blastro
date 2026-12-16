@@ -38,6 +38,7 @@ WorkspaceImageWindow::WorkspaceImageWindow(const QString& name, const WorkspaceE
       m_stretchBtn(new QPushButton("Manual", this)),
       m_autoBtn(new QPushButton("Auto", this)),
       m_localHistBtn(new QPushButton("Hist", this)),
+      m_linkedBtn(new QPushButton(QString::fromUtf8("\xF0\x9F\x94\x97"), this)), // 🔗
       m_expandHistBtn(new QPushButton("▼", this)),
       m_headerHistContainer(new QWidget(this)),
       m_expandedHistBar(new QWidget(this)),
@@ -46,7 +47,6 @@ WorkspaceImageWindow::WorkspaceImageWindow(const QString& name, const WorkspaceE
       m_gChanBtn(new QPushButton("G", this)),
       m_bChanBtn(new QPushButton("B", this)),
       m_rgbChanBtn(new QPushButton("RGB", this)),
-      m_linkedBtn(new QPushButton(QString::fromUtf8("\xF0\x9F\x94\x97"), this)), // 🔗
       m_histogramWidget(new HtWidget(this)) {
 
     // 1. Create viewport based on element type

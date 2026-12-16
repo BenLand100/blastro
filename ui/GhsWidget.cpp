@@ -128,8 +128,6 @@ void GhsWidget::paintEvent(QPaintEvent* event) {
                m_stretchFactor[c] < 1e-5;
     };
 
-    int activeIdx = m_activeChannel;
-
     // Draw background/inactive curves first
     for (int c = 0; c < 6; ++c) {
         if (isChannelActive(c)) continue;

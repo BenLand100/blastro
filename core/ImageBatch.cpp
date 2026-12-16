@@ -22,7 +22,7 @@
 namespace blastro {
 
 ImageBatch::ImageBatch(int count, LoaderFunc loader, const std::vector<std::string>& names, const std::vector<std::string>& filepaths)
-    : m_count(count), m_names(names), m_filepaths(filepaths), m_selected(count, true), m_cache(count), m_metadata(count) {
+    : m_count(count), m_cache(count), m_names(names), m_filepaths(filepaths), m_selected(count, true), m_metadata(count) {
     if (count <= 0) {
         throw std::invalid_argument("Batch must contain at least one image");
     }
@@ -61,17 +61,18 @@ ImageVariant ImageBatch::getImage(int index) {
         throw std::out_of_range("Batch index out of range");
     }
     
-    bool needsLoad = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         const auto& cached = m_cache[index];
+        bool isCached = true;
         if (std::holds_alternative<GrayscaleImagePtr>(cached) && std::get<GrayscaleImagePtr>(cached) == nullptr) {
-            needsLoad = true;
+            isCached = false;
         } else if (std::holds_alternative<RGBImagePtr>(cached) && std::get<RGBImagePtr>(cached) == nullptr) {
-            needsLoad = true;
+            isCached = false;
         } else if (cached.index() == 0 && !std::get<0>(cached)) {
-            needsLoad = true;
-        } else {
+            isCached = false;
+        }
+        if (isCached) {
             return cached;
         }
     }

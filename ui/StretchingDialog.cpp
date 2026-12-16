@@ -685,34 +685,6 @@ void StretchingDialog::onParameterChanged() {
     }
 }
 
-static std::vector<std::vector<int>> computeBufferHistogram(std::shared_ptr<ImageBuffer> buf, int bins = 65536) {
-    std::vector<std::vector<int>> hists(1, std::vector<int>(bins, 0));
-    if (!buf) return hists;
-    int totalPixels = buf->width() * buf->height();
-    int sampleStep = std::max(1, totalPixels / 50000);
-    const float* data = buf->data();
-
-    #pragma omp parallel
-    {
-        std::vector<int> localHist(bins, 0);
-        #pragma omp for nowait
-        for (int i = 0; i < totalPixels; i += sampleStep) {
-            float val = data[i];
-            if (!std::isnan(val)) {
-                int bin = std::max(0, std::min(bins - 1, static_cast<int>(val * (bins - 1))));
-                localHist[bin]++;
-            }
-        }
-        #pragma omp critical
-        {
-            for (int b = 0; b < bins; ++b) {
-                hists[0][b] += localHist[b];
-            }
-        }
-    }
-    return hists;
-}
-
 static std::vector<std::vector<int>> computeVariantHistogram(const ImageVariant& baseImg, int bins = 65536) {
     std::vector<std::vector<int>> hists;
     if (std::holds_alternative<GrayscaleImagePtr>(baseImg)) {
@@ -1197,7 +1169,6 @@ ImageVariant StretchingDialog::applyPartialStretch(const ImageVariant& baseImg, 
     constexpr int chG = static_cast<int>(ActiveChannel::G);
     constexpr int chB = static_cast<int>(ActiveChannel::B);
     constexpr int chL = static_cast<int>(ActiveChannel::L);
-    constexpr int chS = static_cast<int>(ActiveChannel::S);
 
     bool needRGBCombined = (activeChannel != ActiveChannel::K);
     bool needRgbChannels = (activeChannel == ActiveChannel::L || activeChannel == ActiveChannel::S);

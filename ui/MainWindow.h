@@ -20,7 +20,7 @@
 #include "core/WorkspaceRegistry.h"
 #include "WorkspaceArea.h"
 #include "ImageView.h"
-#include "core/PCLBridge.h"
+#include "pcl/PCLBridge.h"
 #include "ui/ProjectUISerializer.h"
 #include <QMainWindow>
 #include <QMenuBar>

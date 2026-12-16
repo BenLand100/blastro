@@ -175,7 +175,7 @@ static void writeMetadata(CCfits::PHDU& phdu, const ImageMetadata& metadata) {
     }
 }
 
-static float determineScaleFactor(int bitpix, const std::valarray<float>& contents) {
+static float determineScaleFactor(int bitpix, const std::valarray<float>& /*contents*/) {
     float scaleFactor = 1.0f;
     if (bitpix == 8) {
         scaleFactor = 255.0f;

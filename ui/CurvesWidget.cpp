@@ -164,7 +164,7 @@ void CurvesWidget::paintEvent(QPaintEvent* event) {
                 int idx = static_cast<int>(idxF);
                 float yVal = 0;
                 if (idx < 0) yVal = lut.front();
-                else if (idx >= lut.size() - 1) yVal = lut.back();
+                else if (idx >= static_cast<int>(lut.size()) - 1) yVal = lut.back();
                 else {
                     float t = idxF - idx;
                     yVal = (1.0f - t) * lut[idx] + t * lut[idx + 1];
@@ -242,7 +242,7 @@ void CurvesWidget::mousePressEvent(QMouseEvent* event) {
     } else if (event->button() == Qt::RightButton) {
         if (closestIdx != -1 && dist < 15.0) {
             auto& points = m_points[m_activeChannel];
-            if (closestIdx > 0 && closestIdx < points.size() - 1) { // Can't delete ends
+            if (closestIdx > 0 && closestIdx < static_cast<int>(points.size()) - 1) { // Can't delete ends
                 points.erase(points.begin() + closestIdx);
                 rebuildLut(m_activeChannel);
                 emit curveChanged(m_activeChannel, points);
@@ -278,7 +278,7 @@ void CurvesWidget::mouseMoveEvent(QMouseEvent* event) {
         double y = std::clamp(yToValue(event->pos().y()), 0.0, 1.0);
 
         if (m_dragPointIndex == 0) x = 0.0;
-        else if (m_dragPointIndex == points.size() - 1) x = 1.0;
+        else if (m_dragPointIndex == static_cast<int>(points.size()) - 1) x = 1.0;
         else {
             double prevX = points[m_dragPointIndex - 1].x() + 0.001;
             double nextX = points[m_dragPointIndex + 1].x() - 0.001;

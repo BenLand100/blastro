@@ -18,7 +18,6 @@
 
 #include "ui/MainWindow.h"
 #include "ui/LogWindow.h"
-#include "core/PCLBridge.h"
 #include "core/Preferences.h"
 #include "core/TempDirectory.h"
 #include <QApplication>

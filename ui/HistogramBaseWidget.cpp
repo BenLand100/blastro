@@ -20,9 +20,9 @@ namespace blastro {
 
 HistogramBaseWidget::HistogramBaseWidget(QWidget* parent)
     : QWidget(parent),
+      m_active(false),
       m_zoom(1.0),
       m_scrollOffset(0.0),
-      m_active(false),
       m_isScrolling(false) {
     setMouseTracking(true);
     setStyleSheet("background-color: transparent; border: none;");
@@ -122,10 +122,6 @@ void HistogramBaseWidget::drawBaseBackground(QPainter& bgPainter, int w, int h, 
             if (hist.empty()) continue;
 
             int numBins = hist.size();
-            int nonZeroCount = 0;
-            for (int val : hist) {
-                if (val > 0) nonZeroCount++;
-            }
 
             std::vector<double> renderHist(numBins, 0.0);
             for (int i = 0; i < numBins; ++i) {

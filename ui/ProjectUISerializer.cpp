@@ -263,7 +263,7 @@ bool ProjectUISerializer::saveProject(const QString& projectDir,
 // ─── loadProject ─────────────────────────────────────────────────────────────
 
 bool ProjectUISerializer::loadProject(const QString& projectDir,
-                                       WorkspaceRegistry& workspace,
+                                       WorkspaceRegistry& /*workspace*/,
                                        QMdiArea* mdi,
                                        MainWindow* mainWin,
                                        const UIDialogSet& dialogs) {

@@ -16,6 +16,9 @@
 
 add_library(blastro_ui
     MainWindow.cpp
+    MainWindowExecution.cpp
+    MainWindowImageOps.cpp
+    MainWindowProject.cpp
     WorkspaceArea.cpp
     ImageView.cpp
     BatchImageWidget.cpp
@@ -41,10 +44,14 @@ add_library(blastro_ui
     StatsPlotWidget.cpp
     BatchFilterDialog.cpp
     PreprocessingWizardDialog.cpp
+    PpwControlTab.cpp
+    PpwFilesAndPreview.cpp
+    PpwFrameSelection.cpp
+    PpwExecution.cpp
     ProjectUISerializer.cpp
     ColorCalibrationDialog.cpp
     PCCResultsWindow.cpp
     WorkflowRunner.cpp
 )
 target_include_directories(blastro_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(blastro_ui PUBLIC blastro_core blastro_algorithms blastro_io Qt6::Widgets Qt6::Gui Qt6::Core Qt6::Network)
+target_link_libraries(blastro_ui PUBLIC blastro_core blastro_pcl blastro_algorithms blastro_io Qt6::Widgets Qt6::Gui Qt6::Core Qt6::Network)

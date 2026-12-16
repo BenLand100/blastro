@@ -3,8 +3,8 @@ type: plugin
 title: PixInsight PCL Bridge and Package Manager
 description: Dynamic C++ ABI plugin loading, PCLImageMock wrappers, Python stub generation, ANSI log stream parsing, and third-party repository updates.
 tags: [pcl, plugins, dynamic-loading, update-manager, stubs]
-resource: core/PCLBridge.cpp
-timestamp: 2026-08-03T08:57:33Z
+resource: pcl/
+timestamp: 2026-12-16T18:40:00Z
 ---
 
 # PixInsight PCL Bridge Subsystem
@@ -17,9 +17,10 @@ This document covers `PCLBridge`, dynamic symbol stubbing, and third-party packa
 
 `PCLBridge` enables loading compiled dynamic plugins (`.so`, `.dll`, `.dylib`) built for the PixInsight C++ Development Library (PCL) environment:
 
+- **Dedicated Module (`blastro_pcl`)**: Lives in the top-level `pcl/` directory, split into `PCLBridge.cpp` (module loading, process execution, interface lifecycle), `PCLCoreMocks.cpp` (PixelTraits LUT, memory, console ANSI parsing, image/view/window/settings/threading/timer C-API mocks), `PCLWidgetMocks.cpp` (Qt6 widget/layout/dialog C-API mocks), and `PCLStubs.cpp` (generated fallbacks), keeping `blastro_core` completely free of `Qt6::Widgets` and `dl`.
 - **Dynamic Loading**: Uses `dlopen`/`LoadLibrary` to inspect and load PCL modules at runtime.
 - **Mock Interfaces**: Wraps BLastro `ImageBuffer` objects inside C++ mock classes (`PCLImageMock`, `PCLViewMock`) that present PCL-compatible method signatures to loaded modules.
-- **ABI Stub Overrides**: Python script `core/generate_stubs.py` parses PCL header declarations to generate C++ ABI stubs. `PCLBridge` dynamically overrides these stubs at runtime with BLastro engine functions.
+- **ABI Stub Overrides**: Python script `pcl/generate_stubs.py` parses PCL header declarations to generate C++ ABI stubs. `PCLBridge` dynamically overrides these stubs at runtime with BLastro engine functions.
 
 ---
 

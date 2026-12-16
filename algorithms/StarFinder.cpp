@@ -66,22 +66,6 @@ static void gaussianBlur2D(const std::vector<float>& input, std::vector<float>& 
     }
 }
 
-// 2D Gaussian profile helper
-static double evaluateGaussian(double x, double y, double mean_x, double mean_y,
-                                double sig_x, double sig_y, double theta, double A, double B) {
-    double dx = x - mean_x;
-    double dy = y - mean_y;
-    double cost = std::cos(theta);
-    double sint = std::sin(theta);
-    double rot_x = dx * cost - dy * sint;
-    double rot_y = dy * cost + dx * sint;
-
-    if (sig_x < 1e-5) sig_x = 1e-5;
-    if (sig_y < 1e-5) sig_y = 1e-5;
-
-    return A * std::exp(- (rot_x * rot_x) / (2.0 * sig_x * sig_x) - (rot_y * rot_y) / (2.0 * sig_y * sig_y)) + B;
-}
-
 static double estimateBackgroundNoise(const float* data, int numPixels) {
     // Sample a subset of pixels to be fast (up to 20000 pixels)
     int sampleSize = std::min(numPixels, 20000);
@@ -376,7 +360,6 @@ std::vector<Star> StarFinder::findStars(GrayscaleImagePtr img,
             std::vector<double> patchValues(patchDim * patchDim);
             double patchMax = -1e30;
             double patchMin = 1e30;
-            double patchSum = 0.0;
             for (int py = -patchRadius; py <= patchRadius; ++py) {
                 for (int px = -patchRadius; px <= patchRadius; ++px) {
                     double val = data[(y_max + py) * w + (x_max + px)];
@@ -384,7 +367,6 @@ std::vector<Star> StarFinder::findStars(GrayscaleImagePtr img,
                     patchValues[pIdx] = val;
                     if (val > patchMax) patchMax = val;
                     if (val < patchMin) patchMin = val;
-                    patchSum += val;
                 }
             }
 
@@ -540,7 +522,6 @@ std::vector<Star> StarFinder::findStars(GrayscaleImagePtr img,
                     double mean_y = fitRes.x[1];
                     double sig_x = std::abs(fitRes.x[2]);
                     double sig_y = std::abs(fitRes.x[3]);
-                    double theta = fitRes.x[4];
                     star_lvl = fitRes.x[5];
                     bkg_lvl = fitRes.x[6];
 

@@ -16,7 +16,7 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "PCLStubs.h"
+#include "pcl/PCLStubs.h"
 #include <QDebug>
 #include <unordered_map>
 #include <string>

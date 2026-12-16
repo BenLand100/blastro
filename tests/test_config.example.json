@@ -1,0 +1,9 @@
+{
+  "siril_spcc_catalog_folder": "/path/to/SirilData/spcc_catalog",
+  "siril_astrometry_catalog_folder": "/path/to/SirilData/astrometry",
+  "siril_spcc_database_folder": "/path/to/SirilData/spcc_database",
+  "solve_field_binary": "/usr/bin/solve-field",
+  "astap_binary": "/usr/bin/astap",
+  "reference_osc_fits": "tests/reference/sh2_190_osc_crop_1024.fits",
+  "enable_network_tests": false
+}

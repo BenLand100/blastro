@@ -21,8 +21,8 @@ script_dir = os.path.dirname(os.path.abspath(__file__))
 repo_root = os.path.abspath(os.path.join(script_dir, ".."))
 
 pcl_api_cpp = os.path.join(repo_root, "thirdparty/PCL/src/pcl/APIInterface.cpp")
-stubs_h_path = os.path.join(repo_root, "core/PCLStubs.h")
-stubs_cpp_path = os.path.join(repo_root, "core/PCLStubs.cpp")
+stubs_h_path = os.path.join(repo_root, "pcl/PCLStubs.h")
+stubs_cpp_path = os.path.join(repo_root, "pcl/PCLStubs.cpp")
 
 
 if not os.path.exists(pcl_api_cpp):
@@ -67,7 +67,7 @@ with open(stubs_h_path, "w") as f:
 
 # Generate PCLStubs.cpp
 cpp_code = []
-cpp_code.append('#include "PCLStubs.h"')
+cpp_code.append('#include "pcl/PCLStubs.h"')
 cpp_code.append('#include <QDebug>')
 cpp_code.append('#include <unordered_map>')
 cpp_code.append('#include <string>')

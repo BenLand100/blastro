@@ -20,8 +20,6 @@ add_library(blastro_core
     RGBImage.cpp
     ImageBatch.cpp
     WorkspaceRegistry.cpp
-    PCLBridge.cpp
-    PCLStubs.cpp
     TempDirectory.cpp
     StageCache.cpp
     Preferences.cpp
@@ -31,10 +29,8 @@ add_library(blastro_core
 )
 target_include_directories(blastro_core PUBLIC 
     ${CMAKE_CURRENT_SOURCE_DIR}/..
-    ${CMAKE_SOURCE_DIR}/thirdparty/PCL/include
 )
 target_link_libraries(blastro_core 
-    PUBLIC Qt6::Core Qt6::Gui Qt6::Widgets OpenMP::OpenMP_CXX
-    PRIVATE ${CMAKE_DL_LIBS}
+    PUBLIC Qt6::Core Qt6::Gui OpenMP::OpenMP_CXX
 )
 

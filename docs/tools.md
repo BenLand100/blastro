@@ -4,7 +4,7 @@ title: BLastro Developer & Diagnostic Tools
 description: Reusable Python CLI utilities in tools/ for inspecting FITS files and downloading local Siril Gaia DR3 / SPCC catalog data.
 tags: [tools, python, fits, diagnostics, cli, siril, catalogs, gaia, spcc]
 resource: tools/
-timestamp: 2026-12-15T20:15:00Z
+timestamp: 2026-12-16T19:00:00Z
 ---
 
 # BLastro Developer & Diagnostic Tools
@@ -25,6 +25,22 @@ Inspects FITS headers and computes sampled per-channel pixel statistics (`min`, 
 
 # Print selected header keywords + full-resolution stats
 ./tools/fits_inspect.py --headers --filter NAXIS BITPIX IMAGETYP EXPTIME GAIN BAYERPAT --stats --stride 1 /path/to/image.fits
+```
+
+---
+
+## `tools/fits_crop.py`
+
+Extracts a centered (or custom-offset) rectangular crop from a 2D or 3D uncompressed FITS image using only the Python 3 standard library. Preserves all FITS header cards while updating `NAXIS1`/`NAXIS2` and shifting `CRPIX1`/`CRPIX2` if WCS keywords are present. Useful for creating small real-sky test fixtures from full-frame stacks.
+
+### Usage
+
+```bash
+# Centered 1024x1024 crop
+./tools/fits_crop.py /path/to/full_stack.fit tests/reference/sh2_190_osc_crop_1024.fits --size 1024
+
+# Custom region
+./tools/fits_crop.py input.fit output.fits --width 800 --height 600 --x0 2000 --y0 1500
 ```
 
 ---

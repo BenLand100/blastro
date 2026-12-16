@@ -8,12 +8,13 @@ Welcome to the BLastro developer documentation. This file is the single canonica
 
 | Location | CMake Target | Primary Responsibility | Allowed Dependencies |
 | :--- | :--- | :--- | :--- |
-| `core/` | `blastro_core` | Data structures (`ImageBuffer`, `GrayscaleImage`, `RGBImage`, `ImageBatch`, `ImageMetadata`), `WorkspaceRegistry`, `PCLBridge` / `PCLStubs`, `MathUtils`, `Logger`, `Preferences`, `ProjectDataSerializer`, `TempDirectory` | `Qt6::Core`, `Qt6::Gui`, `Qt6::Widgets` (for `PCLBridge` UI mocking), `dl` |
-| `io/` | `blastro_io` | FITS and standard image readers/writers (`FitsIO`, `QtImageIO`, `ImageReader`, `ImageWriter`) | `blastro_core`, `Qt6::Gui`, CCfits, cfitsio |
-| `algorithms/` | `blastro_algorithms` | Astronomical processing (`CalibrationAlgorithm`, `DebayerAlgorithm`, `StarFinder`, `RegisterAlgorithm`, `AlignAlgorithm`, `StackingAlgorithm`, `BackgroundExtractor`, `StretchingAlgorithm`, `ColorCalibrationAlgorithm`, `PlatesolveAlgorithm`, `PixelMathAlgorithm`, `PreprocessingPipeline`, `Warping`) | `blastro_core`, `blastro_io`, `OpenMP::OpenMP_CXX`, `Qt6::Network` |
-| `ui/` | `blastro_ui` | Qt MDI Workspace (`MainWindow`, `WorkspaceArea`, `ImageView`, `WorkspaceImageWindow`), `AlgorithmDialog` subclasses, `PreprocessingWizardDialog`, `LogWindow`, `PreferencesWindow`, `UpdateManagerDialog`, `ProjectUISerializer` | `blastro_core`, `blastro_algorithms`, `blastro_io`, `Qt6::Core`, `Qt6::Gui`, `Qt6::Widgets`, `Qt6::Network` |
+| `core/` | `blastro_core` | Data structures (`ImageBuffer`, `GrayscaleImage`, `RGBImage`, `ImageBatch`, `ImageMetadata`), `WorkspaceRegistry`, `MathUtils`, `Logger`, `Preferences`, `ProjectDataSerializer`, `TempDirectory`, `StageCache` | `Qt6::Core`, `Qt6::Gui`, `OpenMP::OpenMP_CXX` |
+| `pcl/` | `blastro_pcl` | PixInsight PCL C++ ABI bridge (`PCLBridge`, `PCLCoreMocks`, `PCLWidgetMocks`, `PCLStubs`, `generate_stubs.py`) | `blastro_core`, `Qt6::Core`, `Qt6::Gui`, `Qt6::Widgets`, `dl` |
+| `io/` | `blastro_io` | FITS, XISF, and standard image readers/writers (`FitsIO`, `XisfIO`, `QtImageIO`, `ImageReader`, `ImageWriter`) | `blastro_core`, `Qt6::Gui`, CCfits, cfitsio |
+| `algorithms/` | `blastro_algorithms` | Astronomical processing (`CalibrationAlgorithm`, `DebayerAlgorithm`, `StarFinder`, `RegisterAlgorithm`, `AlignAlgorithm`, `StackingAlgorithm`, `BackgroundExtractor`, `StretchingAlgorithm`, `ColorCalibrationAlgorithm`, `PlatesolveAlgorithm`, `PixelMathAlgorithm`, `PreprocessingPipeline`, `Warping`, `SirilCatalogReader`) | `blastro_core`, `blastro_io`, `OpenMP::OpenMP_CXX`, `Qt6::Network` |
+| `ui/` | `blastro_ui` | Qt MDI Workspace (`MainWindow`, `MainWindowExecution`, `MainWindowImageOps`, `MainWindowProject`, `WorkspaceArea`, `ImageView`, `WorkspaceImageWindow`), `AlgorithmDialog` subclasses, `PreprocessingWizardDialog` (`PpwControlTab`, `PpwFilesAndPreview`, `PpwFrameSelection`, `PpwExecution`), `WorkflowRunner`, `LogWindow`, `PreferencesWindow`, `UpdateManagerDialog`, `ProjectUISerializer` | `blastro_core`, `blastro_pcl`, `blastro_algorithms`, `blastro_io`, `Qt6::Core`, `Qt6::Gui`, `Qt6::Widgets`, `Qt6::Network` |
 | `main.cpp` | `blastro` (executable) | Application entry point, CLI parsing (`-i`/`--image`, `-p`/`--project`, `-s`/`--session`, `-n`/`--no-restore`, `--run-algo`, `--run-pcl`, `--run-workflow`, `--opts`, `-e`/`--exit`), startup bootstrap | All libraries above |
-| `tests/` | `test_algorithms`, `test_ui_workflows`, `test_pcc` | C++ unit and integration tests (`test_algorithms` and `test_ui_workflows` run offline via `ctest`; `test_pcc` tests live Gaia/APASS TAP queries on a WCS-solved FITS file) | `blastro_core`, `blastro_algorithms`, `blastro_io`, `blastro_ui`, Qt6, OpenMP |
+| `tests/` | `test_registration_alignment`, `test_calibration_stacking`, `test_processing_algorithms`, `test_preprocessing_io`, `test_pcl_bridge`, `test_ui_workflows`, `test_pcc` | Focused CTest suites (`test_registration_alignment`, `test_calibration_stacking`, `test_processing_algorithms`, `test_preprocessing_io` are headless; `test_pcl_bridge` tests the PCL UI bridge offscreen; `test_ui_workflows` runs OSC + MONO end-to-end; `test_pcc` runs real-sky `solve-field` + local Siril Gaia DR3 PCC/SPCC using `tests/test_config.local.json` + `tests/reference/` and skips cleanly if unconfigured) | Headless suites: `blastro_core`, `blastro_io`, `blastro_algorithms`, `Qt6::Core`, `Qt6::Gui`, `Qt6::Network`, OpenMP; `test_pcl_bridge`: `blastro_core`, `blastro_pcl`, `Qt6::Widgets` |
 | `tools/` | *(Python CLI)* | Reusable developer & diagnostic utilities (e.g., `fits_inspect.py` for FITS header & per-channel statistics) | Python 3 stdlib |
 
 ---
@@ -21,10 +22,10 @@ Welcome to the BLastro developer documentation. This file is the single canonica
 ## Critical Architectural Invariants (DO NOT VIOLATE)
 
 1. **Strict Dependency Hierarchy**:
-   - `core/` MUST NEVER include headers from `algorithms/`, `io/`, or `ui/`.
-   - `algorithms/` and `io/` depend on `core/` (and `algorithms/` may depend on `io/`), but MUST NEVER depend on `ui/`.
-   - `ui/` depends on `core/`, `io/`, and `algorithms/`.
-   - *Note*: `blastro_core` currently links `Qt6::Widgets` only because `PCLBridge` implements PCL GUI widget mocks. Do not introduce new `Qt6::Widgets` dependencies into other `core/` classes.
+   - `core/` MUST NEVER include headers from `pcl/`, `algorithms/`, `io/`, or `ui/`, and MUST NEVER depend on `Qt6::Widgets`.
+   - `pcl/` depends on `core/` (and `Qt6::Widgets` / `dl` for PCL UI mocking and dynamic loading), but MUST NEVER depend on `io/`, `algorithms/`, or `ui/`.
+   - `algorithms/` and `io/` depend on `core/` (and `algorithms/` may depend on `io/`), but MUST NEVER depend on `pcl/` or `ui/`.
+   - `ui/` depends on `core/`, `pcl/`, `io/`, and `algorithms/`.
 2. **Canonical Include Paths**:
    - Always include project headers with their module prefix: `#include "core/GrayscaleImage.h"`, `#include "io/ImageReader.h"`, `#include "algorithms/StarFinder.h"`.
    - Never use relative `../` include paths.
@@ -55,15 +56,17 @@ mkdir -p build && cd build
 cmake ..
 cmake --build . -j$(nproc)
 
-# Run all offline unit and end-to-end UI workflow tests (OSC + MONO)
-ctest --output-on-failure
+# Run all unit, integration, and end-to-end UI workflow tests in parallel (7 CTest suites)
+ctest --output-on-failure -j$(nproc)
 
 # Or run individual test binaries directly
-./test_algorithms
-./test_ui_workflows ./blastro
-
-# Optional: run online photometric/spectral calibration test (requires a WCS-solved FITS file & network)
-./test_pcc /path/to/solved_image.fit
+./tests/test_registration_alignment
+./tests/test_calibration_stacking
+./tests/test_processing_algorithms
+./tests/test_preprocessing_io
+./tests/test_pcl_bridge
+./tests/test_ui_workflows ./blastro
+./tests/test_pcc                     # Uses tests/test_config.local.json + tests/reference/ (pass --online to also run APASS)
 
 # Launch the application
 ./blastro
@@ -95,4 +98,4 @@ Before submitting changes:
 - [ ] Background worker threads never touch Qt GUI widgets directly.
 - [ ] New algorithm parameters are exposed with sane defaults in both manual dialogs and Preprocessing Wizard controls (where applicable).
 - [ ] Relevant OKF files in `docs/` are updated to match code/UI changes.
-- [ ] `cmake --build build -j$(nproc)` builds cleanly and `./build/test_algorithms` passes.
+- [ ] `cmake --build build -j$(nproc)` builds with zero warnings and `ctest --test-dir build --output-on-failure -j$(nproc)` passes.

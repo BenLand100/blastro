@@ -1,0 +1,543 @@
+/*
+ * BLastro - Astronomical Image Processing Software
+ * Copyright (C) 2026 Benjamin Land
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+
+#include "ui/MainWindow.h"
+#include "ui/WorkflowRunner.h"
+#include "ui/LogWindow.h"
+#include "pcl/PCLBridge.h"
+#include "core/Logger.h"
+#include "io/QtImageIO.h"
+#include "io/FitsIO.h"
+#include "io/XisfIO.h"
+#include "algorithms/PixelMathAlgorithm.h"
+#include "algorithms/StackingAlgorithm.h"
+#include "algorithms/CalibrationAlgorithm.h"
+#include "algorithms/DebayerAlgorithm.h"
+#include "algorithms/RegisterAlgorithm.h"
+#include "algorithms/StarFindingAlgorithm.h"
+#include "algorithms/AlignAlgorithm.h"
+#include "algorithms/BackgroundExtractionAlgorithm.h"
+#include "algorithms/StretchingAlgorithmWrapper.h"
+#include "algorithms/StarFinder.h"
+#include "algorithms/PlatesolveAlgorithm.h"
+#include "algorithms/ColorCalibrationAlgorithm.h"
+#include "algorithms/ImageOperations.h"
+#include "ui/PixelMathDialog.h"
+#include "ui/StackingDialog.h"
+#include "ui/CalibrationDialog.h"
+#include "ui/DebayerDialog.h"
+#include "ui/RegisterDialog.h"
+#include "ui/StarFindingDialog.h"
+#include "ui/AlignDialog.h"
+#include "ui/BackgroundExtractionDialog.h"
+#include "ui/StretchingDialog.h"
+#include "ui/AlgorithmDialog.h"
+#include "ui/PlatesolveDialog.h"
+#include "ui/ColorCalibrationDialog.h"
+#include "ui/PreferencesWindow.h"
+#include "ui/UpdateManagerDialog.h"
+#include "ui/WorkspaceImageWindow.h"
+#include "ui/PreprocessingWizardDialog.h"
+#include "ui/BatchImageWidget.h"
+#include "core/TempDirectory.h"
+#include "core/Preferences.h"
+#include "core/ProjectDataSerializer.h"
+#include "ui/ProjectUISerializer.h"
+#include <QFileDialog>
+#include <QInputDialog>
+#include <QMessageBox>
+#include <QFileInfo>
+#include <QApplication>
+#include <QFile>
+#include <QTextStream>
+#include <QDir>
+#include <QDirIterator>
+#include <QStatusBar>
+#include <QStandardPaths>
+#include <QTimer>
+
+namespace blastro {
+
+void AlgorithmWorker::run() {
+    try {
+        std::unique_ptr<Algorithm> alg;
+        if (m_name == "PixelMath") {
+            alg = std::make_unique<PixelMathAlgorithm>();
+        } else if (m_name == "Stacking") {
+            alg = std::make_unique<StackingAlgorithm>();
+        } else if (m_name == "Calibration") {
+            alg = std::make_unique<CalibrationAlgorithm>();
+        } else if (m_name == "Debayer") {
+            alg = std::make_unique<DebayerAlgorithm>();
+        } else if (m_name == "StarFinding") {
+            alg = std::make_unique<StarFindingAlgorithm>();
+        } else if (m_name == "Register") {
+            alg = std::make_unique<RegisterAlgorithm>();
+        } else if (m_name == "Align") {
+            alg = std::make_unique<AlignAlgorithm>();
+        } else if (m_name == "BackgroundExtraction") {
+            alg = std::make_unique<BackgroundExtractionAlgorithm>();
+        } else if (m_name == "Stretching") {
+            alg = std::make_unique<StretchingAlgorithmWrapper>();
+        } else if (m_name == "Platesolve") {
+            alg = std::make_unique<PlatesolveAlgorithm>();
+        } else if (m_name == "Color Calibration" || m_name == "ColorCalibration") {
+            alg = std::make_unique<ColorCalibrationAlgorithm>();
+        } else {
+            throw std::runtime_error("Unknown algorithm: " + m_name);
+        }
+
+        alg->execute(m_workspace, m_config, [this](int percent) {
+            emit progressUpdated(percent);
+        });
+
+        emit finished(true, "");
+    } catch (const std::exception& e) {
+        emit finished(false, QString::fromStdString(e.what()));
+    }
+}
+
+void PCLProcessWorker::run() {
+    try {
+        bool ok = m_bridge->executeProcessInstance(m_processId, m_hProcess, m_buffers);
+        emit finished(ok, ok ? "" : "PCL process execution returned failure status.");
+    } catch (const std::exception& e) {
+        emit finished(false, QString::fromStdString(e.what()));
+    }
+}
+
+
+void MainWindow::executeAlgorithmSlot(const std::string& name, const std::map<std::string, std::string>& config) {
+    if (m_algorithmRunning) {
+        QMessageBox::warning(this, "Algorithm Execution", "Another process or algorithm is currently running. Please wait for it to complete.");
+        return;
+    }
+
+    std::map<std::string, std::string> resolvedConfig = config;
+
+    std::string targetName = resolvedConfig.count("target") ? resolvedConfig.at("target") : (resolvedConfig.count("input_name") ? resolvedConfig.at("input_name") : "");
+    std::string outName = resolvedConfig.count("output_name") ? resolvedConfig.at("output_name") : "";
+
+    bool isInPlace = (!targetName.empty() && (outName.empty() || outName == targetName));
+
+    if (!isInPlace && resolvedConfig.count("output_name")) {
+        std::string base = outName;
+        if (m_workspace.contains(base)) {
+            int suffix = 1;
+            std::string candidate = base + "_" + std::to_string(suffix);
+            while (m_workspace.contains(candidate)) {
+                suffix++;
+                candidate = base + "_" + std::to_string(suffix);
+            }
+            resolvedConfig["output_name"] = candidate;
+        }
+    }
+
+    if (isInPlace && !targetName.empty()) {
+        WorkspaceImageWindow* win = m_workspaceArea->getImageWindow(QString::fromStdString(targetName));
+        if (win) {
+            win->saveUndoState();
+        }
+    }
+
+    // Disable menu bar and inner widgets of non-log MDI subwindows to prevent concurrent modifications,
+    // while keeping the main window and LogWindow responsive and interactive.
+    setProcessingState(true);
+    m_algorithmRunning = true;
+
+    // Reset and show progress bar with standard range
+    m_progressBar->setRange(0, 100);
+    m_progressBar->setValue(0);
+    m_progressBar->show();
+    showStatusMessage(QString("Running %1...").arg(QString::fromStdString(name)));
+
+    // Create background thread and worker
+    QThread* thread = new QThread(this);
+    AlgorithmWorker* worker = new AlgorithmWorker(name, resolvedConfig, m_workspace);
+    worker->moveToThread(thread);
+
+    // Wire up progress updates
+    connect(worker, &AlgorithmWorker::progressUpdated, m_progressBar, &QProgressBar::setValue);
+
+    // Wire up thread start and finish
+    connect(thread, &QThread::started, worker, &AlgorithmWorker::run);
+    connect(worker, &AlgorithmWorker::finished, this, [this, thread, worker, name, resolvedConfig, isInPlace, targetName](bool success, const QString& errorMsg) {
+        // Stop thread event loop and wait for completion
+        thread->quit();
+        thread->wait();
+
+        // Cleanup thread and worker
+        worker->deleteLater();
+        thread->deleteLater();
+
+        // Reset UI state
+        m_progressBar->hide();
+        showStatusMessage("Ready");
+        m_algorithmRunning = false;
+
+        // Re-enable menu bar and inner widgets of all MDI subwindows
+        setProcessingState(false);
+
+        if (success) {
+            try {
+                if (isInPlace && !targetName.empty()) {
+                    QString qTarget = QString::fromStdString(targetName);
+                    if (m_workspace.contains(targetName)) {
+                        WorkspaceElement updatedElem = m_workspace.getElement(targetName);
+                        WorkspaceImageWindow* win = m_workspaceArea->getImageWindow(qTarget);
+                        if (win) {
+                            win->setElement(updatedElem);
+                            win->notifyImageUpdated();
+                        }
+                    }
+                    updateImageMenuState();
+                } else {
+                    if (resolvedConfig.count("input_name")) {
+                        QString qInputName = QString::fromStdString(resolvedConfig.at("input_name"));
+                        WorkspaceImageWindow* win = m_workspaceArea->getImageWindow(qInputName);
+                        if (win) {
+                            win->notifyImageUpdated();
+                        }
+                    }
+                }
+
+                if (resolvedConfig.count("output_name")) {
+                    std::string outName = resolvedConfig.at("output_name");
+                    QString qOutName = QString::fromStdString(outName);
+
+                    if (name == "BackgroundExtraction") {
+                        WorkspaceImageWindow* win = m_workspaceArea->getImageWindow(qOutName);
+                        if (win) {
+                            if (ImageView* iv = win->imageView()) {
+                                iv->setShowBgeControlPoints(false);
+                            }
+                        }
+                    }
+
+                    showStatusMessage(QString("Successfully completed %1: %2").arg(QString::fromStdString(name)).arg(qOutName), 5000);
+                } else {
+                    showStatusMessage(QString("Successfully completed %1").arg(QString::fromStdString(name)), 5000);
+                }
+            } catch (const std::exception& e) {
+                QMessageBox::critical(this, "Display Error",
+                                     QString("Algorithm finished successfully, but failed to retrieve or display the output element:\n%1").arg(e.what()));
+            }
+        } else {
+            if (!m_workflowRunning) {
+                QMessageBox::critical(this, QString("%1 Error").arg(QString::fromStdString(name)),
+                                     QString("Error during execution:\n%1").arg(errorMsg));
+            } else {
+                Logger::error("MainWindow", QString("%1 failed: %2").arg(QString::fromStdString(name), errorMsg));
+            }
+        }
+
+        emit algorithmRunFinished(QString::fromStdString(name), success, errorMsg);
+
+        if (!m_workflowRunning) {
+            onCLIActionFinished();
+        }
+    });
+
+    // Start execution!
+    thread->start();
+}
+
+
+void MainWindow::ensurePCLBridge() {
+    if (!m_pclBridge) {
+        m_pclBridge = std::make_unique<PCLBridge>(this);
+        PCLBridge::setSubWindowFactory([this](QWidget* widget, const QString& processId, const QString& title) {
+            createPCLPluginSubWindow(widget, processId, title);
+        });
+        PCLBridge::setExecuteProcessHandler([this](const QString& processId, void* hProcess) {
+            return executePCLProcessOnActiveImage(processId, hProcess);
+        });
+        connect(m_pclBridge.get(), &PCLBridge::progressUpdated, this, [this](int percent) {
+            if (m_progressBar) {
+                if (m_progressBar->isHidden()) {
+                    m_progressBar->setRange(0, 100);
+                    m_progressBar->show();
+                }
+                m_progressBar->setValue(percent);
+                if (percent >= 100) {
+                    m_progressBar->hide();
+                }
+            }
+        });
+    }
+}
+
+void MainWindow::setProcessingState(bool processing) {
+    menuBar()->setDisabled(processing);
+    for (auto* subWin : m_workspaceArea->subWindowList()) {
+        auto* widget = subWin->widget();
+        if (widget) {
+            // Keep Process Console and Preprocessing Wizard fully functional and responsive
+            if (qobject_cast<LogWindow*>(widget) || qobject_cast<PreprocessingWizardDialog*>(widget)) {
+                continue;
+            }
+            widget->setDisabled(processing);
+            if (auto* imgWin = qobject_cast<WorkspaceImageWindow*>(widget)) {
+                imgWin->setUpdatesSuspended(processing);
+            }
+            
+            // Lock or restore subwindow resizing
+            if (processing) {
+                subWin->setFixedSize(subWin->size());
+            } else {
+                subWin->setMinimumSize(0, 0);
+                subWin->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+            }
+        }
+    }
+}
+
+void MainWindow::loadAndShowPlugin(const QString& path) {
+    ensurePCLBridge();
+    bool success = false;
+    if (m_pclBridge->loadModule(path)) {
+        success = true;
+        auto processes = m_pclBridge->registeredProcesses();
+        for (const auto& proc : processes) {
+            addPCLProcessToMenu(proc);
+        }
+        if (processes.empty()) {
+            qWarning() << "[MainWindow] No registered processes found in loaded module:" << path;
+        }
+    } else {
+        qWarning() << "[MainWindow] Failed to load module from:" << path;
+    }
+
+    if (!success) {
+        if (QCoreApplication::arguments().contains("--test-load") || 
+            QCoreApplication::arguments().contains("--load-plugin")) {
+            qCritical() << "[MainWindow] Plugin load failed. Exiting.";
+            std::exit(1);
+        }
+    }
+}
+
+QMdiSubWindow* MainWindow::createPluginSubWindow(QWidget* widget, const QString& title) {
+    QMdiSubWindow* subWindow = m_workspaceArea->addSubWindow(widget);
+    subWindow->setWindowTitle(title);
+    subWindow->setAttribute(Qt::WA_DeleteOnClose);
+    subWindow->show();
+    return subWindow;
+}
+
+QMdiSubWindow* MainWindow::createPCLPluginSubWindow(QWidget* widget, const QString& processId, const QString& title) {
+    QMdiSubWindow* subWindow = m_workspaceArea->addSubWindow(widget);
+    if (subWindow) {
+        subWindow->setWindowTitle(title);
+        subWindow->setAttribute(Qt::WA_DeleteOnClose, false);
+        subWindow->show();
+        m_openPCLInterfaces[processId] = subWindow;
+        connect(subWindow, &QObject::destroyed, this, [this, processId]() {
+            m_openPCLInterfaces.erase(processId);
+        });
+    }
+    return subWindow;
+}
+
+void MainWindow::addPCLProcessToMenu(const QString& processId) {
+    if (!m_algoMenu) return;
+
+    // Prevent duplicates
+    for (QAction* action : m_algoMenu->actions()) {
+        if (action->text() == processId) {
+            return;
+        }
+    }
+
+    // Append a separator before the first PCL process in the Algorithms menu
+    if (!m_pclSeparatorBelow) {
+        m_pclSeparatorBelow = m_algoMenu->addSeparator();
+    }
+
+    QAction* act = new QAction(processId, this);
+    connect(act, &QAction::triggered, this, [this, processId]() {
+        openPCLInterface(processId);
+    });
+
+    m_algoMenu->addAction(act);
+}
+
+void MainWindow::openPCLInterface(const QString& processId) {
+    auto it = m_openPCLInterfaces.find(processId);
+    if (it != m_openPCLInterfaces.end() && it->second) {
+        if (auto* innerWidget = it->second->widget()) {
+            innerWidget->show();
+        }
+        it->second->show();
+        m_workspaceArea->setActiveSubWindow(it->second);
+        it->second->setFocus();
+    } else {
+        ensurePCLBridge();
+        m_pclBridge->launchInterface(processId, this);
+    }
+}
+
+void MainWindow::onLoadPCLModule() {
+    QString filter = "PCL Modules (*.so);;All Files (*.*)";
+    QString filepath = QFileDialog::getOpenFileName(this, "Load PCL Module", "/opt/PixInsight/bin", filter);
+    if (filepath.isEmpty()) return;
+
+    ensurePCLBridge();
+
+    if (m_pclBridge->loadModule(filepath)) {
+        const api_module_description* desc = m_pclBridge->moduleDescription();
+        QString name = QString::fromUtf8(desc->name);
+        QString version = QString::fromUtf8(desc->versionInfo);
+        
+        auto processes = m_pclBridge->registeredProcesses();
+        QString procListStr = "";
+        for (const auto& proc : processes) {
+            if (!procListStr.isEmpty()) procListStr += ", ";
+            procListStr += proc;
+        }
+
+        QMessageBox::information(this, "Load Plugin",
+                                 QString("Successfully loaded PCL module:\n%1 (v%2)\n\nRegistered processes:\n%3")
+                                 .arg(name, version, procListStr.isEmpty() ? "None" : procListStr));
+        
+        if (!processes.empty()) {
+            for (const auto& proc : processes) {
+                addPCLProcessToMenu(proc);
+            }
+        }
+    } else {
+        QMessageBox::critical(this, "Load Plugin Error", "Failed to load PCL module. Check console for details.");
+    }
+}
+
+void MainWindow::onCheckForUpdates() {
+    UpdateManagerDialog dlg(this);
+    dlg.exec();
+}
+
+static void logImageBuffersStatistics(const QString& label, const std::vector<ImageBufferPtr>& bufs) {
+    static const char* chanNames[] = {"R","G","B","A"};
+    for (int c = 0; c < (int)bufs.size(); ++c) {
+        float sum = 0, minV = 1e9f, maxV = -1e9f;
+        const float* d = bufs[c]->data();
+        int n = bufs[c]->width() * bufs[c]->height();
+        for (int p = 0; p < n; ++p) { sum += d[p]; if(d[p]<minV)minV=d[p]; if(d[p]>maxV)maxV=d[p]; }
+        qDebug().noquote() << QString("[MainWindow] %1 Ch%2 mean=%3 min=%4 max=%5")
+            .arg(label).arg(bufs.size()>1 ? chanNames[c] : "Gray")
+            .arg(sum/n, 0, 'f', 6).arg(minV, 0, 'f', 6).arg(maxV, 0, 'f', 6);
+    }
+}
+
+bool MainWindow::executePCLProcessOnActiveImage(const QString& processId, void* hProcess) {
+    if (!m_pclBridge) return false;
+    if (m_algorithmRunning) {
+        QMessageBox::warning(this, "Process Execution", "Another process or algorithm is currently running. Please wait for it to complete.");
+        return false;
+    }
+
+    ImageVariant activeImg = m_workspaceArea->getActiveImage();
+    QString activeName = m_workspaceArea->getActiveImageName();
+    if (activeName.isEmpty()) {
+        QMessageBox::warning(this, "Execute Process", "No active image window to process. Open/activate an image first.");
+        return false;
+    }
+
+    std::vector<ImageBufferPtr> buffers;
+    if (std::holds_alternative<GrayscaleImagePtr>(activeImg)) {
+        auto img = std::get<GrayscaleImagePtr>(activeImg);
+        buffers.push_back(img->buffer());
+    } else if (std::holds_alternative<RGBImagePtr>(activeImg)) {
+        auto img = std::get<RGBImagePtr>(activeImg);
+        buffers.push_back(img->r()->buffer());
+        buffers.push_back(img->g()->buffer());
+        buffers.push_back(img->b()->buffer());
+    }
+
+    if (buffers.empty()) {
+        QMessageBox::warning(this, "Execute Process", "No image buffers found in the active window.");
+        return false;
+    }
+
+    logImageBuffersStatistics("Before", buffers);
+
+    qDebug() << "[MainWindow] Executing PCL process" << processId << "on active image" << activeName;
+    
+    setProcessingState(true);
+    m_algorithmRunning = true;
+
+    // Save undo state before PCL process mutates the buffers in-place!
+    if (auto* win = m_workspaceArea->getImageWindow(activeName)) {
+        win->saveUndoState();
+    }
+
+    // Reset and show progress bar with standard range
+    m_progressBar->setRange(0, 100);
+    m_progressBar->setValue(0);
+    m_progressBar->show();
+    showStatusMessage(QString("Running %1...").arg(processId));
+
+    // Create background thread and worker
+    QThread* thread = new QThread(this);
+    PCLProcessWorker* worker = new PCLProcessWorker(processId, hProcess, buffers, m_pclBridge.get());
+    worker->moveToThread(thread);
+
+    // Connect progress updates
+    connect(m_pclBridge.get(), &PCLBridge::progressUpdated, m_progressBar, &QProgressBar::setValue);
+
+    // Wire up thread start and finish
+    connect(thread, &QThread::started, worker, &PCLProcessWorker::run);
+    connect(worker, &PCLProcessWorker::finished, this, [this, thread, worker, processId, activeName, buffers](bool success, const QString& errorMsg) {
+        // Stop thread event loop and wait for completion
+        thread->quit();
+        thread->wait();
+
+        // Cleanup thread and worker
+        worker->deleteLater();
+        thread->deleteLater();
+
+        // Reset UI state
+        m_progressBar->hide();
+        showStatusMessage("Ready");
+        m_algorithmRunning = false;
+
+        // Re-enable menu bar and inner widgets of all MDI subwindows
+        setProcessingState(false);
+
+        if (success) {
+            logImageBuffersStatistics("After", buffers);
+            
+            // Notify the UI that the image has been modified in-place, preserving stretch settings
+            if (auto* win = m_workspaceArea->getImageWindow(activeName)) {
+                win->notifyImageUpdated();
+            }
+            
+            showStatusMessage(QString("%1 completed successfully.").arg(processId), 5000);
+        } else {
+            showStatusMessage(QString("%1 failed.").arg(processId), 5000);
+            QMessageBox::critical(this, "Process Execution Error", QString("%1 execution failed. Check console for details. %2").arg(processId, errorMsg));
+        }
+    });
+
+    thread->start();
+    return true;
+}
+
+
+
+} // namespace blastro

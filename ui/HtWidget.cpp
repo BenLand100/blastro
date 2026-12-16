@@ -119,8 +119,6 @@ void HtWidget::paintEvent(QPaintEvent* event) {
         return std::abs(b - 0.0) < 1e-4 && std::abs(w - 1.0) < 1e-4 && std::abs(m - 0.5) < 1e-4;
     };
 
-    int activeIdx = m_activeChannel;
-
     // Draw background/inactive curves first
     for (int c = 0; c < 6; ++c) {
         if (isChannelActive(c)) continue;
