@@ -47,7 +47,9 @@ static GrayscaleImagePtr cloneGrayscale(GrayscaleImagePtr src) {
     int h = src->height();
     auto dstBuf = std::make_shared<ImageBuffer>(w, h);
     std::copy(src->buffer()->data(), src->buffer()->data() + w * h, dstBuf->data());
-    return std::make_shared<GrayscaleImage>(dstBuf);
+    auto out = std::make_shared<GrayscaleImage>(dstBuf);
+    out->setMetadata(src->metadata());
+    return out;
 }
 
 static RGBImagePtr cloneRGB(RGBImagePtr src) {
@@ -55,7 +57,9 @@ static RGBImagePtr cloneRGB(RGBImagePtr src) {
     auto r = cloneGrayscale(src->r());
     auto g = cloneGrayscale(src->g());
     auto b = cloneGrayscale(src->b());
-    return std::make_shared<RGBImage>(r, g, b);
+    auto out = std::make_shared<RGBImage>(r, g, b);
+    out->setMetadata(src->metadata());
+    return out;
 }
 
 StretchingDialog::StretchingDialog(WorkspaceRegistry& workspace, QWidget* parent)

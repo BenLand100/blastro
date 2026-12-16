@@ -182,7 +182,9 @@ GrayscaleImagePtr StretchingAlgorithm::stretchHistogramGrayscale(GrayscaleImageP
         outData[i] = evaluateHistogramPixel(inData[i], p);
     }
 
-    return std::make_shared<GrayscaleImage>(outBuffer);
+    auto out = std::make_shared<GrayscaleImage>(outBuffer);
+    out->setMetadata(src->metadata());
+    return out;
 }
 
 RGBImagePtr StretchingAlgorithm::stretchHistogramRGB(RGBImagePtr src,
@@ -238,12 +240,16 @@ RGBImagePtr StretchingAlgorithm::stretchHistogramRGB(RGBImagePtr src,
             }
         }
 
-        return std::make_shared<RGBImage>(outR, outG, outB);
+        auto out = std::make_shared<RGBImage>(outR, outG, outB);
+        out->setMetadata(src->metadata());
+        return out;
     } else {
         auto extR = stretchHistogramGrayscale(src->r(), blackpoint[0], whitepoint[0], midpoint[0]);
         auto extG = stretchHistogramGrayscale(src->g(), blackpoint[1], whitepoint[1], midpoint[1]);
         auto extB = stretchHistogramGrayscale(src->b(), blackpoint[2], whitepoint[2], midpoint[2]);
-        return std::make_shared<RGBImage>(extR, extG, extB);
+        auto out = std::make_shared<RGBImage>(extR, extG, extB);
+        out->setMetadata(src->metadata());
+        return out;
     }
 }
 
@@ -271,7 +277,9 @@ GrayscaleImagePtr StretchingAlgorithm::stretchGhsGrayscale(GrayscaleImagePtr src
         outData[i] = evaluateGhsPixel(inData[i], p, symmetryPoint, shadowProtect, highlightProtect, form);
     }
 
-    return std::make_shared<GrayscaleImage>(outBuffer);
+    auto out = std::make_shared<GrayscaleImage>(outBuffer);
+    out->setMetadata(src->metadata());
+    return out;
 }
 
 RGBImagePtr StretchingAlgorithm::stretchGhsRGB(RGBImagePtr src,
@@ -331,12 +339,16 @@ RGBImagePtr StretchingAlgorithm::stretchGhsRGB(RGBImagePtr src,
             }
         }
 
-        return std::make_shared<RGBImage>(outR, outG, outB);
+        auto out = std::make_shared<RGBImage>(outR, outG, outB);
+        out->setMetadata(src->metadata());
+        return out;
     } else {
         auto extR = stretchGhsGrayscale(src->r(), lowPoint[0], highPoint[0], symmetryPoint[0], stretchFactor[0], shadowProtect[0], highlightProtect[0], form);
         auto extG = stretchGhsGrayscale(src->g(), lowPoint[1], highPoint[1], symmetryPoint[1], stretchFactor[1], shadowProtect[1], highlightProtect[1], form);
         auto extB = stretchGhsGrayscale(src->b(), lowPoint[2], highPoint[2], symmetryPoint[2], stretchFactor[2], shadowProtect[2], highlightProtect[2], form);
-        return std::make_shared<RGBImage>(extR, extG, extB);
+        auto out = std::make_shared<RGBImage>(extR, extG, extB);
+        out->setMetadata(src->metadata());
+        return out;
     }
 }
 
@@ -428,7 +440,9 @@ RGBImagePtr StretchingAlgorithm::stretchHistogramHSL(RGBImagePtr src,
         outBData[i] = std::clamp(b, 0.0f, 1.0f);
     }
 
-    return std::make_shared<RGBImage>(outR, outG, outB);
+    auto out = std::make_shared<RGBImage>(outR, outG, outB);
+    out->setMetadata(src->metadata());
+    return out;
 }
 
 RGBImagePtr StretchingAlgorithm::stretchGhsHSL(RGBImagePtr src,
@@ -486,7 +500,9 @@ RGBImagePtr StretchingAlgorithm::stretchGhsHSL(RGBImagePtr src,
         outBData[i] = std::clamp(b, 0.0f, 1.0f);
     }
 
-    return std::make_shared<RGBImage>(outR, outG, outB);
+    auto out = std::make_shared<RGBImage>(outR, outG, outB);
+    out->setMetadata(src->metadata());
+    return out;
 }
 
 static inline float evaluateLUT(float val, const std::vector<float>& lut) {
@@ -517,7 +533,9 @@ GrayscaleImagePtr StretchingAlgorithm::stretchCurvesGrayscale(GrayscaleImagePtr 
         outData[i] = evaluateLUT(inData[i], lut);
     }
 
-    return std::make_shared<GrayscaleImage>(outBuffer);
+    auto out = std::make_shared<GrayscaleImage>(outBuffer);
+    out->setMetadata(src->metadata());
+    return out;
 }
 
 RGBImagePtr StretchingAlgorithm::stretchCurvesRGB(RGBImagePtr src,
@@ -567,12 +585,16 @@ RGBImagePtr StretchingAlgorithm::stretchCurvesRGB(RGBImagePtr src,
             }
         }
 
-        return std::make_shared<RGBImage>(outR, outG, outB);
+        auto out = std::make_shared<RGBImage>(outR, outG, outB);
+        out->setMetadata(src->metadata());
+        return out;
     } else {
         auto extR = stretchCurvesGrayscale(src->r(), luts[0]);
         auto extG = stretchCurvesGrayscale(src->g(), luts[1]);
         auto extB = stretchCurvesGrayscale(src->b(), luts[2]);
-        return std::make_shared<RGBImage>(extR, extG, extB);
+        auto out = std::make_shared<RGBImage>(extR, extG, extB);
+        out->setMetadata(src->metadata());
+        return out;
     }
 }
 
@@ -623,7 +645,9 @@ RGBImagePtr StretchingAlgorithm::stretchCurvesHSL(RGBImagePtr src,
         outBData[i] = std::clamp(b, 0.0f, 1.0f);
     }
 
-    return std::make_shared<RGBImage>(outR, outG, outB);
+    auto out = std::make_shared<RGBImage>(outR, outG, outB);
+    out->setMetadata(src->metadata());
+    return out;
 }
 
 } // namespace blastro

@@ -291,12 +291,41 @@ static ImageMetadata coalesceMetadata(ImageBatchPtr batch, const std::vector<int
     FrameMetadata refFM = batch->frameMetadata(refIdx);
     outMeta = refFM.baseMetadata;
 
+    // Lazy-loaded disk batches often leave FrameMetadata::baseMetadata mostly empty
+    // (or containing only internal markers like DRIZZLED) while the full FITS headers
+    // live in the underlying frame image on disk. Pull metadata from the reference frame
+    // image so optical/sky/filter headers survive stacking.
+    {
+        ImageVariant refImg = batch->getImage(refIdx);
+        ImageMetadata imgMeta;
+        if (std::holds_alternative<RGBImagePtr>(refImg)) {
+            imgMeta = std::get<RGBImagePtr>(refImg)->metadata();
+        } else {
+            imgMeta = std::get<GrayscaleImagePtr>(refImg)->metadata();
+        }
+        batch->clearCache(refIdx);
+        if (!imgMeta.fitsKeywords.empty() || imgMeta.exposureTime > 0.0 || !imgMeta.filter.empty()) {
+            // Preserve any explicitly populated fields in refFM.baseMetadata on top of imgMeta
+            for (const auto& kv : outMeta.fitsKeywords) {
+                imgMeta.fitsKeywords[kv.first] = kv.second;
+            }
+            if (outMeta.exposureTime > 0.0) imgMeta.exposureTime = outMeta.exposureTime;
+            if (!outMeta.filter.empty()) imgMeta.filter = outMeta.filter;
+            outMeta = std::move(imgMeta);
+        }
+    }
+
     double totalExp = 0.0;
     for (int idx : selectedIndices) {
         totalExp += batch->frameMetadata(idx).baseMetadata.exposureTime;
     }
+    if (totalExp <= 0.0 && outMeta.exposureTime > 0.0) {
+        totalExp = outMeta.exposureTime * static_cast<double>(selectedIndices.size());
+    }
     outMeta.exposureTime = totalExp;
-    outMeta.fitsKeywords["EXPTIME"] = std::to_string(totalExp);
+    if (totalExp > 0.0) {
+        outMeta.fitsKeywords["EXPTIME"] = std::to_string(totalExp);
+    }
     outMeta.fitsKeywords["STACKCNT"] = std::to_string(selectedIndices.size());
 
     return outMeta;

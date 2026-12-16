@@ -328,6 +328,7 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
                         std::string outFilename = TempDirectory::getIntermediateFileName(origPath, "_aligned", i);
                         std::string fullOutPath = tempDir + "/" + outFilename;
 
+                        rResult.first->setMetadata(rgb->metadata());
                         FitsIO writer;
                         if (!writer.writeDrizzleRGBImage(fullOutPath, 
                                 rResult.first, rResult.second,
