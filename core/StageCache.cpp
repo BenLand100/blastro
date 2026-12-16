@@ -48,6 +48,8 @@ QJsonObject serializeFrameMetadata(const FrameMetadata& meta, bool includeStars)
     obj["starCount"] = meta.starCount;
     obj["fwhm"] = meta.fwhm;
     obj["snr"] = meta.snr;
+    obj["skyBackground"] = meta.skyBackground;
+    obj["dateObs"] = QString::fromStdString(meta.dateObs);
     obj["sourceWidth"] = meta.sourceWidth;
     obj["sourceHeight"] = meta.sourceHeight;
 
@@ -100,6 +102,8 @@ FrameMetadata deserializeFrameMetadata(const QJsonObject& obj) {
     meta.starCount = obj.value("starCount").toInt(0);
     meta.fwhm = obj.value("fwhm").toDouble(0.0);
     meta.snr = obj.value("snr").toDouble(0.0);
+    meta.skyBackground = obj.value("skyBackground").toDouble(0.0);
+    meta.dateObs = obj.value("dateObs").toString().toStdString();
     meta.sourceWidth = obj.value("sourceWidth").toInt(0);
     meta.sourceHeight = obj.value("sourceHeight").toInt(0);
 

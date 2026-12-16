@@ -275,18 +275,70 @@ static GrayscaleImagePtr stackChannels(const std::vector<GrayscaleImagePtr>& cha
     return std::make_shared<GrayscaleImage>(outBuffer);
 }
 
+int StackingAlgorithm::selectReferenceFrame(const ImageBatchPtr& batch, const std::vector<int>& selectedIndices) {
+    if (!batch || selectedIndices.empty()) return 0;
+
+    // 1. Prefer the selected frame with the highest star SNR (tie-break: lower skyBackground, then lower FWHM)
+    int bestSnrIdx = -1;
+    double bestSnr = 0.0;
+    double bestBg = std::numeric_limits<double>::max();
+    double bestFwhm = std::numeric_limits<double>::max();
+
+    for (int idx : selectedIndices) {
+        FrameMetadata fm = batch->frameMetadata(idx);
+        if (fm.snr > 0.0) {
+            bool better = false;
+            if (bestSnrIdx < 0 || fm.snr > bestSnr + 1e-6) {
+                better = true;
+            } else if (std::abs(fm.snr - bestSnr) <= 1e-6) {
+                double bg = (fm.skyBackground > 0.0) ? fm.skyBackground : std::numeric_limits<double>::max();
+                double fwhm = (fm.fwhm > 0.0) ? fm.fwhm : std::numeric_limits<double>::max();
+                if (bg < bestBg - 1e-9 || (std::abs(bg - bestBg) <= 1e-9 && fwhm < bestFwhm)) {
+                    better = true;
+                }
+            }
+            if (better) {
+                bestSnrIdx = idx;
+                bestSnr = fm.snr;
+                bestBg = (fm.skyBackground > 0.0) ? fm.skyBackground : std::numeric_limits<double>::max();
+                bestFwhm = (fm.fwhm > 0.0) ? fm.fwhm : std::numeric_limits<double>::max();
+            }
+        }
+    }
+    if (bestSnrIdx >= 0) {
+        return bestSnrIdx;
+    }
+
+    // 2. Fallback: exact zero-offset registered reference frame
+    for (int idx : selectedIndices) {
+        FrameMetadata fm = batch->frameMetadata(idx);
+        if (fm.registered && std::abs(fm.dx) < 1e-5 && std::abs(fm.dy) < 1e-5 && std::abs(fm.theta) < 1e-5) {
+            return idx;
+        }
+    }
+
+    // 3. Fallback: lowest positive sky background
+    int lowestBgIdx = -1;
+    double minBg = std::numeric_limits<double>::max();
+    for (int idx : selectedIndices) {
+        FrameMetadata fm = batch->frameMetadata(idx);
+        if (fm.skyBackground > 0.0 && fm.skyBackground < minBg) {
+            minBg = fm.skyBackground;
+            lowestBgIdx = idx;
+        }
+    }
+    if (lowestBgIdx >= 0) {
+        return lowestBgIdx;
+    }
+
+    return selectedIndices[0];
+}
+
 static ImageMetadata coalesceMetadata(ImageBatchPtr batch, const std::vector<int>& selectedIndices) {
     ImageMetadata outMeta;
     if (selectedIndices.empty()) return outMeta;
 
-    int refIdx = selectedIndices[0];
-    for (int idx : selectedIndices) {
-        FrameMetadata fm = batch->frameMetadata(idx);
-        if (fm.registered && std::abs(fm.dx) < 1e-5 && std::abs(fm.dy) < 1e-5 && std::abs(fm.theta) < 1e-5) {
-            refIdx = idx;
-            break;
-        }
-    }
+    int refIdx = StackingAlgorithm::selectReferenceFrame(batch, selectedIndices);
 
     FrameMetadata refFM = batch->frameMetadata(refIdx);
     outMeta = refFM.baseMetadata;
@@ -421,14 +473,7 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
     // -----------------------------------------------------------------------
     // Precompute scale and offset coefficients for Stacking Normalization
     // -----------------------------------------------------------------------
-    int refIdx = selectedIndices[0];
-    for (int idx : selectedIndices) {
-        FrameMetadata fm = batch->frameMetadata(idx);
-        if (fm.registered && std::abs(fm.dx) < 1e-5 && std::abs(fm.dy) < 1e-5 && std::abs(fm.theta) < 1e-5) {
-            refIdx = idx;
-            break;
-        }
-    }
+    int refIdx = StackingAlgorithm::selectReferenceFrame(batch, selectedIndices);
 
     std::vector<double> coeffAR(numSelected, 1.0), coeffBR(numSelected, 0.0);
     std::vector<double> coeffAG(numSelected, 1.0), coeffBG(numSelected, 0.0);

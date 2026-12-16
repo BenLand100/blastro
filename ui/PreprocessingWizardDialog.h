@@ -92,6 +92,7 @@ private slots:
     void onTreeItemDoubleClicked(QTreeWidgetItem* item, int column);
     void onSelectionCellDoubleClicked(int row, int column);
     void onSelectionTableItemChanged(QTableWidgetItem* item);
+    void onSelectionCurrentRowChanged(int currentRow, int currentColumn, int previousRow, int previousColumn);
 
 private:
     void addFilesList(const QStringList& filepaths);
@@ -261,6 +262,7 @@ private:
 protected:
     void resizeEvent(QResizeEvent* event) override;
     void changeEvent(QEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 };
 
 class PreprocessingWorker : public QObject {

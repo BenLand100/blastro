@@ -78,9 +78,10 @@ void StatsPlotWidget::updateRanges() {
 
     // Add a 10% margin so points aren't right on the edge
     double diff = maxVal - minVal;
-    if (diff < 1e-6) {
-        m_rangeMin = minVal - 1.0;
-        m_rangeMax = maxVal + 1.0;
+    if (diff < 1e-9) {
+        double pad = std::max(std::abs(minVal) * 0.1, (m_metric == "skyBackground") ? 1e-4 : 1.0);
+        m_rangeMin = minVal - pad;
+        m_rangeMax = maxVal + pad;
     } else {
         m_rangeMin = minVal - 0.1 * diff;
         m_rangeMax = maxVal + 0.1 * diff;
@@ -99,6 +100,7 @@ double StatsPlotWidget::getValForFrame(int index) const {
     if (m_metric == "starCount") return meta.starCount;
     if (m_metric == "fwhm") return meta.fwhm;
     if (m_metric == "snr") return meta.snr;
+    if (m_metric == "skyBackground") return meta.skyBackground;
     if (m_metric == "dx") return meta.dx;
     if (m_metric == "dy") return meta.dy;
     if (m_metric == "theta") return meta.theta * 180.0 / M_PI; // Degrees

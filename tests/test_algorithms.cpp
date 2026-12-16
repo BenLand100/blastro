@@ -3297,6 +3297,67 @@ void testSirilCatalogReader() {
     std::cout << "[+] Siril HEALPix Catalog Reader Test PASSED." << std::endl << std::endl;
 }
 
+void testStackingReferenceSelectionAndFrameMetrics() {
+    std::cout << "=== Running Stacking Reference Selection & FrameMetrics Cache Test ===" << std::endl;
+
+    auto makeDummyFrame = []() -> ImageVariant {
+        return std::make_shared<GrayscaleImage>(8, 8);
+    };
+    auto batch = std::make_shared<ImageBatch>(
+        4,
+        [&](int) { return makeDummyFrame(); },
+        std::vector<std::string>{"sub_001", "sub_002", "sub_003", "sub_004"},
+        std::vector<std::string>{"", "", "", ""}
+    );
+
+    // Frame 0: hazy/low SNR; Frame 1: high SNR & high sky; Frame 2: same high SNR & lower sky; Frame 3: highest SNR (deselected)
+    FrameMetadata m0; m0.registered = true; m0.snr = 200.0; m0.fwhm = 4.5; m0.skyBackground = 0.118; m0.dateObs = "2026-12-11T22:00:00";
+    FrameMetadata m1; m1.registered = true; m1.snr = 350.0; m1.fwhm = 3.9; m1.skyBackground = 0.080; m1.dateObs = "2026-12-11T22:05:00";
+    FrameMetadata m2; m2.registered = true; m2.snr = 350.0; m2.fwhm = 3.8; m2.skyBackground = 0.065; m2.dateObs = "2026-12-11T22:10:00";
+    FrameMetadata m3; m3.registered = true; m3.snr = 500.0; m3.fwhm = 3.5; m3.skyBackground = 0.050; m3.dateObs = "2026-12-11T22:15:00";
+    batch->setFrameMetadata(0, m0);
+    batch->setFrameMetadata(1, m1);
+    batch->setFrameMetadata(2, m2);
+    batch->setFrameMetadata(3, m3);
+
+    // Among {0, 1, 2}, frame 2 wins SNR tie-break via lower skyBackground
+    int ref1 = StackingAlgorithm::selectReferenceFrame(batch, {0, 1, 2});
+    assert(ref1 == 2);
+
+    // When all 4 are selected, frame 3 wins via highest SNR
+    int ref2 = StackingAlgorithm::selectReferenceFrame(batch, {0, 1, 2, 3});
+    assert(ref2 == 3);
+
+    // Fallback when snr == 0: prefers zero-offset registered frame
+    FrameMetadata z0; z0.registered = true; z0.dx = 10.0; z0.skyBackground = 0.05;
+    FrameMetadata z1; z1.registered = true; z1.dx = 0.0; z1.dy = 0.0; z1.theta = 0.0; z1.skyBackground = 0.09;
+    batch->setFrameMetadata(0, z0);
+    batch->setFrameMetadata(1, z1);
+    assert(StackingAlgorithm::selectReferenceFrame(batch, {0, 1}) == 1);
+
+    // Fallback when snr == 0 and no zero-offset frame: prefers lowest skyBackground
+    z1.dx = 5.0;
+    batch->setFrameMetadata(1, z1);
+    assert(StackingAlgorithm::selectReferenceFrame(batch, {0, 1}) == 0);
+
+    // Verify StageCache round-trips skyBackground and dateObs
+    batch->setFrameMetadata(0, m0);
+    batch->setFrameMetadata(1, m1);
+    std::string tmpDir = TempDirectory::createTempDir("frame_metrics_cache_test");
+    std::string fp = StageCache::computeFingerprint("stars", {"sig0"}, {});
+    assert(StageCache::saveBatchManifest(tmpDir, "stars", fp, batch, false));
+    std::vector<CachedFrameEntry> loaded;
+    assert(StageCache::loadBatchManifest(tmpDir, fp, loaded, false));
+    assert(loaded.size() == 4);
+    assert(std::abs(loaded[0].metadata.skyBackground - 0.118) < 1e-6);
+    assert(loaded[0].metadata.dateObs == "2026-12-11T22:00:00");
+    assert(std::abs(loaded[2].metadata.skyBackground - 0.065) < 1e-6);
+    assert(loaded[2].metadata.dateObs == "2026-12-11T22:10:00");
+    QDir(QString::fromStdString(tmpDir)).removeRecursively();
+
+    std::cout << "[+] Stacking Reference Selection & FrameMetrics Cache Test PASSED." << std::endl << std::endl;
+}
+
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
@@ -3330,6 +3391,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testXisfReaderAndMasterDarkPPW);
     RUN_TEST(testStageCacheAndWorkdirExpansion);
     RUN_TEST(testSirilCatalogReader);
+    RUN_TEST(testStackingReferenceSelectionAndFrameMetrics);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Blastro Algorithm Unit Tests PASSED!" << std::endl;

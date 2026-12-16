@@ -20,9 +20,13 @@ The pipeline is split into two primary asynchronous execution phases to support 
    - Scans FITS (`.fits`, `.fit`, `.fts`) and monolithic XISF 1.0 (`.xisf`) headers via `ImageReader::readHeaderInfoAuto()` (fast header-only parsing that skips pixel payloads).
    - Groups calibration frames (bias, darks, flats) and light frames, recognizing pre-built masters (`Master Bias`, `Master Dark`, `Master Flat` in `IMAGETYP` or XISF `imageType`, as well as calibration frames with `STACKCNT > 1` or `master` in the filename such as Siril's `dark_master.fit` / `flat_master.fit`). Single-file pre-built masters are kept in individual groups (never merged across exposures) and loaded directly without re-stacking or re-calibrating.
    - Matches calibration frames to flat and light frames by image dimensions, binning, filter, sensor `GAIN` (falling back to a gain-agnostic match if no exact-gain master exists, e.g., PixInsight XISF masters that omit `GAIN`), and exposure time using two-tier dark selection: first picking the closest dark within `exp_tolerance` (supporting sub-second exposures), and otherwise—when `strict_dark` is disabled—falling back to the longest available dark `<= exposure + exp_tolerance`. Each Flat and Light calibration step logs its matched Dark, Bias, and Flat names/exposures.
-   - Executes calibration and star detection.
-2. **Stage 2 (`align_stack`)**:
-   - Executes mutual alignment, batch background normalization, and final master stacking.
+   - Executes calibration, star detection (recording per-frame `starCount`, `fwhm`, `snr`, `skyBackground` median, and FITS `DATE-OBS` in `FrameMetadata`), and registration.
+2. **User Frame Selection (Interactive Review)**:
+   - Displays a sortable per-filter review table (`Use`, `Frame Name`, `Date/Time`, `Star Count`, `FWHM`, `SNR`, `Sky Bg`, `Flags`) paired with `StatsPlotWidget` (including `Sky Background` as a plottable/filterable metric).
+   - Computes **non-destructive** per-batch robust outlier flags (`Low Stars`, `High FWHM`, `Low SNR`, `High Sky`) via median/MAD and highlights flagged rows in amber with comparison tooltips without auto-deselecting them (only unregistered frames are auto-unchecked).
+   - Supports keyboard-driven manual review: **Up/Down** moves selection, highlights the point in the plot, and blinks an open `BatchImageWidget` to that frame; **Space** toggles Keep/Reject; **Enter** or double-click opens/focuses the batch viewer at that frame.
+3. **Stage 2 (`align_stack`)**:
+   - Executes mutual alignment, batch background normalization, and final master stacking. `StackingAlgorithm::selectReferenceFrame()` anchors additive/multiplicative normalization and coalesced FITS metadata to the highest-SNR selected frame (tie-breaking on lower `skyBackground`, then lower `fwhm`, falling back to zero-offset registered frame or lowest `skyBackground`).
 
 ---
 

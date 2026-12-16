@@ -14,6 +14,7 @@
 #include "core/RGBImage.h"
 #include "core/ImageBatch.h"
 #include "core/Logger.h"
+#include "core/MathUtils.h"
 #include "core/Preferences.h"
 #include "PreprocessingPipeline.h"
 #include <stdexcept>
@@ -122,17 +123,39 @@ void StarFindingAlgorithm::execute(WorkspaceRegistry& workspace,
             double avgFwhm = detectedStars.empty() ? 0.0 : (sumFwhm / detectedStars.size());
             double avgSnr = detectedStars.empty() ? 0.0 : (sumSnr / detectedStars.size());
 
+            // Compute sky background median and capture timestamp for manual frame review
+            double bgMed = 0.0, bgNoise = 0.0;
+            MathUtils::estimateImageStats(channel->buffer()->data(),
+                                          static_cast<size_t>(channel->width()) * channel->height(),
+                                          bgMed, bgNoise, 2000);
+
+            std::string dateObs;
+            {
+                const ImageMetadata& imgMeta = std::holds_alternative<RGBImagePtr>(frame)
+                    ? std::get<RGBImagePtr>(frame)->metadata()
+                    : std::get<GrayscaleImagePtr>(frame)->metadata();
+                auto itDate = imgMeta.fitsKeywords.find("DATE-OBS");
+                if (itDate != imgMeta.fitsKeywords.end()) {
+                    dateObs = itDate->second;
+                }
+            }
+
             FrameMetadata meta = batch->frameMetadata(i);
             meta.starCount = detectedStars.size();
             meta.fwhm = avgFwhm;
             meta.snr = avgSnr;
+            meta.skyBackground = bgMed;
+            if (!dateObs.empty()) {
+                meta.dateObs = dateObs;
+            }
             meta.stars = detectedStars;
             batch->setFrameMetadata(i, meta);
 
-            Logger::info("StarFinding", QString("Detected %1 stars (avg FWHM=%2, avg SNR=%3) in frame %4/%5 (%6) in %7 ms")
+            Logger::info("StarFinding", QString("Detected %1 stars (avg FWHM=%2, avg SNR=%3, skyBg=%4) in frame %5/%6 (%7) in %8 ms")
                          .arg(detectedStars.size())
                          .arg(avgFwhm, 0, 'f', 2)
                          .arg(avgSnr, 0, 'f', 2)
+                         .arg(bgMed, 0, 'f', 5)
                          .arg(i + 1).arg(count)
                          .arg(QString::fromStdString(batch->frameName(i)))
                          .arg(frameTimer.elapsed()));

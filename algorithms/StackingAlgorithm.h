@@ -18,6 +18,8 @@
 
 #pragma once
 #include "Algorithm.h"
+#include "core/ImageBatch.h"
+#include <vector>
 
 namespace blastro {
 
@@ -30,6 +32,11 @@ public:
     void execute(WorkspaceRegistry& workspace, 
                  const std::map<std::string, std::string>& config, 
                  ProgressCallback progress = nullptr) override;
+
+    // Select the best normalization/metadata reference frame among selectedIndices:
+    // prefers highest SNR (tie-breaking on lower skyBackground, then lower FWHM),
+    // falling back to zero-offset registered frame, lowest skyBackground, or selectedIndices[0].
+    static int selectReferenceFrame(const ImageBatchPtr& batch, const std::vector<int>& selectedIndices);
 };
 
 } // namespace blastro

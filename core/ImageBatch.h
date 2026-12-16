@@ -41,6 +41,8 @@ struct FrameMetadata {
     int starCount = 0;
     double fwhm = 0.0;
     double snr = 0.0;
+    double skyBackground = 0.0; // Estimated sky background median (linear [0,1])
+    std::string dateObs;        // Capture timestamp from FITS DATE-OBS
     std::vector<Star> stars; // Stored registered stars (in-memory only)
     int sourceWidth = 0;  // Original un-upscaled frame width (preserved across alignment/drizzle)
     int sourceHeight = 0; // Original un-upscaled frame height (preserved across alignment/drizzle)
