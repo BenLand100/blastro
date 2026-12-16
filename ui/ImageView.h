@@ -69,6 +69,7 @@ public:
     void setDisplayMode(DisplayMode mode, bool cycle = false);
     void setAutoStretchLevel(int level);
     void setLocalHistLevel(int level);
+    ImageVariant renderLocalHistImage(int level);
     
     double blackpoint(int channel = 0) const { return m_blackpoint[std::clamp(channel, 0, 2)]; }
     double whitepoint(int channel = 0) const { return m_whitepoint[std::clamp(channel, 0, 2)]; }

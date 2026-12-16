@@ -159,16 +159,15 @@ bool WorkflowRunner::startFromJson(const QJsonObject& spec, const QString& baseD
     QString baseOutDir = resolvePath(rawOutDir);
     QDir().mkpath(baseOutDir);
 
-    // Direct PPW's working directory to baseOutDir so PPW writes intermediates to {baseOutDir}/process,
-    // and write all workflow outputs/reports into that same process subfolder so the base path stays clean.
+    // Direct PPW's working directory to baseOutDir ({workdir}), and resolve the process/cache
+    // directory using the optional workflow "process_dir" template or Preferences (default "{workdir}/process").
     QDir::setCurrent(baseOutDir);
+    if (spec.contains("process_dir") && spec["process_dir"].isString() && !spec["process_dir"].toString().trimmed().isEmpty()) {
+        Preferences::instance().setProcessFolderName(spec["process_dir"].toString().trimmed().toStdString());
+    }
     m_mainWindow->m_ppwDlg->updateProcessDirLabel();
 
-    QString processSubdir = QString::fromStdString(Preferences::instance().getProcessFolderName());
-    if (processSubdir.isEmpty()) {
-        processSubdir = "process";
-    }
-    m_outputDir = QDir(baseOutDir).filePath(processSubdir);
+    m_outputDir = QString::fromStdString(Preferences::instance().resolveProcessDir(baseOutDir.toStdString()));
     QDir().mkpath(m_outputDir);
 
     // Parse post_steps with mode-aware defaults
@@ -177,9 +176,12 @@ bool WorkflowRunner::startFromJson(const QJsonObject& spec, const QString& baseD
     m_colorCalibMode = post.value("color_calibration").toString(defaultColorCalib).toLower().trimmed();
     m_autostretch = post.value("autostretch").toBool(true);
     m_autostretchLevel = post.value("autostretch_level").toInt(1);
+    m_histogramStretch = post.value("histogram_stretch").toBool(false);
+    m_histogramStretchLevel = post.value("histogram_stretch_level").toInt(1);
     m_saveFits = post.value("save_fits").toBool(true);
     m_savePng = post.value("save_png").toBool(true);
     m_saveScreenshot = post.value("save_screenshot").toBool(true);
+    m_outPrefix = spec.value("ppw").toObject().value("out_prefix").toString().trimmed();
 
     Logger::info("Workflow", QString("Starting '%1' (mode=%2, output_dir=%3)")
                  .arg(m_workflowName, m_mode, m_outputDir));
@@ -195,7 +197,8 @@ bool WorkflowRunner::startFromJson(const QJsonObject& spec, const QString& baseD
     ppwState["debayer"] = (m_mode == "osc");
     ppwState["open_light_masters"] = true;
     ppwState["open_calib_stacks"] = false;
-    ppwState["overwrite_masters"] = true;
+    ppwState["use_cache"] = true;
+    ppwState["overwrite_masters"] = false;
     ppwState["platesolve_stacks"] = false;
 
     if (spec.contains("ppw") && spec["ppw"].isObject()) {
@@ -371,6 +374,16 @@ void WorkflowRunner::finishCurrentMasterAfterColorCalib() {
         }
     }
 
+    // Optional Histogram Stretch (CLAHE) rendered from the pre-stretch (color-calibrated linear) master
+    ImageVariant histImg;
+    bool hasHistImg = false;
+    if (m_histogramStretch && win->imageView()) {
+        Logger::info("Workflow", QString("Rendering Histogram Stretch (level=%1) on '%2'...")
+                     .arg(m_histogramStretchLevel).arg(masterName));
+        histImg = win->imageView()->renderLocalHistImage(m_histogramStretchLevel);
+        hasHistImg = true;
+    }
+
     // Optional Auto-Stretch via real StretchingDialog
     if (m_autostretch && m_mainWindow->m_stretchingDlg) {
         Logger::info("Workflow", QString("Applying Auto-Stretch (level=%1) via StretchingDialog on '%2'...")
@@ -442,6 +455,25 @@ void WorkflowRunner::finishCurrentMasterAfterColorCalib() {
         Logger::info("Workflow", QString("Saved PNG: %1").arg(pngPath));
     }
 
+    if (hasHistImg) {
+        if (m_saveFits) {
+            QString histFitsPath = QDir(m_outputDir).filePath(masterName + "_hist.fits");
+            FitsIO fits;
+            if (fits.writeImage(histFitsPath.toStdString(), histImg)) {
+                masterRep["hist_fits_path"] = histFitsPath;
+                Logger::info("Workflow", QString("Saved Histogram Stretch FITS: %1").arg(histFitsPath));
+            }
+        }
+        if (m_savePng) {
+            QString histPngPath = QDir(m_outputDir).filePath(masterName + "_hist.png");
+            QtImageIO qtio;
+            if (qtio.writeImage(histPngPath.toStdString(), histImg)) {
+                masterRep["hist_png_path"] = histPngPath;
+                Logger::info("Workflow", QString("Saved Histogram Stretch PNG: %1").arg(histPngPath));
+            }
+        }
+    }
+
     if (m_saveScreenshot) {
         // Bring master window to front and grab a screenshot of MainWindow
         for (QMdiSubWindow* sub : m_mainWindow->m_workspaceArea->subWindowList()) {
@@ -478,9 +510,19 @@ void WorkflowRunner::writeReport(bool success, const QString& message) {
     QString reportPath = QDir(m_outputDir).filePath("workflow_report.json");
     QFile f(reportPath);
     if (f.open(QIODevice::WriteOnly)) {
-        f.write(QJsonDocument(report).toJson(QJsonDocument::Indented));
+        QByteArray jsonBytes = QJsonDocument(report).toJson(QJsonDocument::Indented);
+        f.write(jsonBytes);
         f.close();
         Logger::info("Workflow", QString("Wrote workflow report: %1").arg(reportPath));
+
+        if (!m_outPrefix.isEmpty()) {
+            QString prefixedReport = QDir(m_outputDir).filePath(m_outPrefix + "_workflow_report.json");
+            QFile pf(prefixedReport);
+            if (pf.open(QIODevice::WriteOnly)) {
+                pf.write(jsonBytes);
+                pf.close();
+            }
+        }
     }
 }
 

@@ -6,11 +6,14 @@
   ],
   "input_files": [],
   "output_dir": "./osc_workflow_output",
+  "process_dir": "{workdir}/process",
   "ppw": {
+    "use_cache": true,
     "debayer": true,
     "bayer_pattern": "RGGB",
     "debayer_method": "bilinear",
-    "align_method": "affine",
+    "align_method": "drizzle",
+    "drizzle_scale": 1.0,
     "run_bge": true,
     "autocrop": true,
     "platesolve_stacks": false,
@@ -19,7 +22,9 @@
   "post_steps": {
     "color_calibration": "auto",
     "autostretch": true,
-    "autostretch_level": 1,
+    "autostretch_level": 2,
+    "histogram_stretch": true,
+    "histogram_stretch_level": 1,
     "save_fits": true,
     "save_png": true,
     "save_screenshot": true

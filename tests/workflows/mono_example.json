@@ -6,9 +6,12 @@
   ],
   "input_files": [],
   "output_dir": "./mono_workflow_output",
+  "process_dir": "{workdir}/process",
   "ppw": {
+    "use_cache": true,
     "debayer": false,
-    "align_method": "affine",
+    "align_method": "drizzle",
+    "drizzle_scale": 1.0,
     "align_mutually": true,
     "run_bge": true,
     "autocrop": true,
@@ -18,7 +21,9 @@
   "post_steps": {
     "color_calibration": "none",
     "autostretch": true,
-    "autostretch_level": 1,
+    "autostretch_level": 2,
+    "histogram_stretch": true,
+    "histogram_stretch_level": 1,
     "save_fits": true,
     "save_png": true,
     "save_screenshot": true

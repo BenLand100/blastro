@@ -64,9 +64,12 @@ private:
     QString m_workflowName;
     QString m_mode; // "osc" or "mono"
     QString m_outputDir;
+    QString m_outPrefix;
     QString m_colorCalibMode; // "none", "auto", "photometric", "spectral"
     bool m_autostretch = true;
     int m_autostretchLevel = 1;
+    bool m_histogramStretch = false;
+    int m_histogramStretchLevel = 1;
     bool m_saveFits = true;
     bool m_savePng = true;
     bool m_saveScreenshot = true;

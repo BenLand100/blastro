@@ -144,6 +144,42 @@ void ImageView::setLocalHistLevel(int level) {
     }
 }
 
+ImageVariant ImageView::renderLocalHistImage(int level) {
+    DisplayMode prevMode = m_displayMode;
+    int prevLevel = m_localHistLevel;
+
+    setLocalHistLevel(level);
+    ImageVariant actImg = activeImage();
+    ImageVariant result = actImg;
+
+    if (std::holds_alternative<GrayscaleImagePtr>(actImg)) {
+        auto src = std::get<GrayscaleImagePtr>(actImg);
+        if (src && !m_claheGray.empty() && static_cast<int>(m_claheGray.size()) == src->width() * src->height()) {
+            auto dst = std::make_shared<GrayscaleImage>(src->width(), src->height());
+            dst->setMetadata(src->metadata());
+            std::copy(m_claheGray.begin(), m_claheGray.end(), dst->buffer()->data());
+            result = dst;
+        }
+    } else if (std::holds_alternative<RGBImagePtr>(actImg)) {
+        auto src = std::get<RGBImagePtr>(actImg);
+        int np = src ? (src->width() * src->height()) : 0;
+        if (src && static_cast<int>(m_claheR.size()) == np &&
+            static_cast<int>(m_claheG.size()) == np &&
+            static_cast<int>(m_claheB.size()) == np) {
+            auto dst = std::make_shared<RGBImage>(src->width(), src->height());
+            dst->setMetadata(src->metadata());
+            std::copy(m_claheR.begin(), m_claheR.end(), dst->r()->buffer()->data());
+            std::copy(m_claheG.begin(), m_claheG.end(), dst->g()->buffer()->data());
+            std::copy(m_claheB.begin(), m_claheB.end(), dst->b()->buffer()->data());
+            result = dst;
+        }
+    }
+
+    m_localHistLevel = prevLevel;
+    setDisplayMode(prevMode, false);
+    return result;
+}
+
 void ImageView::setChannelMode(ChannelMode mode) {
     if (m_channelMode != mode) {
         m_channelMode = mode;

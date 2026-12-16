@@ -377,7 +377,8 @@ int main(int argc, char** argv) {
             {"debayer", true},
             {"bayer_pattern", "RGGB"},
             {"debayer_method", "bilinear"},
-            {"align_method", "affine"},
+            {"align_method", "drizzle"},
+            {"drizzle_scale", 1.0},
             {"run_bge", true},
             {"autocrop", true},
             {"platesolve_stacks", false},
@@ -416,7 +417,8 @@ int main(int argc, char** argv) {
         spec["output_dir"] = monoOutDir;
         spec["ppw"] = QJsonObject{
             {"debayer", false},
-            {"align_method", "affine"},
+            {"align_method", "drizzle"},
+            {"drizzle_scale", 1.0},
             {"align_mutually", true},
             {"run_bge", true},
             {"autocrop", true},

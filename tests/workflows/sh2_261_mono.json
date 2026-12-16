@@ -1,16 +1,25 @@
 {
-  "name": "2026-12-11 Sh2-261 Mono Full Workflow",
+  "name": "2026-12-11 Sh2-261 Mono Interpolate Workflow",
   "mode": "mono",
   "input_dirs": [
     "/home/benland100/Desktop/astro/2026-12-11_Sh2-261/Light",
     "/home/benland100/Desktop/astro/2026-12-11_Sh2-261/Flat"
   ],
-  "input_files": [],
+  "input_files": [
+    "/home/benland100/Desktop/astro/2026-12-11_Sh2-261/masters/masterDark_BIN-1_6248x4176_EXPOSURE-0.10s.xisf",
+    "/home/benland100/Desktop/astro/2026-12-11_Sh2-261/masters/masterDark_BIN-1_6248x4176_EXPOSURE-0.20s.xisf",
+    "/home/benland100/Desktop/astro/2026-12-11_Sh2-261/masters/masterDark_BIN-1_6248x4176_EXPOSURE-0.40s.xisf",
+    "/home/benland100/Desktop/astro/2026-12-11_Sh2-261/masters/masterDark_BIN-1_6248x4176_EXPOSURE-0.80s.xisf"
+  ],
   "output_dir": "/home/benland100/Desktop/astro/2026-12-11_Sh2-261",
+  "process_dir": "{workdir}/process",
   "ppw": {
-    "out_prefix": "blastro_sh2_261",
+    "out_prefix": "blastro_sh2_261_interp",
+    "use_cache": true,
     "debayer": false,
-    "align_method": "affine",
+    "align_method": "interpolate",
+    "interpolation_method": "lanczos3",
+    "drizzle_scale": 1.0,
     "align_mutually": true,
     "run_bge": true,
     "autocrop": true,
@@ -22,7 +31,9 @@
   "post_steps": {
     "color_calibration": "none",
     "autostretch": true,
-    "autostretch_level": 1,
+    "autostretch_level": 2,
+    "histogram_stretch": true,
+    "histogram_stretch_level": 1,
     "save_fits": true,
     "save_png": true,
     "save_screenshot": true

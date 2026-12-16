@@ -30,12 +30,15 @@
 #include "algorithms/PlatesolveAlgorithm.h"
 #include "algorithms/PixelMathAlgorithm.h"
 #include "algorithms/ColorCalibrationAlgorithm.h"
+#include "algorithms/SirilCatalogReader.h"
 #include "core/WorkspaceRegistry.h"
 #include "core/ImageBatch.h"
 #include "core/GrayscaleImage.h"
 #include "core/RGBImage.h"
 #include "core/ImageBuffer.h"
 #include "core/TempDirectory.h"
+#include "core/StageCache.h"
+#include "core/Preferences.h"
 #include "core/PCLBridge.h"
 #include "core/PCLStubs.h"
 #include "io/FitsIO.h"
@@ -46,6 +49,7 @@
 #include <QWidget>
 #include <QFont>
 #include <QDir>
+#include <QUuid>
 #include <QFile>
 #include <QtEndian>
 #include <valarray>
@@ -59,6 +63,7 @@
 #include <map>
 #include <string>
 #include <random>
+#include <fstream>
 #include <sstream>
 #include <stdexcept>
 
@@ -195,6 +200,50 @@ void testGaussianStarFitting() {
               << ", Bg: " << adaptiveStar.background << std::endl;
     assert(approxEqual(adaptiveStar.x, trueX, 0.15));
     assert(approxEqual(adaptiveStar.y, trueY, 0.15));
+
+    // 4. Regression test: adaptive mode must prioritize bright unsaturated round stars over saturated flat-topped stars
+    {
+        auto field = std::make_shared<GrayscaleImage>(256, 256);
+        float* fdata = field->buffer()->data();
+        std::mt19937 frng(123);
+        std::normal_distribution<float> fnoise(0.01f, 0.0005f);
+        for (int i = 0; i < 256 * 256; ++i) fdata[i] = fnoise(frng);
+
+        // Place 8 saturated flat-topped stars (clipped to 1.0)
+        for (int s = 0; s < 8; ++s) {
+            double sx = 24.0 + s * 28.0;
+            double sy = 40.0;
+            for (int y = 0; y < 256; ++y) {
+                for (int x = 0; x < 256; ++x) {
+                    double dx = x - sx, dy = y - sy;
+                    double v = 5.0 * std::exp(-(dx * dx + dy * dy) / (2.0 * 3.0 * 3.0));
+                    fdata[y * 256 + x] = std::min(1.0f, fdata[y * 256 + x] + static_cast<float>(v));
+                }
+            }
+        }
+        // Place 6 crisp unsaturated round stars (peak ~ 0.35)
+        for (int s = 0; s < 6; ++s) {
+            double sx = 30.0 + s * 36.0;
+            double sy = 160.0;
+            for (int y = 0; y < 256; ++y) {
+                for (int x = 0; x < 256; ++x) {
+                    double dx = x - sx, dy = y - sy;
+                    double v = 0.35 * std::exp(-(dx * dx + dy * dy) / (2.0 * 1.4 * 1.4));
+                    fdata[y * 256 + x] += static_cast<float>(v);
+                }
+            }
+        }
+
+        // Request maxRefinedStars = 6; unsaturated stars must be selected and refined first
+        std::vector<Star> refined = StarFinder::findStars(field, 100, 4.0, "adaptive", 10, 1.5, 0.9, 6);
+        int unsatFound = 0;
+        for (const auto& st : refined) {
+            if (std::abs(st.y - 160.0) < 2.0) unsatFound++;
+        }
+        std::cout << "[+] Adaptive Saturated+Unsaturated Field: refined " << refined.size()
+                  << " stars (" << unsatFound << "/6 unsaturated round stars found)" << std::endl;
+        assert(unsatFound == 6);
+    }
 
     std::cout << "[+] Gaussian Star Fitting Test PASSED." << std::endl << std::endl;
 }
@@ -1501,7 +1550,7 @@ void testRbfBackgroundExtraction() {
     std::cout << "[+] RBF Background Extraction Test PASSED." << std::endl << std::endl;
 }
 
-void createDummyFitsWithHeader(const std::string& filepath, const std::string& type, double exposure, const std::string& filter, bool addStars = false, double gain = 100.0) {
+void createDummyFitsWithHeader(const std::string& filepath, const std::string& type, double exposure, const std::string& filter, bool addStars = false, double gain = 100.0, float bgOverride = -1.0f) {
     long numAxes = 2;
     std::vector<long> naxes = { 512, 512 };
     std::unique_ptr<CCfits::FITS> pOutfile(new CCfits::FITS("!" + filepath, FLOAT_IMG, numAxes, naxes.data()));
@@ -1511,10 +1560,13 @@ void createDummyFitsWithHeader(const std::string& filepath, const std::string& t
     phdu.addKey("FILTER", filter, "Filter name");
     phdu.addKey("XBINNING", 1, "Binning X");
     phdu.addKey("YBINNING", 1, "Binning Y");
-    phdu.addKey("GAIN", gain, "Gain");
+    if (gain >= 0.0) {
+        phdu.addKey("GAIN", gain, "Gain");
+    }
 
     float bg = 0.01f;
-    if (type == "BIAS") bg = 0.1f;
+    if (bgOverride >= 0.0f) bg = bgOverride;
+    else if (type == "BIAS") bg = 0.1f;
     else if (type == "DARK") bg = 0.2f;
     else if (type == "FLAT") bg = 0.5f;
     else if (type == "LIGHT") bg = 0.3f;
@@ -1719,6 +1771,67 @@ void testPreprocessingCalibrationSelection() {
 
         assert(workspace.contains("master_flat_g300_Ha"));
         assert(workspace.contains("preprocessed_lights_Ha"));
+    }
+
+    // Scenario 4: Sub-second pre-built Master Darks with missing/0 gain + gain-100 flats & lights
+    // Verifies:
+    //  - Pre-built master darks (0.1s, 0.2s, 0.8s) are NOT merged even when exp_tolerance=0.5
+    //  - Sub-second dark keys do not collide (100ms, 200ms, 800ms)
+    //  - Gain-agnostic dark fallback matches gain-0 master darks to gain-100 flats & lights
+    //  - Each flat gets its exact time-matched dark (0.1s -> 0.1s, 0.2s -> 0.2s)
+    //  - Each light (120s) gets its filter-matched flat and the longest dark (0.8s)
+    {
+        std::string subDir = tempDir + "/subsec_test";
+        QDir().mkpath(QString::fromStdString(subDir));
+
+        std::string md01 = subDir + "/masterDark_0.1s.fits";
+        std::string md02 = subDir + "/masterDark_0.2s.fits";
+        std::string md08 = subDir + "/masterDark_0.8s.fits";
+        std::string flatG = subDir + "/flat_G_0.1s.fits";
+        std::string flatB = subDir + "/flat_B_0.2s.fits";
+        std::string lightG = subDir + "/light_G_120s.fits";
+
+        createDummyFitsWithHeader(md01, "Master Dark", 0.10, "None", false, -1.0, 0.01f);
+        createDummyFitsWithHeader(md02, "Master Dark", 0.20, "None", false, -1.0, 0.02f);
+        createDummyFitsWithHeader(md08, "Master Dark", 0.80, "None", false, -1.0, 0.08f);
+        createDummyFitsWithHeader(flatG, "FLAT", 0.10, "G", false, 100.0, 0.51f);
+        createDummyFitsWithHeader(flatB, "FLAT", 0.20, "B", false, 100.0, 0.52f);
+        createDummyFitsWithHeader(lightG, "LIGHT", 120.0, "G", true, 100.0, 0.58f);
+
+        WorkspaceRegistry workspace;
+        PreprocessingPipeline pipeline;
+        std::map<std::string, std::string> config = {
+            {"stage", "calibrate_register"},
+            {"strict_dark", "false"},
+            {"exp_tolerance", "0.5"},
+            {"debayer", "false"},
+            {"out_dir", subDir},
+            {"dark_files", md01 + ";" + md02 + ";" + md08},
+            {"flat_files", flatG + ";" + flatB},
+            {"light_files", lightG},
+            {"keep_intermediate", "true"}
+        };
+        pipeline.execute(workspace, config);
+
+        assert(workspace.contains("master_dark_100ms"));
+        assert(workspace.contains("master_dark_200ms"));
+        assert(workspace.contains("master_dark_800ms"));
+        assert(!workspace.contains("master_dark_g0_100ms"));
+        assert(workspace.contains("master_flat_G"));
+        assert(workspace.contains("master_flat_B"));
+
+        // Verify flat G subtracted 0.1s dark (0.51 - 0.01 = 0.50)
+        auto mfG = std::get<GrayscaleImagePtr>(workspace.getElement("master_flat_G"));
+        assert(std::abs(mfG->buffer()->data()[0] - 0.50f) < 1e-4f && "Flat G did not subtract 0.1s dark");
+
+        // Verify flat B subtracted 0.2s dark (0.52 - 0.02 = 0.50)
+        auto mfB = std::get<GrayscaleImagePtr>(workspace.getElement("master_flat_B"));
+        assert(std::abs(mfB->buffer()->data()[0] - 0.50f) < 1e-4f && "Flat B did not subtract 0.2s dark");
+
+        // Verify light G subtracted 0.8s (longest) dark (0.58 - 0.08 = 0.50, divided by unit-normalized flat)
+        auto batchG = std::get<ImageBatchPtr>(workspace.getElement("preprocessed_lights_G"));
+        auto calLightG = std::get<GrayscaleImagePtr>(batchG->getImage(0));
+        assert(std::abs(calLightG->buffer()->data()[0] - 0.50f) < 1e-4f && "Light G did not subtract 0.8s longest dark");
     }
 
     std::cout << "[+] Preprocessing Calibration Selection Test PASSED." << std::endl << std::endl;
@@ -2312,6 +2425,7 @@ void testAutocropPostprocessing() {
         {"stage", "align_stack"},
         {"registered_light_batch_name", "preprocessed_lights_Ha"},
         {"drizzle_scale", "1.0"},
+        {"interpolation_method", "bilinear"},
         {"align_ref_mode", "registration"},
         {"align_mutually", "true"},
         {"run_bge", "false"},
@@ -2399,6 +2513,20 @@ void testAutocropPostprocessing() {
                   << upMaster->width() << "x" << upMaster->height()
                   << ", NaN pixels: " << nanCount << std::endl;
         assert(nanCount == 0);
+    }
+
+    // 4. Regression test: tiny residual rotation (theta ~ 2.9e-7 rad) must not trigger int32 overflow in findLargestBoundingRectangle
+    {
+        double tinyTheta = -2.9e-7;
+        double c = std::cos(tinyTheta);
+        double s = std::sin(tinyTheta);
+        std::vector<ImageOperations::FrameTransformInfo> tinyRotFrames = {
+            {{c, -s, 0.0, s, c, 0.0}, 6248, 4176}
+        };
+        QRect cropTiny = ImageOperations::findLargestBoundingRectangle(tinyRotFrames, 9372, 6264, 1.5, "lanczos3");
+        std::cout << "  Tiny-rotation (2.9e-7 rad) 1.5x Lanczos-3 autocrop: "
+                  << cropTiny.width() << "x" << cropTiny.height() << std::endl;
+        assert(cropTiny.width() > 9300 && cropTiny.height() > 6200);
     }
 
     std::cout << "[+] Autocrop Postprocessing Test PASSED." << std::endl << std::endl;
@@ -2590,6 +2718,17 @@ void testColorCalibration() {
 
     alg.execute(workspace, cfg);
     assert(workspace.contains("test_calibrated") == true);
+
+    // Verify execute() actually applied calibration (not a no-op returning unmodified input)
+    auto execCalib = std::get<RGBImagePtr>(workspace.getElement("test_calibrated"));
+    assert(execCalib != nullptr);
+    double expectedBg = (0.10 + 0.15 + 0.20) / 3.0; // preserve_bg defaults to true
+    double execR = execCalib->r()->buffer()->pixel(0, 0);
+    double execG = execCalib->g()->buffer()->pixel(0, 0);
+    double execB = execCalib->b()->buffer()->pixel(0, 0);
+    assert(std::abs(execR - expectedBg) < 0.01);
+    assert(std::abs(execG - expectedBg) < 0.01);
+    assert(std::abs(execB - expectedBg) < 0.01);
 
     std::cout << "[+] Color Calibration Test PASSED." << std::endl << std::endl;
 }
@@ -2940,6 +3079,224 @@ void testXisfReaderAndMasterDarkPPW() {
     std::cout << "[+] XISF 1.0 Reader & PPW Master Dark Test PASSED." << std::endl << std::endl;
 }
 
+void testStageCacheAndWorkdirExpansion() {
+    std::cout << "Running Stage Cache & Workdir Expansion Test..." << std::endl;
+
+    // 1. Test {workdir} template expansion
+    assert(Preferences::expandProcessDirTemplate("{workdir}/process", "/tmp/my_run") == "/tmp/my_run/process");
+    assert(Preferences::expandProcessDirTemplate("process", "/tmp/my_run") == "/tmp/my_run/process");
+    assert(Preferences::expandProcessDirTemplate("/mnt/fast_ssd/cache", "/tmp/my_run") == "/mnt/fast_ssd/cache");
+    assert(Preferences::expandProcessDirTemplate("{workdir}", "/tmp/my_run") == "/tmp/my_run");
+    assert(Preferences::expandProcessDirTemplate("", "/tmp/my_run") == "/tmp/my_run/process");
+
+    // 2. Test end-to-end PPW stage caching and selective downstream invalidation
+    QString tmpRoot = QDir::temp().filePath("blastro_stage_cache_test_" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    QDir().mkpath(tmpRoot);
+    std::string outDir = Preferences::expandProcessDirTemplate("{workdir}/process", tmpRoot.toStdString());
+
+    FitsIO fits;
+    std::vector<std::string> lightPaths;
+    for (int f = 0; f < 3; ++f) {
+        auto img = std::make_shared<GrayscaleImage>(128, 128);
+        float* d = img->buffer()->data();
+        std::mt19937 rng(42 + f);
+        std::normal_distribution<float> noise(0.05f, 0.001f);
+        for (int i = 0; i < 128 * 128; ++i) d[i] = noise(rng);
+
+        // Place 12 bright stars shifted slightly per frame
+        double dx = f * 1.5;
+        double dy = -f * 1.0;
+        const std::vector<std::pair<double, double>> stars = {
+            {20, 22}, {45, 18}, {85, 25}, {108, 30},
+            {25, 60}, {62, 58}, {95, 64}, {110, 82},
+            {22, 102}, {55, 98}, {88, 105}, {104, 110}
+        };
+        for (const auto& st : stars) {
+            double sx = st.first + dx, sy = st.second + dy;
+            for (int y = 0; y < 128; ++y) {
+                for (int x = 0; x < 128; ++x) {
+                    double r2 = (x - sx) * (x - sx) + (y - sy) * (y - sy);
+                    if (r2 < 64.0) {
+                        d[y * 128 + x] += static_cast<float>(0.5 * std::exp(-r2 / (2.0 * 1.5 * 1.5)));
+                    }
+                }
+            }
+        }
+        ImageMetadata meta;
+        meta.exposureTime = 60.0;
+        meta.fitsKeywords["IMAGETYP"] = "Light Frame";
+        meta.fitsKeywords["FILTER"] = "L";
+        meta.fitsKeywords["EXPTIME"] = "60";
+        meta.fitsKeywords["GAIN"] = "100";
+        img->setMetadata(meta);
+
+        std::string p = (tmpRoot + QString("/light_%1.fits").arg(f)).toStdString();
+        assert(fits.writeImage(p, img));
+        lightPaths.push_back(p);
+    }
+
+    std::string joinedLights;
+    for (size_t i = 0; i < lightPaths.size(); ++i) {
+        if (i > 0) joinedLights += ";";
+        joinedLights += lightPaths[i];
+    }
+
+    // Run 1: Stage 1 + Stage 2 with bilinear interpolation (populates cache)
+    WorkspaceRegistry ws1;
+    PreprocessingPipeline pipe1;
+    std::vector<bool> run1Stage1Skipped;
+    pipe1.setStepCallback([&](int, int, double, bool done, bool, bool skipped) {
+        if (done) run1Stage1Skipped.push_back(skipped);
+    });
+    std::map<std::string, std::string> cfg1 = {
+        {"stage", "calibrate_register"},
+        {"light_files", joinedLights},
+        {"out_dir", outDir},
+        {"use_cache", "true"},
+        {"debayer", "false"},
+        {"star_min_snr", "4.0"}
+    };
+    pipe1.execute(ws1, cfg1);
+    assert(!run1Stage1Skipped.empty());
+    for (bool sk : run1Stage1Skipped) assert(!sk); // First run: no cache hits
+
+    std::vector<bool> run1Stage2Skipped;
+    pipe1.setStepCallback([&](int, int, double, bool done, bool, bool skipped) {
+        if (done) run1Stage2Skipped.push_back(skipped);
+    });
+    std::map<std::string, std::string> cfg2Bilinear = {
+        {"stage", "align_stack"},
+        {"registered_light_batch_name", "preprocessed_lights_None"},
+        {"out_dir", outDir},
+        {"use_cache", "true"},
+        {"interpolation_method", "bilinear"},
+        {"drizzle_scale", "1.0"},
+        {"run_bge", "true"},
+        {"autocrop", "false"}
+    };
+    pipe1.execute(ws1, cfg2Bilinear);
+
+    // Run 2: Same inputs, switch Align from bilinear -> drizzle.
+    // Stage 1 (Calibrate, StarFinding, Register) and Stage 2 BGE MUST hit cache; Align MUST recompute!
+    WorkspaceRegistry ws2;
+    PreprocessingPipeline pipe2;
+    std::vector<bool> run2Stage1Skipped;
+    pipe2.setStepCallback([&](int, int, double, bool done, bool, bool skipped) {
+        if (done) run2Stage1Skipped.push_back(skipped);
+    });
+    pipe2.execute(ws2, cfg1);
+    assert(run2Stage1Skipped.size() == 3); // Calibrate, StarFinding, Register
+    for (bool sk : run2Stage1Skipped) {
+        assert(sk && "Expected Stage 1 step to hit StageCache on second run");
+    }
+
+    std::vector<bool> run2Stage2Skipped;
+    pipe2.setStepCallback([&](int, int, double, bool done, bool, bool skipped) {
+        if (done) run2Stage2Skipped.push_back(skipped);
+    });
+    std::map<std::string, std::string> cfg2Drizzle = cfg2Bilinear;
+    cfg2Drizzle["interpolation_method"] = "drizzle";
+    pipe2.execute(ws2, cfg2Drizzle);
+    // Stage 2 steps: [0] Finalize Reg (not skipped), [1] BGE (CACHED=true), [2] Align (MISS=false), [3] Stack (not skipped)
+    assert(run2Stage2Skipped.size() >= 4);
+    assert(run2Stage2Skipped[1] == true && "Expected BGE to hit StageCache when only Align method changed");
+    assert(run2Stage2Skipped[2] == false && "Expected Align to recompute when switching bilinear -> drizzle");
+
+    // Clean cache explicitly and verify removal
+    assert(TempDirectory::cleanCacheDir(outDir));
+    assert(!QDir(QString::fromStdString(outDir) + "/cache").exists());
+
+    QDir(tmpRoot).removeRecursively();
+    std::cout << "[+] Stage Cache & Workdir Expansion Test PASSED." << std::endl << std::endl;
+}
+
+void testSirilCatalogReader() {
+    std::cout << "Running Siril HEALPix Catalog Reader Test..." << std::endl;
+
+    // 1. Verify IEEE 754 float16 decoder
+    assert(std::abs(SirilCatalogReader::float16ToFloat32(0x3C00) - 1.0f) < 1e-6f);
+    assert(std::abs(SirilCatalogReader::float16ToFloat32(0xC000) - (-2.0f)) < 1e-6f);
+    assert(SirilCatalogReader::float16ToFloat32(0x0000) == 0.0f);
+
+    // 2. Verify HEALPix NESTED round-trip across all 12 faces (equatorial + poles)
+    const int order = 8;
+    const uint32_t totalPix = 12u * (1u << (2 * order));
+    for (uint32_t p = 0; p < totalPix; p += 4099) {
+        double ra = 0.0, dec = 0.0;
+        SirilCatalogReader::pix2angNest(order, p, ra, dec);
+        uint32_t back = SirilCatalogReader::ang2pixNest(order, ra, dec);
+        assert(back == p && "HEALPix pix2ang -> ang2pix round-trip mismatch");
+    }
+
+    // 3. Verify pixel 0 matches (RA=45, Dec=+0.02) as in real Siril Gaia DR3 chunk 0
+    assert(SirilCatalogReader::ang2pixNest(8, 45.004980, 0.019880) == 0);
+
+    // 4. Verify cone disc query finds pixel 0 around (RA=45, Dec=0)
+    auto disc = SirilCatalogReader::queryDiscNest(8, 45.0, 0.0, 0.5);
+    assert(!disc.empty());
+    assert(std::find(disc.begin(), disc.end(), 0u) != disc.end());
+
+    // 5. Synthetic local Siril chunk 0 file round-trip test (star at pixel 5000, well inside chunk 0)
+    double ra5k = 0.0, dec5k = 0.0;
+    SirilCatalogReader::pix2angNest(8, 5000, ra5k, dec5k);
+    std::string tmpDir = TempDirectory::createTempDir("siril_cat_test");
+    std::string chunkPath = tmpDir + "/siril_cat1_healpix8_xpsamp_0.dat";
+    {
+        std::ofstream out(chunkPath, std::ios::binary);
+        assert(out.is_open());
+
+        // 128-byte header
+        std::vector<uint8_t> hdr(128, 0);
+        const char* title = "Siril Gaia DR3 synthetic test chunk 0";
+        std::memcpy(hdr.data(), title, std::strlen(title));
+        hdr[48] = 3; // Gaia DR3
+        hdr[49] = 8; // Level 8
+        hdr[50] = 2; // xpsamp
+        hdr[51] = 1; // chunked
+        hdr[52] = 1; // chunk level 1
+        uint32_t lastHpx = 16383;
+        std::memcpy(hdr.data() + 61, &lastHpx, 4);
+        out.write(reinterpret_cast<const char*>(hdr.data()), 128);
+
+        // 16384-entry cumulative index: 0 stars in pixels 0..4999, 1 star in pixel 5000
+        std::vector<uint32_t> idx(16384, 0);
+        for (size_t i = 5000; i < 16384; ++i) idx[i] = 1;
+        out.write(reinterpret_cast<const char*>(idx.data()), static_cast<std::streamsize>(idx.size() * 4));
+
+        // 1 xpsamp record (701 bytes) at (ra5k, dec5k), G=12.500, fexpo=16, flat flux=1.0 (0x3C00)
+        std::vector<uint8_t> rec(701, 0);
+        int32_t raS = static_cast<int32_t>(std::llround(ra5k * 2147483647.0 / 360.0));
+        int32_t decS = static_cast<int32_t>(std::llround(dec5k * 2147483647.0 / 360.0));
+        int16_t gMagS = 12500;
+        int8_t fexpo = 16;
+        std::memcpy(rec.data() + 0, &raS, 4);
+        std::memcpy(rec.data() + 4, &decS, 4);
+        std::memcpy(rec.data() + 12, &gMagS, 2);
+        rec[14] = static_cast<uint8_t>(fexpo);
+        uint16_t oneFp16 = 0x3C00;
+        for (int i = 0; i < 343; ++i) {
+            std::memcpy(rec.data() + 15 + i * 2, &oneFp16, 2);
+        }
+        out.write(reinterpret_cast<const char*>(rec.data()), 701);
+    }
+
+    std::string sourceUsed, errMsg;
+    auto stars = SirilCatalogReader::querySpccCatalog(
+        ra5k, dec5k, 0.1,
+        tmpDir, "", "",
+        sourceUsed, errMsg, 100, 8.0, 16.0);
+    assert(stars.size() == 1);
+    assert(sourceUsed == "local");
+    assert(std::abs(stars[0].ra - ra5k) < 1e-4);
+    assert(std::abs(stars[0].dec - dec5k) < 1e-4);
+    assert(std::abs(stars[0].gMag - 12.5) < 1e-3);
+    assert(stars[0].xpSpectrum.size() == 343);
+    assert(std::abs(stars[0].xpSpectrum[100] - 1e-16f) < 1e-18f);
+
+    QDir(QString::fromStdString(tmpDir)).removeRecursively();
+    std::cout << "[+] Siril HEALPix Catalog Reader Test PASSED." << std::endl << std::endl;
+}
+
 int main(int argc, char** argv) {
     qputenv("QT_QPA_PLATFORM", "offscreen");
     QApplication app(argc, argv);
@@ -2971,6 +3328,8 @@ int main(int argc, char** argv) {
     RUN_TEST(testPCLUIBridge);
     RUN_TEST(testColorCalibration);
     RUN_TEST(testXisfReaderAndMasterDarkPPW);
+    RUN_TEST(testStageCacheAndWorkdirExpansion);
+    RUN_TEST(testSirilCatalogReader);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Blastro Algorithm Unit Tests PASSED!" << std::endl;
