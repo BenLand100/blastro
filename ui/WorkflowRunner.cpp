@@ -192,27 +192,9 @@ bool WorkflowRunner::startFromJson(const QJsonObject& spec, const QString& baseD
     ppw->setAutomatedMode(true);
     ppw->clearFiles();
 
-    // Build PPW control state: start from current defaults, apply mode defaults, then user overrides
-    QJsonObject ppwState = ppw->serializeControlState();
-    ppwState["debayer"] = (m_mode == "osc");
-    ppwState["open_light_masters"] = true;
-    ppwState["open_calib_stacks"] = false;
-    ppwState["use_cache"] = true;
-    ppwState["overwrite_masters"] = false;
-    ppwState["platesolve_stacks"] = false;
-
-    if (spec.contains("ppw") && spec["ppw"].isObject()) {
-        QJsonObject overrides = spec["ppw"].toObject();
-        for (auto it = overrides.begin(); it != overrides.end(); ++it) {
-            ppwState[it.key()] = it.value();
-        }
-    }
-    // Always ensure light masters are opened so post-PPW UI steps can target them
-    ppwState["open_light_masters"] = true;
-    ppw->restoreControlState(ppwState);
-
-    // Populate input directories and files through the real PPW UI BEFORE applying
-    // control overrides so auto-sampled OBJECT/prefix hints don't overwrite explicit JSON settings.
+    // Populate input directories and files through the real PPW UI FIRST so auto-sampled
+    // FITS hints (RA/Dec, focal length, pixel size, blind flag) are populated before we
+    // capture the baseline control state and apply explicit JSON overrides.
     QJsonArray inputDirs = spec.value("input_dirs").toArray();
     for (const QJsonValue& v : inputDirs) {
         QString dirPath = resolvePath(v.toString());
@@ -229,7 +211,24 @@ bool WorkflowRunner::startFromJson(const QJsonObject& spec, const QString& baseD
         ppw->addInputFiles(inputFiles);
     }
 
-    // Re-apply explicit PPW control state so out_prefix and overrides take precedence
+    // Build PPW control state: start from post-scan state (preserving auto-sampled FITS hints),
+    // apply mode defaults, then explicit user overrides from spec["ppw"].
+    QJsonObject ppwState = ppw->serializeControlState();
+    ppwState["debayer"] = (m_mode == "osc");
+    ppwState["open_light_masters"] = true;
+    ppwState["open_calib_stacks"] = false;
+    ppwState["use_cache"] = true;
+    ppwState["overwrite_masters"] = false;
+    ppwState["platesolve_stacks"] = false;
+
+    if (spec.contains("ppw") && spec["ppw"].isObject()) {
+        QJsonObject overrides = spec["ppw"].toObject();
+        for (auto it = overrides.begin(); it != overrides.end(); ++it) {
+            ppwState[it.key()] = it.value();
+        }
+    }
+    // Always ensure light masters are opened so post-PPW UI steps can target them
+    ppwState["open_light_masters"] = true;
     ppw->restoreControlState(ppwState);
 
     // Connect PPW completion signals (unique connections so re-runs don't duplicate)

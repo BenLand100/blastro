@@ -169,7 +169,60 @@ void PlatesolveAlgorithm::execute(WorkspaceRegistry& workspace,
                      .arg(batch->count()).arg(threads));
     }
 
-    auto solveFile = [&](const std::string& fitsPath, ImageMetadata& metadata) -> bool {
+    auto extractHintsFromMetadata = [](const ImageMetadata& metadata,
+                                       double& effRa, double& effDec,
+                                       double& effFocal, double& effPixel,
+                                       double& effScale) {
+        auto getDoubleKey = [&](const std::string& key, double& outVal) -> bool {
+            auto it = metadata.fitsKeywords.find(key);
+            if (it == metadata.fitsKeywords.end()) return false;
+            try {
+                outVal = std::stod(it->second);
+                return std::isfinite(outVal);
+            } catch (...) {
+                return false;
+            }
+        };
+
+        if (effRa < 0.0 || effDec < -90.0) {
+            double ra = -1.0, dec = -99.0;
+            if ((getDoubleKey("RA", ra) && getDoubleKey("DEC", dec)) ||
+                (getDoubleKey("CRVAL1", ra) && getDoubleKey("CRVAL2", dec))) {
+                if (ra >= 0.0 && ra <= 360.0 && dec >= -90.0 && dec <= 90.0) {
+                    effRa = ra;
+                    effDec = dec;
+                }
+            }
+        }
+        if (effFocal <= 0.0) {
+            double fl = 0.0;
+            if (getDoubleKey("FOCALLEN", fl) && fl > 0.0) {
+                effFocal = fl;
+            }
+        }
+        if (effPixel <= 0.0) {
+            double px = 0.0;
+            if ((getDoubleKey("XPIXSZ", px) && px > 0.0) ||
+                (getDoubleKey("PIXSIZE1", px) && px > 0.0)) {
+                effPixel = px;
+            }
+        }
+        if (effFocal > 0.0 && effPixel > 0.0) {
+            effScale = (effPixel / effFocal) * 206.265;
+        } else if (effScale <= 0.0) {
+            double sc = 0.0;
+            if ((getDoubleKey("SCALE", sc) && sc > 0.0) ||
+                (getDoubleKey("SECPIX1", sc) && sc > 0.0)) {
+                effScale = sc;
+            }
+        }
+    };
+
+    auto runSolverOnce = [&](const std::string& fitsPath,
+                             ImageMetadata& metadata,
+                             double effRa, double effDec,
+                             double effFocal, double effPixel,
+                             double effScale) -> bool {
         QFileInfo fi(QString::fromStdString(fitsPath));
         QString tempDir = fi.absolutePath();
         QString baseName = fi.completeBaseName();
@@ -177,18 +230,21 @@ void PlatesolveAlgorithm::execute(WorkspaceRegistry& workspace,
 
         QFile::remove(wcsPath);
 
+        FitsHeaderInfo headerInfo;
+        bool hasHeaderInfo = FitsIO::readHeaderInfo(fitsPath, headerInfo);
+
         QStringList args;
         if (solver == "astap") {
             args << "-f" << QString::fromStdString(fitsPath);
-            if (raHint >= 0.0 && decHint >= -90.0) {
-                args << "-r" << QString::number(raHint) << "-d" << QString::number(decHint);
+            if (effRa >= 0.0 && effDec >= -90.0) {
+                args << "-r" << QString::number(effRa) << "-d" << QString::number(effDec);
             }
-            if (focalLength > 0.0 && pixelSize > 0.0) {
-                FitsHeaderInfo headerInfo;
-                if (FitsIO::readHeaderInfo(fitsPath, headerInfo)) {
-                    double fov = (headerInfo.width * pixelSize / 1000.0) / focalLength * 57.2958;
-                    args << "-fov" << QString::number(fov);
-                }
+            if (effFocal > 0.0 && effPixel > 0.0 && hasHeaderInfo) {
+                double fov = (headerInfo.width * effPixel / 1000.0) / effFocal * 57.2958;
+                args << "-fov" << QString::number(fov);
+            } else if (effScale > 0.0 && hasHeaderInfo) {
+                double fov = (headerInfo.width * effScale) / 3600.0;
+                args << "-fov" << QString::number(fov);
             }
             args << "-z" << "0";
         } else {
@@ -196,17 +252,25 @@ void PlatesolveAlgorithm::execute(WorkspaceRegistry& workspace,
                  << "--overwrite"
                  << "--no-plots"
                  << "--dir" << tempDir
-                 << "--cpulimit" << "30";
-            if (raHint >= 0.0 && decHint >= -90.0) {
-                args << "--ra" << QString::number(raHint)
-                     << "--dec" << QString::number(decHint)
-                     << "--radius" << "5.0";
+                 << "--cpulimit" << "30"
+                 << "--objs" << "100";
+            if (hasHeaderInfo) {
+                int maxDim = std::max(headerInfo.width, headerInfo.height);
+                if (maxDim >= 3000) {
+                    args << "--downsample" << "4";
+                } else if (maxDim >= 1500) {
+                    args << "--downsample" << "2";
+                }
             }
-            if (focalLength > 0.0 && pixelSize > 0.0) {
-                double scale = (pixelSize / focalLength) * 206.265;
+            if (effRa >= 0.0 && effDec >= -90.0) {
+                args << "--ra" << QString::number(effRa)
+                     << "--dec" << QString::number(effDec)
+                     << "--radius" << "10.0";
+            }
+            if (effScale > 0.0) {
                 args << "--scale-units" << "arcsecperpix"
-                     << "--scale-low" << QString::number(scale * 0.9)
-                     << "--scale-high" << QString::number(scale * 1.1);
+                     << "--scale-low" << QString::number(effScale * 0.85)
+                     << "--scale-high" << QString::number(effScale * 1.15);
             }
         }
 
@@ -217,6 +281,7 @@ void PlatesolveAlgorithm::execute(WorkspaceRegistry& workspace,
         proc.start(QString::fromStdString(binaryPath), args);
         if (!proc.waitForFinished(45000)) {
             proc.kill();
+            proc.waitForFinished(3000);
             Logger::error("Platesolve", QString("Platesolver process timed out after 45s limit on '%1'").arg(fi.fileName()));
             return false;
         }
@@ -262,6 +327,25 @@ void PlatesolveAlgorithm::execute(WorkspaceRegistry& workspace,
             if (!stderrOutput.isEmpty()) {
                 Logger::warning("Platesolve", QString("Solver diagnostic stderr: %1").arg(stderrOutput));
             }
+        }
+        return false;
+    };
+
+    auto solveFile = [&](const std::string& fitsPath, ImageMetadata& metadata) -> bool {
+        double effRa = raHint;
+        double effDec = decHint;
+        double effFocal = focalLength;
+        double effPixel = pixelSize;
+        double effScale = (effFocal > 0.0 && effPixel > 0.0) ? ((effPixel / effFocal) * 206.265) : 0.0;
+        extractHintsFromMetadata(metadata, effRa, effDec, effFocal, effPixel, effScale);
+
+        if (runSolverOnce(fitsPath, metadata, effRa, effDec, effFocal, effPixel, effScale)) {
+            return true;
+        }
+        // If a hinted solve failed (e.g. inaccurate mount RA/Dec), retry blind with scale hints
+        if (effRa >= 0.0 && effDec >= -90.0) {
+            Logger::warning("Platesolve", "Hinted solve failed; retrying blind solve (keeping scale hint if available)...");
+            return runSolverOnce(fitsPath, metadata, -1.0, -99.0, effFocal, effPixel, effScale);
         }
         return false;
     };
