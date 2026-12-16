@@ -972,6 +972,25 @@ bool FitsIO::readHeaderInfo(const std::string& filepath, FitsHeaderInfo& info) {
             info.imageType = "Light";
         }
 
+        // Also recognize pre-built calibration masters (e.g., Siril dark_master.fit / flat_master.fit)
+        // that keep IMAGETYP='Dark Frame'/'Flat Frame' but set STACKCNT > 1 or include 'master' in the filename.
+        if (!info.isMaster && (info.imageType == "Bias" || info.imageType == "Dark" || info.imageType == "Flat")) {
+            try {
+                int stackCnt = 0;
+                image.readKey("STACKCNT", stackCnt);
+                if (stackCnt > 1) {
+                    info.isMaster = true;
+                }
+            } catch (...) {
+            }
+            if (!info.isMaster) {
+                QString baseName = QFileInfo(QString::fromStdString(filepath)).fileName().toLower();
+                if (baseName.contains("master")) {
+                    info.isMaster = true;
+                }
+            }
+        }
+
         // Read binning
         try {
             int binX = 1;
@@ -993,8 +1012,10 @@ bool FitsIO::readHeaderInfo(const std::string& filepath, FitsHeaderInfo& info) {
             double gain = 0.0;
             image.readKey("GAIN", gain);
             info.gain = gain;
+            info.hasGain = true;
         } catch (...) {
             info.gain = 0.0;
+            info.hasGain = false;
         }
 
         // Read object/target name

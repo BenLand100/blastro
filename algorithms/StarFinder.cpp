@@ -596,122 +596,136 @@ std::vector<Star> StarFinder::findStars(GrayscaleImagePtr img,
         }
     }
 
-    // Adaptive Refinement Phase: Run high-precision Nelder-Mead on the top maxStars brightest stars
+    // Adaptive Refinement Phase: Run high-precision Nelder-Mead on unsaturated bright stars first,
+    // refining in batches until we collect up to maxRefinedStars valid stars.
     if (isAdaptive && !detectedStars.empty()) {
-        // Sort all detected centroid stars descending by peak brightness
+        // Prioritize unsaturated stars (peak + background < 0.95) sorted descending by peak brightness,
+        // followed by saturated stars only if needed. Saturated flat-topped stars otherwise consume
+        // the refinement budget in deep Milky Way fields and yield poor Gaussian fits.
+        constexpr double kSatThreshold = 0.95;
         std::sort(detectedStars.begin(), detectedStars.end(), [](const Star& a, const Star& b) {
+            bool aSat = (a.peak + a.background) >= kSatThreshold;
+            bool bSat = (b.peak + b.background) >= kSatThreshold;
+            if (aSat != bSat) return !aSat;
             return a.peak > b.peak;
         });
 
-        int numRefine = std::min(static_cast<int>(detectedStars.size()), maxRefinedStars);
-        detectedStars.resize(numRefine);
+        int totalCandidates = static_cast<int>(detectedStars.size());
+        int maxCandidatesToTry = std::min(totalCandidates, std::max(maxRefinedStars, maxRefinedStars * 3));
+        std::vector<Star> refinedStars;
+        refinedStars.reserve(std::min(totalCandidates, maxRefinedStars));
 
-        #pragma omp parallel
-        {
-            std::vector<double> patchValues(patchDim * patchDim);
-            std::vector<double> x0(7);
-            
-            #pragma omp for schedule(dynamic)
-            for (int i = 0; i < numRefine; ++i) {
-                Star& star = detectedStars[i];
-                int cx = static_cast<int>(std::round(star.x));
-                int cy = static_cast<int>(std::round(star.y));
-                
-                // Ensure patch is within bounds
-                if (cx - patchRadius < 0 || cx + patchRadius >= w ||
-                    cy - patchRadius < 0 || cy + patchRadius >= h) {
-                    continue;
-                }
+        int offset = 0;
+        while (offset < maxCandidatesToTry && static_cast<int>(refinedStars.size()) < maxRefinedStars) {
+            int remainingNeeded = maxRefinedStars - static_cast<int>(refinedStars.size());
+            int batchSize = std::min(maxCandidatesToTry - offset, std::max(remainingNeeded, 64));
+            std::vector<uint8_t> batchValid(batchSize, 0);
 
-                // Extract patch pixel values
-                double patchMax = -1e30;
-                double patchMin = 1e30;
-                for (int py = -patchRadius; py <= patchRadius; ++py) {
-                    for (int px = -patchRadius; px <= patchRadius; ++px) {
-                        double val = data[(cy + py) * w + (cx + px)];
-                        int pIdx = (py + patchRadius) * patchDim + (px + patchRadius);
-                        patchValues[pIdx] = val;
-                        if (val > patchMax) patchMax = val;
-                        if (val < patchMin) patchMin = val;
+            #pragma omp parallel
+            {
+                std::vector<double> patchValues(patchDim * patchDim);
+                std::vector<double> x0(7);
+
+                #pragma omp for schedule(dynamic)
+                for (int bi = 0; bi < batchSize; ++bi) {
+                    Star& star = detectedStars[offset + bi];
+                    int cx = static_cast<int>(std::round(star.x));
+                    int cy = static_cast<int>(std::round(star.y));
+
+                    // Ensure patch is within bounds
+                    if (cx - patchRadius < 0 || cx + patchRadius >= w ||
+                        cy - patchRadius < 0 || cy + patchRadius >= h) {
+                        continue;
                     }
-                }
 
-                std::vector<double> tmp = patchValues;
-                std::sort(tmp.begin(), tmp.end());
-                double localBkg = tmp[tmp.size() / 2];
-
-                double sig_init = std::max(0.5, star.fwhm / 2.35482);
-                x0[0] = 0.0;                              // mean_x relative to patch center
-                x0[1] = 0.0;                              // mean_y relative to patch center
-                x0[2] = sig_init;                         // sig_x
-                x0[3] = sig_init;                         // sig_y
-                x0[4] = 0.0;                              // theta
-                x0[5] = std::max(1e-5, patchMax - localBkg); // A (amplitude)
-                x0[6] = localBkg;                         // B (background)
-
-                auto residualFn = [&](const std::vector<double>& p) -> double {
-                    double mean_x = p[0];
-                    double mean_y = p[1];
-                    double sig_x = std::max(1e-5, std::abs(p[2]));
-                    double sig_y = std::max(1e-5, std::abs(p[3]));
-                    double theta = p[4];
-                    double A = p[5];
-                    double B = p[6];
-
-                    double cost = std::cos(theta);
-                    double sint = std::sin(theta);
-                    double inv_sig_x2 = 1.0 / (2.0 * sig_x * sig_x);
-                    double inv_sig_y2 = 1.0 / (2.0 * sig_y * sig_y);
-
-                    const double* px = pxGrid.data();
-                    const double* py = pyGrid.data();
-                    const double* pval = patchValues.data();
-                    int numPixels = patchDim * patchDim;
-
-                    double residualSumSq = 0.0;
-                    for (int j = 0; j < numPixels; ++j) {
-                        double dx = px[j] - mean_x;
-                        double dy = py[j] - mean_y;
-                        double rot_x = dx * cost - dy * sint;
-                        double rot_y = dy * cost + dx * sint;
-                        double exponent = -(rot_x * rot_x) * inv_sig_x2 - (rot_y * rot_y) * inv_sig_y2;
-                        
-                        double fitVal = B;
-                        if (exponent > -10.0) {
-                            fitVal += A * std::exp(exponent);
+                    // Extract patch pixel values
+                    double patchMax = -1e30;
+                    double patchMin = 1e30;
+                    for (int py = -patchRadius; py <= patchRadius; ++py) {
+                        for (int px = -patchRadius; px <= patchRadius; ++px) {
+                            double val = data[(cy + py) * w + (cx + px)];
+                            int pIdx = (py + patchRadius) * patchDim + (px + patchRadius);
+                            patchValues[pIdx] = val;
+                            if (val > patchMax) patchMax = val;
+                            if (val < patchMin) patchMin = val;
                         }
-                        
-                        double diff = pval[j] - fitVal;
-                        residualSumSq += diff * diff;
-                    }
-                    return residualSumSq;
-                };
-
-                // Run solver
-                bool refinedSuccess = false;
-                auto fitRes = blastro::MathUtils::nelderMead(residualFn, x0, 1e-4, 500);
-                if (fitRes.success) {
-                    double mean_x = fitRes.x[0];
-                    double mean_y = fitRes.x[1];
-                    double sig_x = std::abs(fitRes.x[2]);
-                    double sig_y = std::abs(fitRes.x[3]);
-                    double theta = fitRes.x[4];
-                    double star_lvl = fitRes.x[5];
-                    double bkg_lvl = fitRes.x[6];
-
-                    double dist = std::sqrt(mean_x * mean_x + mean_y * mean_y);
-                    double fwhm = std::sqrt(2.0 * std::log(2.0)) * (sig_x + sig_y);
-
-                    double eccentricity = 0.0;
-                    double max_sig = std::max(sig_x, sig_y);
-                    double min_sig = std::min(sig_x, sig_y);
-                    if (max_sig > 1e-5) {
-                        eccentricity = std::sqrt(1.0 - (min_sig * min_sig) / (max_sig * max_sig));
                     }
 
-                    // Calculate local noise at refined position
-                    double localNoise = globalNoiseSigma;
-                    if (isAdaptive) {
+                    std::vector<double> tmp = patchValues;
+                    std::sort(tmp.begin(), tmp.end());
+                    double localBkg = tmp[tmp.size() / 2];
+
+                    double sig_init = std::max(0.5, star.fwhm / 2.35482);
+                    x0[0] = 0.0;                              // mean_x relative to patch center
+                    x0[1] = 0.0;                              // mean_y relative to patch center
+                    x0[2] = sig_init;                         // sig_x
+                    x0[3] = sig_init;                         // sig_y
+                    x0[4] = 0.0;                              // theta
+                    x0[5] = std::max(1e-5, patchMax - localBkg); // A (amplitude)
+                    x0[6] = localBkg;                         // B (background)
+
+                    auto residualFn = [&](const std::vector<double>& p) -> double {
+                        double mean_x = p[0];
+                        double mean_y = p[1];
+                        double sig_x = std::max(1e-5, std::abs(p[2]));
+                        double sig_y = std::max(1e-5, std::abs(p[3]));
+                        double theta = p[4];
+                        double A = p[5];
+                        double B = p[6];
+
+                        double cost = std::cos(theta);
+                        double sint = std::sin(theta);
+                        double inv_sig_x2 = 1.0 / (2.0 * sig_x * sig_x);
+                        double inv_sig_y2 = 1.0 / (2.0 * sig_y * sig_y);
+
+                        const double* px = pxGrid.data();
+                        const double* py = pyGrid.data();
+                        const double* pval = patchValues.data();
+                        int numPixels = patchDim * patchDim;
+
+                        double residualSumSq = 0.0;
+                        for (int j = 0; j < numPixels; ++j) {
+                            double dx = px[j] - mean_x;
+                            double dy = py[j] - mean_y;
+                            double rot_x = dx * cost - dy * sint;
+                            double rot_y = dy * cost + dx * sint;
+                            double exponent = -(rot_x * rot_x) * inv_sig_x2 - (rot_y * rot_y) * inv_sig_y2;
+
+                            double fitVal = B;
+                            if (exponent > -10.0) {
+                                fitVal += A * std::exp(exponent);
+                            }
+
+                            double diff = pval[j] - fitVal;
+                            residualSumSq += diff * diff;
+                        }
+                        return residualSumSq;
+                    };
+
+                    // Run solver. Note: for round stars (sig_x ≈ sig_y), theta is degenerate so
+                    // maxCoordDiff may not reach tol before maxIter even when (mean_x, mean_y, sig_x,
+                    // sig_y, A, B) have converged; accept the best vertex whenever residual improved.
+                    double initialResidual = residualFn(x0);
+                    auto fitRes = blastro::MathUtils::nelderMead(residualFn, x0, 1e-4, 500);
+                    if (fitRes.success || fitRes.fun < initialResidual) {
+                        double mean_x = fitRes.x[0];
+                        double mean_y = fitRes.x[1];
+                        double sig_x = std::abs(fitRes.x[2]);
+                        double sig_y = std::abs(fitRes.x[3]);
+                        double star_lvl = fitRes.x[5];
+                        double bkg_lvl = fitRes.x[6];
+
+                        double dist = std::sqrt(mean_x * mean_x + mean_y * mean_y);
+                        double fwhm = std::sqrt(2.0 * std::log(2.0)) * (sig_x + sig_y);
+
+                        double eccentricity = 0.0;
+                        double max_sig = std::max(sig_x, sig_y);
+                        double min_sig = std::min(sig_x, sig_y);
+                        if (max_sig > 1e-5) {
+                            eccentricity = std::sqrt(1.0 - (min_sig * min_sig) / (max_sig * max_sig));
+                        }
+
+                        // Calculate local noise at refined position
                         double gx = (static_cast<double>(cx) / blockSize) - 0.5;
                         double gy = (static_cast<double>(cy) / blockSize) - 0.5;
 
@@ -729,38 +743,36 @@ std::vector<Star> StarFinder::findStars(GrayscaleImagePtr img,
                         double v10 = blockSigmas[by0 * blocksX + bx1];
                         double v01 = blockSigmas[by1 * blocksX + bx0];
                         double v11 = blockSigmas[by1 * blocksX + bx1];
-                        
-                        localNoise = (1.0 - tx) * (1.0 - ty) * v00 +
-                                     tx * (1.0 - ty) * v10 +
-                                     (1.0 - tx) * ty * v01 +
-                                     tx * ty * v11;
-                    }
 
-                    // If refinement is valid and within patch boundaries, apply it
-                    if (dist < 2.0 && fwhm >= minFwhm && fwhm <= 20.0 && eccentricity < maxEccentricity && star_lvl > 0.0) {
-                        star.x = cx + mean_x;
-                        star.y = cy + mean_y;
-                        star.fwhm = fwhm;
-                        star.peak = star_lvl;
-                        star.background = bkg_lvl;
-                        star.eccentricity = eccentricity;
-                        star.snr = star_lvl / std::max(1e-5, localNoise);
-                        refinedSuccess = true;
+                        double localNoise = (1.0 - tx) * (1.0 - ty) * v00 +
+                                            tx * (1.0 - ty) * v10 +
+                                            (1.0 - tx) * ty * v01 +
+                                            tx * ty * v11;
+
+                        // If refinement is valid and within patch boundaries, apply it
+                        if (dist < 2.0 && fwhm >= minFwhm && fwhm <= 20.0 && eccentricity < maxEccentricity && star_lvl > 0.0) {
+                            star.x = cx + mean_x;
+                            star.y = cy + mean_y;
+                            star.fwhm = fwhm;
+                            star.peak = star_lvl;
+                            star.background = bkg_lvl;
+                            star.eccentricity = eccentricity;
+                            star.snr = star_lvl / std::max(1e-5, localNoise);
+                            batchValid[bi] = 1;
+                        }
                     }
-                }
-                if (!refinedSuccess) {
-                    star.peak = -1.0;
                 }
             }
+
+            for (int bi = 0; bi < batchSize && static_cast<int>(refinedStars.size()) < maxRefinedStars; ++bi) {
+                if (batchValid[bi]) {
+                    refinedStars.push_back(detectedStars[offset + bi]);
+                }
+            }
+            offset += batchSize;
         }
 
-        // Remove stars that failed refinement
-        detectedStars.erase(
-            std::remove_if(detectedStars.begin(), detectedStars.end(), [](const Star& s) {
-                return s.peak < 0.0;
-            }),
-            detectedStars.end()
-        );
+        detectedStars = std::move(refinedStars);
     }
 
     return detectedStars;

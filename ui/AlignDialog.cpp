@@ -83,6 +83,7 @@ AlignDialog::AlignDialog(WorkspaceRegistry& workspace, QWidget* parent)
     m_alignMethodCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     m_alignMethodCombo->addItem("Interpolate", "interpolate");
     m_alignMethodCombo->addItem("Drizzle", "drizzle");
+    m_alignMethodCombo->setCurrentIndex(1); // Default to Drizzle
     formLayout->addRow("Alignment Mode:", m_alignMethodCombo);
 
     // 4. Interpolation Method ComboBox
@@ -102,7 +103,7 @@ AlignDialog::AlignDialog(WorkspaceRegistry& workspace, QWidget* parent)
     m_drizzleCombo->addItem("1.5x", 1.5);
     m_drizzleCombo->addItem("2.0x", 2.0);
     m_drizzleCombo->addItem("3.0x", 3.0);
-    m_drizzleCombo->setCurrentIndex(2); // Default to 2.0x
+    m_drizzleCombo->setCurrentIndex(0); // Default to 1.0x
     formLayout->addRow("Scale Factor (Upscale):", m_drizzleCombo);
 
     // 6. Drizzle Drop Size SpinBox
@@ -121,7 +122,7 @@ AlignDialog::AlignDialog(WorkspaceRegistry& workspace, QWidget* parent)
     formLayout->addRow("Alignment Reference Mode:", m_refModeCombo);
 
     connect(m_alignMethodCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &AlignDialog::onMethodChanged);
-    onMethodChanged(0);
+    onMethodChanged(m_alignMethodCombo->currentIndex());
 
 
     mainLayout->addLayout(formLayout);

@@ -436,6 +436,12 @@ static void populateHeaderInfo(const XisfImageDesc& desc, FitsHeaderInfo& info) 
             classifyImageType(xisfType);
         }
     }
+    if (!info.isMaster && (info.imageType == "Bias" || info.imageType == "Dark" || info.imageType == "Flat")) {
+        int stackCnt = 0;
+        if (getIntKw("STACKCNT", stackCnt) && stackCnt > 1) {
+            info.isMaster = true;
+        }
+    }
 
     // Binning
     if (!getIntKw("XBINNING", info.binningX)) {
@@ -454,8 +460,11 @@ static void populateHeaderInfo(const XisfImageDesc& desc, FitsHeaderInfo& info) 
     }
 
     // Gain
-    if (!getDoubleKw("GAIN", info.gain)) {
-        getDoubleProp("Instrument:Camera:Gain", info.gain);
+    if (getDoubleKw("GAIN", info.gain) || getDoubleProp("Instrument:Camera:Gain", info.gain)) {
+        info.hasGain = true;
+    } else {
+        info.gain = 0.0;
+        info.hasGain = false;
     }
 
     // Object name
@@ -724,6 +733,12 @@ bool XisfIO::readHeaderInfo(const std::string& filepath, FitsHeaderInfo& info) {
     }
 
     populateHeaderInfo(desc, info);
+    if (!info.isMaster && (info.imageType == "Bias" || info.imageType == "Dark" || info.imageType == "Flat")) {
+        QString baseName = QFileInfo(QString::fromStdString(filepath)).fileName().toLower();
+        if (baseName.contains("master")) {
+            info.isMaster = true;
+        }
+    }
     return true;
 }
 

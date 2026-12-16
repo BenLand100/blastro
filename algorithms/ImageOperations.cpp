@@ -352,22 +352,23 @@ QRect findLargestBoundingRectangle(const std::vector<FrameTransformInfo>& frames
             double My = f.inv_c / drizzleScale;
             double Cy = f.inv_d * yt + f.inv_ty;
 
-            // Solve L <= M * X + C <= U
+            // Solve L <= M * X + C <= U without int32 overflow when |M| is small (e.g. tiny residual rotation).
             auto updateRange = [&](double M, double C, double L, double U) {
                 if (std::abs(M) < 1e-12) {
                     if (C < L || C > U) {
                         rowStart = targetW; // Invalid
                     }
-                } else if (M > 0.0) {
-                    int minX = static_cast<int>(std::ceil((L - C) / M));
-                    int maxX = static_cast<int>(std::floor((U - C) / M));
-                    rowStart = std::max(rowStart, minX);
-                    rowEnd = std::min(rowEnd, maxX);
                 } else {
-                    int minX = static_cast<int>(std::ceil((U - C) / M));
-                    int maxX = static_cast<int>(std::floor((L - C) / M));
-                    rowStart = std::max(rowStart, minX);
-                    rowEnd = std::min(rowEnd, maxX);
+                    double lo = (M > 0.0) ? ((L - C) / M) : ((U - C) / M);
+                    double hi = (M > 0.0) ? ((U - C) / M) : ((L - C) / M);
+                    if (lo > static_cast<double>(rowEnd) || hi < static_cast<double>(rowStart)) {
+                        rowStart = targetW; // Disjoint -> invalid
+                    } else {
+                        int minX = (lo <= 0.0) ? 0 : static_cast<int>(std::ceil(lo));
+                        int maxX = (hi >= static_cast<double>(targetW - 1)) ? (targetW - 1) : static_cast<int>(std::floor(hi));
+                        rowStart = std::max(rowStart, minX);
+                        rowEnd = std::min(rowEnd, maxX);
+                    }
                 }
             };
 

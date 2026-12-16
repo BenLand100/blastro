@@ -19,7 +19,7 @@ To process large astronomical frames with thousands of stars quickly, `StarFinde
 
 1. **Spatial Occupancy Grid**: Replaces pairwise distance checks with an $O(1)$ flat occupancy grid (marking a circular radius around fitted stars), preventing execution hangs on dense star fields.
 2. **Centroid Pre-filtering**: Sub-microsecond moment-based centroid fitting pre-filters candidate local maxima before executing non-linear fits.
-3. **OpenMP Parallel Nelder-Mead Fits**: 2D Gaussian Nelder-Mead refinement is executed only on the top brightest candidates (e.g. top 500) using dynamic OpenMP scheduling (`#pragma omp parallel for schedule(dynamic)`).
+3. **OpenMP Parallel Nelder-Mead Fits**: 2D Gaussian Nelder-Mead refinement prioritizes bright unsaturated candidates (`peak + background < 0.95`) ahead of saturated stars and refines in parallel batches (`#pragma omp parallel for schedule(dynamic)`) until `maxRefinedStars` valid stars are collected. Round stars whose degenerate ellipse angle (`theta`) prevents full coordinate-space shrinkage still succeed whenever the best simplex vertex improves the residual and passes physical FWHM/eccentricity/centroid checks.
 4. **Bilinear Background Sampling Optimization**: Block background/noise grids are computed on a 1/16th sampled subset of pixels using `std::nth_element`, avoiding full-image interpolation overhead.
 
 ---
@@ -79,14 +79,17 @@ $$\text{Pixel}_{\text{out}}(C) = \max\left(0, \left(\text{Pixel}_{\text{in}}(C) 
    - Cross-matches detected image stars with catalog stars within a configurable angular radius.
    - Fits linear least-squares regression between observed star fluxes and catalog passband fluxes to solve optimal channel gains.
 4. **Spectral Mode (Spectral calibration)**:
-   - Integrates synthetic blackbody stellar spectra $B(\lambda, T_{\text{eff}})$ derived from catalog star color indices ($BP - RP$ or $B - V$) over specific sensor Quantum Efficiency ($S(\lambda)$) and filter transmission ($T_C(\lambda)$) curves across 380 nm to 750 nm.
+   - When stars are loaded from a **Siril Gaia DR3 XP catalog** (local `.dat` or remote HTTP `Range` request), integrates the **real 343-point Gaia DR3 `xp_sampled` spectrum** (336–1020 nm at 2 nm intervals) directly over sensor Quantum Efficiency ($S(\lambda)$) and filter transmission ($T_C(\lambda)$) curves across 380–750 nm.
+   - When falling back to legacy VizieR broadband magnitudes, estimates $T_{\text{eff}}$ from $BP - RP$ (or $B - V$) and integrates a synthetic Planck blackbody SED $B(\lambda, T_{\text{eff}})$.
    - Normalizes synthetic flux integrals against a target White Reference SED ($I_{\text{ref}}(\lambda)$):
-     $$F_C^{\text{synth}} = \int_{380}^{750} B(\lambda, T_{\text{eff}}) \cdot S(\lambda) \cdot T_C(\lambda) \, d\lambda$$
+     $$F_C^{\text{synth}} = \int_{380}^{750} I_{\star}(\lambda) \cdot S(\lambda) \cdot T_C(\lambda) \, d\lambda$$
    - Supported Sensor Profiles: Sony IMX571/455, Sony IMX294/071, KAF-8300, Ideal Flat.
    - Supported Filter Profiles: Baader LRGB, Astrodon LRGB, Optolong LRGB, ZWO LRGB, Antlia LRGB, Boxcar.
    - Supported White Reference SEDs: Average Spiral Galaxy, G2V Solar Star, Equal Energy.
 
-### Catalog TAP Mirrors & Failover
-- Preferences store configurable Primary and Backup TAP URLs for APASS and Gaia DR3 catalogs (default primary: CDS VizieR TAP `https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync`, default backup: CDS Mirror `https://tapvizier.u-strasbg.fr/TAPVizieR/tap/sync`).
-- Catalog queries attempt the primary mirror URL first, automatically failing over to the backup mirror if the primary mirror times out or fails.
+### Catalog Lookup Priority & Fallback Chain
+For Gaia DR3 queries (`ColorCalibrationAlgorithm::fetchCatalogStars`), `SirilCatalogReader` executes a 3-tier lookup:
+1. **Local Siril HEALPix `.dat` Catalog**: Reads `siril_cat1_healpix8_xpsamp_<chunk>.dat` directly from `Preferences/SirilSpccCatalogFolder` (or explicit `catalogPath`) in < 5 ms offline.
+2. **Remote Siril HEALPix HTTP `Range` Requests**: Fetches only the needed HEALPix Level-8 index and record byte spans via `Qt6::Network` HTTP `206 Partial Content` from `Preferences/SirilRemotePrimaryUrl` (default Zenodo `17988559`), failing over to `Preferences/SirilRemoteBackupUrl` (default Hugging Face `siril-spcc/gaia`).
+3. **Legacy VizieR TAP / ASU Fallback**: Automatically falls back to Primary/Backup VizieR TAP ADQL mirrors (`tapvizier.cds.unistra.fr` / `tapvizier.u-strasbg.fr`) and then VizieR ASU TSV endpoints if Siril catalogs are unavailable (or when `apass` is selected).
 

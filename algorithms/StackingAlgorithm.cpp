@@ -377,6 +377,16 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
     }
 
     ImageMetadata coalesced = coalesceMetadata(batch, selectedIndices);
+    bool isDrizzled = coalesced.fitsKeywords.count("DRIZZLED") > 0;
+    if (!isDrizzled) {
+        if (isRGB) {
+            isDrizzled = std::get<RGBImagePtr>(firstFrame)->metadata().fitsKeywords.count("DRIZZLED") > 0;
+        } else {
+            isDrizzled = std::get<GrayscaleImagePtr>(firstFrame)->metadata().fitsKeywords.count("DRIZZLED") > 0;
+        }
+    }
+    // Stacked output master contains only final image planes (1 for Gray, 3 for RGB), not weight planes.
+    coalesced.fitsKeywords.erase("DRIZZLED");
     batch->clearCache(selectedIndices[0]);
 
     // -----------------------------------------------------------------------
@@ -516,7 +526,6 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
                     std::vector<GrayscaleImagePtr> rWeightPatches;
                     std::vector<GrayscaleImagePtr> gWeightPatches;
                     std::vector<GrayscaleImagePtr> bWeightPatches;
-                    bool isDrizzled = coalesced.fitsKeywords.count("DRIZZLED") > 0;
                     if (isDrizzled) {
                         rWeightPatches.resize(numSelected);
                         gWeightPatches.resize(numSelected);
@@ -584,7 +593,6 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
                 } else {
                     std::vector<GrayscaleImagePtr> patches(numSelected);
                     std::vector<GrayscaleImagePtr> weightPatches;
-                    bool isDrizzled = coalesced.fitsKeywords.count("DRIZZLED") > 0;
                     if (isDrizzled) {
                         weightPatches.resize(numSelected);
                     }
@@ -659,7 +667,6 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
                     std::vector<GrayscaleImagePtr> rWeightChannels;
                     std::vector<GrayscaleImagePtr> gWeightChannels;
                     std::vector<GrayscaleImagePtr> bWeightChannels;
-                    bool isDrizzled = coalesced.fitsKeywords.count("DRIZZLED") > 0;
                     if (isDrizzled) {
                         rWeightChannels.reserve(numSelected);
                         gWeightChannels.reserve(numSelected);
@@ -703,7 +710,6 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
             std::vector<GrayscaleImagePtr> channels;
             channels.reserve(numSelected);
             std::vector<GrayscaleImagePtr> weightChannels;
-            bool isDrizzled = coalesced.fitsKeywords.count("DRIZZLED") > 0;
             if (isDrizzled) {
                 weightChannels.reserve(numSelected);
             }

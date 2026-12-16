@@ -36,6 +36,7 @@ struct FitsHeaderInfo {
     int width = 0;
     int height = 0;
     double gain = 0.0;
+    bool hasGain = false;
     std::string objectName = "";
     double raHint = -1.0;
     double decHint = -99.0;

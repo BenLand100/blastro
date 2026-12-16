@@ -4,7 +4,7 @@ title: BLastro Roadmap and Immediate Improvements
 description: Prioritized immediate technical improvements identified via codebase audit alongside planned features and open TODOs.
 tags: [roadmap, todo, tech-debt, stability, architecture]
 resource: .
-timestamp: 2026-12-15T14:30:00Z
+timestamp: 2026-12-15T21:01:00Z
 ---
 
 # BLastro Roadmap & Immediate Improvements
@@ -38,13 +38,17 @@ This document tracks high-priority issues that need immediate attention as well 
 - **OSC Workflow End-to-End Verification**: Run the automated OSC workflow (`tests/workflows/osc_example.json`) on real raw OSC telescope data (calibration, sparse debayer, drizzle, color calibration).
 - **Drizzle Pixel Rejection Audit**: Verify sigma-clipping rejection with drizzle enabled (e.g., satellite trail rejection in Lion Nebula SII 18-frame stack at $2.5\sigma$).
 - **Algorithm Parameter Schema & Documentation**: Formalize algorithm settings definitions, validation, and user-facing descriptions so UI and docs stay automatically aligned.
-- **Scripting Interface**: Add a scripting/automation layer to chain algorithms and image manipulations with conditional logic.
+- **General Scriptable Pipeline (`WorkflowRunner` Evolution)**:
+  - Evolve `WorkflowRunner` (`--run-workflow <json>`) from its current hardcoded `PPW -> ColorCalib -> Autostretch -> Export` state machine into a general composable pipeline driven by an ordered `steps` array (while keeping backward compatibility with the existing `ppw` + `post_steps` schema).
+  - Support step types for `load` / `save`, `ppw` (binding produced master names to variables), arbitrary built-in `algorithm` dispatch via `AlgorithmWorker` / `executeAlgorithmSlot` (all 11 core algorithms), `foreach` iteration over workspace items/masters, conditional logic, and eventually `pcl` plugin execution.
+  - Move/expose dialog-only auto-parameter helpers (e.g., `StretchingDialog::runAutomatedAutostretch`, `ColorCalibrationDialog::runAutomatedCalibration`) inside the core `Algorithm::execute()` configuration layer so every step is reproducible headlessly without relying on UI dialog helpers (and optionally extract a pure headless pipeline runner into `algorithms/`).
+  - **Shared Configuration Parameters & Presets Integration**: Align pipeline step configuration maps with the **Algorithm Parameter Schema** and **Algorithm & PCL Presets System** below—allowing workflow steps to reference named presets (with optional inline parameter overrides) and enabling users to export configured dialog/preset sequences as reusable workflow scripts.
 
 ### UI & UX
 - **Algorithm & PCL Presets System**:
   - Store and recall named parameter presets for native `AlgorithmDialog`s and PCL processes.
   - Maintain a workspace-level preset cache persisted inside projects, plus a Presets menu to import/export presets independently of image data.
-  - Allow the Preprocessing Wizard to select from saved algorithm presets.
+  - Allow the Preprocessing Wizard and **General Scriptable Pipeline** workflow steps to select and override saved algorithm/PCL presets.
 - **Undo/Redo Hardening**: Extend and stabilize Undo/Redo across all mutations, especially in-place PCL module executions.
 
 ### PCL Bridge

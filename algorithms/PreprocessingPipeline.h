@@ -50,6 +50,7 @@ struct PreprocessingGroup {
     int width = 0;
     int height = 0;
     double gain = 0.0;
+    bool hasGain = false;
     std::vector<std::string> filepaths;
 };
 
