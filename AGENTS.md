@@ -14,6 +14,7 @@ Welcome to the BLastro developer documentation. This file is the single canonica
 | `ui/` | `blastro_ui` | Qt MDI Workspace (`MainWindow`, `WorkspaceArea`, `ImageView`, `WorkspaceImageWindow`), `AlgorithmDialog` subclasses, `PreprocessingWizardDialog`, `LogWindow`, `PreferencesWindow`, `UpdateManagerDialog`, `ProjectUISerializer` | `blastro_core`, `blastro_algorithms`, `blastro_io`, `Qt6::Core`, `Qt6::Gui`, `Qt6::Widgets`, `Qt6::Network` |
 | `main.cpp` | `blastro` (executable) | Application entry point, CLI parsing (`-i`/`--image`, `-p`/`--project`, `-s`/`--session`, `-n`/`--no-restore`, `--run-algo`, `--run-pcl`, `--run-workflow`, `--opts`, `-e`/`--exit`), startup bootstrap | All libraries above |
 | `tests/` | `test_algorithms`, `test_ui_workflows`, `test_pcc` | C++ unit and integration tests (`test_algorithms` and `test_ui_workflows` run offline via `ctest`; `test_pcc` tests live Gaia/APASS TAP queries on a WCS-solved FITS file) | `blastro_core`, `blastro_algorithms`, `blastro_io`, `blastro_ui`, Qt6, OpenMP |
+| `tools/` | *(Python CLI)* | Reusable developer & diagnostic utilities (e.g., `fits_inspect.py` for FITS header & per-channel statistics) | Python 3 stdlib |
 
 ---
 
@@ -39,6 +40,8 @@ Welcome to the BLastro developer documentation. This file is the single canonica
    - **Transient Windows** (`WorkspaceImageWindow`, `PreferencesWindow`): Created with `WA_DeleteOnClose = true` and destroyed on close.
 6. **Documentation & UI Synchronization (Core Project Drive)**:
    - Keeping the OKF documentation in `docs/` accurate is a **core project drive**, equal in priority to keeping manual algorithm dialogs and the Preprocessing Wizard in sync with underlying algorithm changes. Whenever algorithm parameters, execution stages, CLI flags, or architecture models change, update the corresponding `docs/` files and UIs in the same change.
+7. **Reusable Python Tools Over One-Off Scripts**:
+   - Instead of building ad-hoc one-off `python3 -c` scripts for data inspection, diagnostics, or log analysis, create general, reusable executable (`chmod +x` with `#!/usr/bin/env python3`) Python CLI tools in `tools/`, invoke them directly, and document them in [`docs/tools.md`](docs/tools.md).
 
 ---
 
@@ -78,6 +81,7 @@ ctest --output-on-failure
 | [`docs/algorithms.md`](docs/algorithms.md) | `algorithm` | StarFinder optimizations, Stacking & Drizzle `NaN` handling rules, affine alignment, Astrometry WCS metadata, PixelMath, and Color Calibration (Auto/PCC/SPCC/Manual). |
 | [`docs/preprocessing_pipeline.md`](docs/preprocessing_pipeline.md) | `pipeline` | Automated Preprocessing Pipeline (PPW) staged execution, calibration matching, mutual stack alignment, and output suffix auto-generation. |
 | [`docs/pcl_bridge.md`](docs/pcl_bridge.md) | `plugin` | PixInsight PCL C++ ABI bridge, dynamic stubs, ANSI terminal output parsing, and third-party repository package manager. |
+| [`docs/tools.md`](docs/tools.md) | `tools` | Reusable Python diagnostic and inspection CLI tools in `tools/`. |
 | [`docs/roadmap.md`](docs/roadmap.md) | `roadmap` | Planned features, open TODOs, and prioritized technical debt / immediate improvements. |
 
 ---
