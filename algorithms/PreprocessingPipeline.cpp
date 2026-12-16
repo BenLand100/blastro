@@ -771,8 +771,12 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 calibInputSigs.push_back("flat=" + (flatMaster.empty() ? std::string("none") : (masterFilePaths.count(flatMaster) ? StageCache::fileSignature(masterFilePaths[flatMaster]) : flatMaster)));
 
                 std::string calibStageDir = StageCache::stageDir(outDir, "calib_" + key);
+                // Note: bias/dark/flat file signatures are already hashed in calibInputSigs;
+                // avoid hashing prefixed workspace names so different out_prefix runs share Stage 1 cache.
                 std::string calibFp = StageCache::computeFingerprint("calibrate_light", calibInputSigs, {
-                    {"bias", finalBias}, {"dark", finalDark}, {"flat", flatMaster}
+                    {"has_bias", finalBias.empty() ? "0" : "1"},
+                    {"has_dark", finalDark.empty() ? "0" : "1"},
+                    {"has_flat", flatMaster.empty() ? "0" : "1"}
                 });
 
                 std::vector<CachedFrameEntry> cachedEntries;
