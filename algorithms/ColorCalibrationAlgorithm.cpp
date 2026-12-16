@@ -16,8 +16,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "ColorCalibrationAlgorithm.h"
-#include "StarFinder.h"
+#include "algorithms/ColorCalibrationAlgorithm.h"
+#include "algorithms/SirilCatalogReader.h"
+#include "algorithms/StarFinder.h"
 #include "core/MathUtils.h"
 #include "core/WorkspaceRegistry.h"
 #include "core/Logger.h"
@@ -142,14 +143,14 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
         const std::string& catalog, const std::string& catalogPath,
         std::string& infoMsg, int maxStars, double minMag, double maxMag) {
     std::vector<CatalogStar> result;
-    (void)catalogPath;
 
+    double sirilRadius = std::min(5.0, std::max(0.05, radiusDeg));
     double qRadius = std::min(0.5, std::max(0.05, radiusDeg));
     std::string cacheKey = (QString("%1_%2_%3_%4_%5_%6_%7")
                             .arg(QString::fromStdString(catalog))
                             .arg(raCenter, 0, 'f', 3)
                             .arg(decCenter, 0, 'f', 3)
-                            .arg(qRadius, 0, 'f', 3)
+                            .arg((catalog == "gaia_dr3") ? sirilRadius : qRadius, 0, 'f', 3)
                             .arg(maxStars)
                             .arg(minMag, 0, 'f', 1)
                             .arg(maxMag, 0, 'f', 1)).toStdString();
@@ -160,6 +161,47 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
         if (it != s_catalogCache.end() && !it->second.empty()) {
             return it->second;
         }
+    }
+
+    // Primary path for Gaia DR3: Siril HEALPix .dat catalog (1. local disk, 2. remote HTTP Range)
+    // Legacy VizieR TAP / ASU servers below serve as automatic fallback.
+    if (catalog == "gaia_dr3") {
+        std::string localFolder = !catalogPath.empty()
+            ? catalogPath
+            : Preferences::instance().getSirilSpccCatalogFolder();
+        std::string remotePrimary = Preferences::instance().getSirilRemotePrimaryUrl();
+        std::string remoteBackup  = Preferences::instance().getSirilRemoteBackupUrl();
+
+        std::string sirilSource, sirilErr;
+        std::vector<SirilCatalogStar> sirilStars = SirilCatalogReader::querySpccCatalog(
+            raCenter, decCenter, sirilRadius,
+            localFolder, remotePrimary, remoteBackup,
+            sirilSource, sirilErr, maxStars, minMag, maxMag);
+
+        if (!sirilStars.empty()) {
+            result.reserve(sirilStars.size());
+            for (auto& s : sirilStars) {
+                CatalogStar cs;
+                cs.ra = s.ra;
+                cs.dec = s.dec;
+                cs.gMag = s.gMag;
+                cs.bpMag = s.bpMag;
+                cs.rpMag = s.rpMag;
+                cs.xpSpectrum = std::move(s.xpSpectrum);
+                result.push_back(std::move(cs));
+            }
+            Logger::info("ColorCalibration",
+                         QString("Loaded %1 Gaia DR3 XP stars from Siril HEALPix catalog (%2)")
+                             .arg(result.size())
+                             .arg(QString::fromStdString(sirilSource)));
+            std::lock_guard<std::mutex> lock(s_catalogCacheMutex);
+            s_catalogCache[cacheKey] = result;
+            return result;
+        }
+
+        Logger::warning("ColorCalibration",
+                        QString("Siril Gaia DR3 catalog unavailable (%1); falling back to legacy VizieR TAP/ASU servers.")
+                            .arg(QString::fromStdString(sirilErr.empty() ? "no stars in cone" : sirilErr)));
     }
 
     std::string primaryUrl, backupUrl;
@@ -1158,20 +1200,32 @@ bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
 
             if (saturated || sumG < 1e-5 || sumR < 1e-5 || sumB < 1e-5) continue;
 
-            // Estimate star effective temperature from catalog color
-            double colorIdx = bestCat->bpMag - bestCat->rpMag;
-            // Ballesteros / Planck color-temperature relation
-            double teff = 4600.0 / (0.92 * colorIdx + 1.70) + 3000.0;
-            teff = std::clamp(teff, 2500.0, 30000.0);
-
-            // Compute synthetic flux for star using sensor QE + filter transmission
+            // Compute synthetic flux for star using sensor QE + filter transmission.
+            // Prefer real Gaia DR3 XP sampled spectrum when available (from Siril local/remote catalog);
+            // fall back to Ballesteros/Planck blackbody SED for legacy VizieR broadband magnitudes.
             double synIntR = 0.0, synIntG = 0.0, synIntB = 0.0;
-            for (double lam = 380.0; lam <= 750.0; lam += 2.0) {
-                double qe = getSensorQEProfile(sensorProfile, lam);
-                double sSed = planckSedProfile(lam, teff);
-                synIntR += sSed * qe * getFilterTransmissionProfile(filterProfile, 0, lam);
-                synIntG += sSed * qe * getFilterTransmissionProfile(filterProfile, 1, lam);
-                synIntB += sSed * qe * getFilterTransmissionProfile(filterProfile, 2, lam);
+            if (bestCat->hasXpSpectrum()) {
+                for (double lam = 380.0; lam <= 750.0; lam += 2.0) {
+                    int idx = static_cast<int>(std::round((lam - SirilCatalogReader::XP_LAMBDA_START_NM) /
+                                                          SirilCatalogReader::XP_LAMBDA_STEP_NM));
+                    if (idx < 0 || idx >= SirilCatalogReader::XP_NUM_SAMPLES) continue;
+                    double qe = getSensorQEProfile(sensorProfile, lam);
+                    double sSed = static_cast<double>(bestCat->xpSpectrum[static_cast<size_t>(idx)]);
+                    synIntR += sSed * qe * getFilterTransmissionProfile(filterProfile, 0, lam);
+                    synIntG += sSed * qe * getFilterTransmissionProfile(filterProfile, 1, lam);
+                    synIntB += sSed * qe * getFilterTransmissionProfile(filterProfile, 2, lam);
+                }
+            } else {
+                double colorIdx = bestCat->bpMag - bestCat->rpMag;
+                double teff = 4600.0 / (0.92 * colorIdx + 1.70) + 3000.0;
+                teff = std::clamp(teff, 2500.0, 30000.0);
+                for (double lam = 380.0; lam <= 750.0; lam += 2.0) {
+                    double qe = getSensorQEProfile(sensorProfile, lam);
+                    double sSed = planckSedProfile(lam, teff);
+                    synIntR += sSed * qe * getFilterTransmissionProfile(filterProfile, 0, lam);
+                    synIntG += sSed * qe * getFilterTransmissionProfile(filterProfile, 1, lam);
+                    synIntB += sSed * qe * getFilterTransmissionProfile(filterProfile, 2, lam);
+                }
             }
             if (synIntG <= 1e-12) synIntG = 1.0;
 
@@ -1288,16 +1342,6 @@ void ColorCalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
 
     RGBImagePtr src = std::get<RGBImagePtr>(elem);
 
-    // Make a deep copy via channel-wise reconstruction
-    RGBImagePtr img = std::make_shared<RGBImage>(src->width(), src->height());
-    {
-        size_t np = static_cast<size_t>(src->width()) * src->height();
-        std::copy(src->r()->buffer()->data(), src->r()->buffer()->data()+np, img->r()->buffer()->data());
-        std::copy(src->g()->buffer()->data(), src->g()->buffer()->data()+np, img->g()->buffer()->data());
-        std::copy(src->b()->buffer()->data(), src->b()->buffer()->data()+np, img->b()->buffer()->data());
-        img->setMetadata(src->metadata());
-    }
-
     double rShift = 0.0, gShift = 0.0, bShift = 0.0;
     double rScale = 1.0, gScale = 1.0, bScale = 1.0;
     double targetBg = getBool("preserve_bg", true) ? -1.0 : 0.0; // sentinel; handled below
@@ -1345,13 +1389,18 @@ void ColorCalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
         throw std::runtime_error("Unknown Color Calibration mode: " + mode);
     }
 
-    // Apply calibration: if preserve_bg was requested, use the median background as targetBg
+    // Apply calibration: if preserve_bg was requested, use the average background as targetBg
     double bgTarget = (targetBg < 0.0) ? ((rShift + gShift + bShift) / 3.0) : 0.0;
-    applyCalibration(img, rShift, gShift, bShift, rScale, gScale, bScale, bgTarget);
+    Logger::info("ColorCalibration", QString("Applying %1 calibration to '%2': shifts=(R=%3, G=%4, B=%5), scales=(R=%6, G=%7, B=%8), targetBg=%9")
+                 .arg(QString::fromStdString(mode), QString::fromStdString(inputName))
+                 .arg(rShift, 0, 'f', 6).arg(gShift, 0, 'f', 6).arg(bShift, 0, 'f', 6)
+                 .arg(rScale, 0, 'f', 4).arg(gScale, 0, 'f', 4).arg(bScale, 0, 'f', 4)
+                 .arg(bgTarget, 0, 'f', 6));
+    RGBImagePtr calibrated = applyCalibration(src, rShift, gShift, bShift, rScale, gScale, bScale, bgTarget);
 
     if (progress) progress(100);
 
-    workspace.registerElement(outputName, img);
+    workspace.registerElement(outputName, calibrated);
 }
 
 } // namespace blastro

@@ -35,6 +35,9 @@ struct CatalogStar {
     double gMag = 0.0;     // Gaia G mag or Johnson V mag
     double bpMag = 0.0;    // Gaia BP mag or Johnson B mag
     double rpMag = 0.0;    // Gaia RP mag or Johnson R mag
+    std::vector<float> xpSpectrum; // Optional 343-sample Gaia DR3 XP spectrum (336-1020 nm, 2 nm step)
+
+    bool hasXpSpectrum() const { return xpSpectrum.size() == 343; }
 };
 
 // Per-star match data for PCC scatter plot diagnostics

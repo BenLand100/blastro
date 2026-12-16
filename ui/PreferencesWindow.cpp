@@ -120,8 +120,11 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     pathsForm->addRow("Temporary Folder:", layoutTemp);
 
     m_processFolderEdit = new QLineEdit(this);
-    m_processFolderEdit->setPlaceholderText("process");
-    pathsForm->addRow("Process Folder Name:", m_processFolderEdit);
+    m_processFolderEdit->setPlaceholderText("{workdir}/process");
+    m_processFolderEdit->setToolTip("Path where intermediates and stage caches are stored.\n"
+                                    "{workdir} expands to the current working directory (where outputs go).\n"
+                                    "Omit {workdir} to use a relative subfolder or an absolute directory (e.g. /mnt/fast_ssd/blastro_cache).");
+    pathsForm->addRow("Process / Cache Directory:", m_processFolderEdit);
 
     m_astapPathEdit = new QLineEdit(this);
     QPushButton* btnBrowseAstap = new QPushButton("Browse", this);
@@ -232,6 +235,47 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     QPushButton* resetMirrorsBtn = new QPushButton("Reset Catalog Mirrors to Default", this);
     connect(resetMirrorsBtn, &QPushButton::clicked, this, &PreferencesWindow::onResetCatalogMirrors);
     catalogsLayout->addWidget(resetMirrorsBtn);
+
+    QGroupBox* sirilGroup = new QGroupBox("Siril Gaia DR3 & SPCC Data (Local + Remote HTTP Range)", this);
+    QFormLayout* sirilForm = new QFormLayout(sirilGroup);
+    sirilForm->setSpacing(8);
+
+    m_sirilAstrometryEdit = new QLineEdit(this);
+    m_sirilAstrometryEdit->setPlaceholderText("/path/to/SirilData/astrometry");
+    QPushButton* btnBrowseSirilAstro = new QPushButton("Browse", this);
+    connect(btnBrowseSirilAstro, &QPushButton::clicked, this, &PreferencesWindow::onBrowseSirilAstrometry);
+    QHBoxLayout* layoutSirilAstro = new QHBoxLayout();
+    layoutSirilAstro->addWidget(m_sirilAstrometryEdit, 1);
+    layoutSirilAstro->addWidget(btnBrowseSirilAstro);
+    sirilForm->addRow("Astrometry Catalog Folder:", layoutSirilAstro);
+
+    m_sirilSpccCatalogEdit = new QLineEdit(this);
+    m_sirilSpccCatalogEdit->setPlaceholderText("/path/to/SirilData/spcc_catalog");
+    QPushButton* btnBrowseSirilSpccCat = new QPushButton("Browse", this);
+    connect(btnBrowseSirilSpccCat, &QPushButton::clicked, this, &PreferencesWindow::onBrowseSirilSpccCatalog);
+    QHBoxLayout* layoutSirilSpccCat = new QHBoxLayout();
+    layoutSirilSpccCat->addWidget(m_sirilSpccCatalogEdit, 1);
+    layoutSirilSpccCat->addWidget(btnBrowseSirilSpccCat);
+    sirilForm->addRow("SPCC XP Catalog Folder:", layoutSirilSpccCat);
+
+    m_sirilSpccDatabaseEdit = new QLineEdit(this);
+    m_sirilSpccDatabaseEdit->setPlaceholderText("/path/to/SirilData/spcc_database");
+    QPushButton* btnBrowseSirilSpccDb = new QPushButton("Browse", this);
+    connect(btnBrowseSirilSpccDb, &QPushButton::clicked, this, &PreferencesWindow::onBrowseSirilSpccDatabase);
+    QHBoxLayout* layoutSirilSpccDb = new QHBoxLayout();
+    layoutSirilSpccDb->addWidget(m_sirilSpccDatabaseEdit, 1);
+    layoutSirilSpccDb->addWidget(btnBrowseSirilSpccDb);
+    sirilForm->addRow("SPCC Sensor/Filter DB Folder:", layoutSirilSpccDb);
+
+    m_sirilRemotePrimaryEdit = new QLineEdit(this);
+    m_sirilRemotePrimaryEdit->setPlaceholderText("https://zenodo.org/api/records/17988559/files/siril_cat1_healpix8_xpsamp_{chunk}.dat/content");
+    sirilForm->addRow("Remote Range Primary URL:", m_sirilRemotePrimaryEdit);
+
+    m_sirilRemoteBackupEdit = new QLineEdit(this);
+    m_sirilRemoteBackupEdit->setPlaceholderText("https://huggingface.co/datasets/siril-spcc/gaia/resolve/main/siril_cat1_healpix8_xpsamp_{chunk}.dat");
+    sirilForm->addRow("Remote Range Backup URL:", m_sirilRemoteBackupEdit);
+
+    catalogsLayout->addWidget(sirilGroup);
     catalogsLayout->addStretch(1);
 
     tabWidget->addTab(catalogsTab, "Catalogs");
@@ -282,6 +326,11 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     m_apassBackupEdit->setText(QString::fromStdString(prefs.getApassBackupUrl()));
     m_gaiaPrimaryEdit->setText(QString::fromStdString(prefs.getGaiaPrimaryUrl()));
     m_gaiaBackupEdit->setText(QString::fromStdString(prefs.getGaiaBackupUrl()));
+    m_sirilAstrometryEdit->setText(QString::fromStdString(prefs.getSirilAstrometryCatalogFolder()));
+    m_sirilSpccCatalogEdit->setText(QString::fromStdString(prefs.getSirilSpccCatalogFolder()));
+    m_sirilSpccDatabaseEdit->setText(QString::fromStdString(prefs.getSirilSpccDatabaseFolder()));
+    m_sirilRemotePrimaryEdit->setText(QString::fromStdString(prefs.getSirilRemotePrimaryUrl()));
+    m_sirilRemoteBackupEdit->setText(QString::fromStdString(prefs.getSirilRemoteBackupUrl()));
 
     m_reposListWidget->clear();
     for (const auto& repo : prefs.getUpdateRepositories()) {
@@ -340,7 +389,7 @@ void PreferencesWindow::onSaveClicked() {
     prefs.setPclTensorflowDownloadUrl(m_tensorflowUrlEdit->text().trimmed().toStdString());
     prefs.setTemporaryFolder(m_tempEdit->text().trimmed().toStdString());
     QString folderName = m_processFolderEdit->text().trimmed();
-    if (folderName.isEmpty()) folderName = "process";
+    if (folderName.isEmpty()) folderName = "{workdir}/process";
     prefs.setProcessFolderName(folderName.toStdString());
     prefs.setAstapBinaryPath(m_astapPathEdit->text().trimmed().toStdString());
     prefs.setSolveFieldBinaryPath(m_solveFieldPathEdit->text().trimmed().toStdString());
@@ -352,6 +401,11 @@ void PreferencesWindow::onSaveClicked() {
     prefs.setApassBackupUrl(m_apassBackupEdit->text().trimmed().toStdString());
     prefs.setGaiaPrimaryUrl(m_gaiaPrimaryEdit->text().trimmed().toStdString());
     prefs.setGaiaBackupUrl(m_gaiaBackupEdit->text().trimmed().toStdString());
+    prefs.setSirilAstrometryCatalogFolder(m_sirilAstrometryEdit->text().trimmed().toStdString());
+    prefs.setSirilSpccCatalogFolder(m_sirilSpccCatalogEdit->text().trimmed().toStdString());
+    prefs.setSirilSpccDatabaseFolder(m_sirilSpccDatabaseEdit->text().trimmed().toStdString());
+    prefs.setSirilRemotePrimaryUrl(m_sirilRemotePrimaryEdit->text().trimmed().toStdString());
+    prefs.setSirilRemoteBackupUrl(m_sirilRemoteBackupEdit->text().trimmed().toStdString());
 
     std::vector<std::string> repos;
     for (int i = 0; i < m_reposListWidget->count(); ++i) {
@@ -409,6 +463,29 @@ void PreferencesWindow::onResetCatalogMirrors() {
     m_apassBackupEdit->setText("https://vizier.cfa.harvard.edu/TAPVizieR/tap/sync");
     m_gaiaPrimaryEdit->setText("https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync");
     m_gaiaBackupEdit->setText("https://vizier.cfa.harvard.edu/TAPVizieR/tap/sync");
+    m_sirilRemotePrimaryEdit->setText("https://zenodo.org/api/records/17988559/files/siril_cat1_healpix8_xpsamp_{chunk}.dat/content");
+    m_sirilRemoteBackupEdit->setText("https://huggingface.co/datasets/siril-spcc/gaia/resolve/main/siril_cat1_healpix8_xpsamp_{chunk}.dat");
+}
+
+void PreferencesWindow::onBrowseSirilAstrometry() {
+    QString dir = QFileDialog::getExistingDirectory(this, "Select Siril Astrometry Catalog Folder", m_sirilAstrometryEdit->text());
+    if (!dir.isEmpty()) {
+        m_sirilAstrometryEdit->setText(dir);
+    }
+}
+
+void PreferencesWindow::onBrowseSirilSpccCatalog() {
+    QString dir = QFileDialog::getExistingDirectory(this, "Select Siril SPCC XP Catalog Folder", m_sirilSpccCatalogEdit->text());
+    if (!dir.isEmpty()) {
+        m_sirilSpccCatalogEdit->setText(dir);
+    }
+}
+
+void PreferencesWindow::onBrowseSirilSpccDatabase() {
+    QString dir = QFileDialog::getExistingDirectory(this, "Select Siril SPCC Sensor/Filter Database Folder", m_sirilSpccDatabaseEdit->text());
+    if (!dir.isEmpty()) {
+        m_sirilSpccDatabaseEdit->setText(dir);
+    }
 }
 
 } // namespace blastro

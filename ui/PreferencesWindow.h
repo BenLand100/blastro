@@ -44,6 +44,9 @@ private slots:
     void onAddRepo();
     void onRemoveRepo();
     void onResetCatalogMirrors();
+    void onBrowseSirilAstrometry();
+    void onBrowseSirilSpccCatalog();
+    void onBrowseSirilSpccDatabase();
 
 private:
     QLineEdit* m_moduleEdit;
@@ -66,6 +69,11 @@ private:
     QLineEdit* m_apassBackupEdit;
     QLineEdit* m_gaiaPrimaryEdit;
     QLineEdit* m_gaiaBackupEdit;
+    QLineEdit* m_sirilAstrometryEdit;
+    QLineEdit* m_sirilSpccCatalogEdit;
+    QLineEdit* m_sirilSpccDatabaseEdit;
+    QLineEdit* m_sirilRemotePrimaryEdit;
+    QLineEdit* m_sirilRemoteBackupEdit;
 };
 
 } // namespace blastro

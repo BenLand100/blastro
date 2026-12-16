@@ -53,6 +53,21 @@ Run `./build/blastro --help` for the full list of CLI flags (including batch aut
 ./build/test_algorithms
 ```
 
+### Local Star Catalogs & SPCC Data (Optional)
+
+BLastro supports configuring local open-source **Siril Gaia DR3** HEALPix catalogs (GPLv3 packaging / ESA Gaia DR3 open data) and the **Siril SPCC sensor/filter database** for offline astrometry and spectrophotometric color calibration:
+
+```bash
+# Inspect download sizes without downloading
+./tools/download_siril_data.py --dest /path/to/SirilData --dry-run
+
+# Download all datasets (astrometry ~1.1 GB, SPCC XP catalog ~9.8 GB compressed / ~20 GB unpacked, SPCC sensor/filter DB)
+# and write the paths into ~/.config/BLastro/BLastro.conf
+./tools/download_siril_data.py --dest /path/to/SirilData --write-config
+```
+
+You can also view or edit the local catalog paths under **File -> Preferences -> Catalogs**. See [`docs/usage.md`](docs/usage.md) and [`docs/tools.md`](docs/tools.md) for manual Zenodo/GitLab download links and component options.
+
 ## Documentation
 
 All detailed user and developer documentation lives in [`docs/`](docs/) using the **Open Knowledge Format (OKF)**:
@@ -66,6 +81,7 @@ All detailed user and developer documentation lives in [`docs/`](docs/) using th
 | [Preprocessing Pipeline](docs/preprocessing_pipeline.md) | Developers | Staged PPW execution, calibration matching, mutual stack alignment, and output naming. |
 | [UI Guidelines](docs/ui_guidelines.md) | Developers | MDI subwindow lifecycles, live LUT & manual preview recipes, and dialog layout rules. |
 | [PCL Bridge](docs/pcl_bridge.md) | Developers | Dynamic PCL C++ ABI loading, stub generation, ANSI console parsing, and package management. |
+| [Developer & CLI Tools](docs/tools.md) | Users & Developers | Reusable Python CLI utilities in `tools/` (`fits_inspect.py`, `download_siril_data.py`). |
 | [Roadmap & Immediate Improvements](docs/roadmap.md) | Contributors | Tracked TODOs, planned features, and prioritized technical debt. |
 
 ## Contributing

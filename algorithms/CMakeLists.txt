@@ -33,6 +33,7 @@ add_library(blastro_algorithms
     PlatesolveAlgorithm.cpp
     PreprocessingPipeline.cpp
     StarFindingAlgorithm.cpp
+    SirilCatalogReader.cpp
     ColorCalibrationAlgorithm.cpp
 )
 target_include_directories(blastro_algorithms PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
