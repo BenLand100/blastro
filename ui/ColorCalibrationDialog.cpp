@@ -859,6 +859,7 @@ void ColorCalibrationDialog::onCalculateSpectralClicked() {
             m_previewTimer->start(15);
         }
     } else {
+        Logger::warning("ColorCalibration", QString("Spectral calibration failed: %1").arg(QString::fromStdString(infoMsg)));
         m_spectralStatusLabel->setText(QString::fromStdString(infoMsg));
         m_spectralStatusLabel->setStyleSheet("color: #f44336; font-weight: bold;");
         m_hasCalculatedSpectral = false;

@@ -1227,7 +1227,9 @@ bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
                     synIntB += sSed * qe * getFilterTransmissionProfile(filterProfile, 2, lam);
                 }
             }
-            if (synIntG <= 1e-12) synIntG = 1.0;
+            // Real Gaia DR3 XP spectra are in physical W/m^2/nm (~1e-19 to 1e-13),
+            // so only reject truly zero/non-positive integrals before taking ratios.
+            if (synIntG <= 1e-35 || synIntR <= 1e-35 || synIntB <= 1e-35) continue;
 
             SpccMatch m;
             m.obsR = sumR;
