@@ -16,8 +16,256 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "Algorithm.h"
+#include "algorithms/Algorithm.h"
+#include "algorithms/AlignAlgorithm.h"
+#include "algorithms/BackgroundExtractionAlgorithm.h"
+#include "algorithms/CalibrationAlgorithm.h"
+#include "algorithms/ColorCalibrationAlgorithm.h"
+#include "algorithms/DebayerAlgorithm.h"
+#include "algorithms/PixelMathAlgorithm.h"
+#include "algorithms/PlatesolveAlgorithm.h"
+#include "algorithms/RegisterAlgorithm.h"
+#include "algorithms/StackingAlgorithm.h"
+#include "algorithms/StarFindingAlgorithm.h"
+#include "algorithms/StretchingAlgorithmWrapper.h"
 
 namespace blastro {
-// Virtual destructor implementation
+
+static std::string canonicalAlgorithmName(const std::string& name) {
+    if (name == "Color Calibration" || name == "ColorCalibration") return "ColorCalibration";
+    return name;
 }
+
+ParameterSchema Algorithm::parameterSchema() const {
+    return schemaForName(name());
+}
+
+bool Algorithm::validateConfig(const std::map<std::string, std::string>& config,
+                               std::string* errorOut) const {
+    return parameterSchema().validate(config, errorOut);
+}
+
+std::unique_ptr<Algorithm> Algorithm::createByName(const std::string& name) {
+    std::string canon = canonicalAlgorithmName(name);
+    if (canon == "PixelMath") return std::make_unique<PixelMathAlgorithm>();
+    if (canon == "Stacking") return std::make_unique<StackingAlgorithm>();
+    if (canon == "Calibration") return std::make_unique<CalibrationAlgorithm>();
+    if (canon == "Debayer") return std::make_unique<DebayerAlgorithm>();
+    if (canon == "StarFinding") return std::make_unique<StarFindingAlgorithm>();
+    if (canon == "Register") return std::make_unique<RegisterAlgorithm>();
+    if (canon == "Align") return std::make_unique<AlignAlgorithm>();
+    if (canon == "BackgroundExtraction") return std::make_unique<BackgroundExtractionAlgorithm>();
+    if (canon == "Stretching") return std::make_unique<StretchingAlgorithmWrapper>();
+    if (canon == "Platesolve") return std::make_unique<PlatesolveAlgorithm>();
+    if (canon == "ColorCalibration") return std::make_unique<ColorCalibrationAlgorithm>();
+    return nullptr;
+}
+
+std::vector<std::string> Algorithm::registeredNames() {
+    return {
+        "Calibration",
+        "Debayer",
+        "StarFinding",
+        "Register",
+        "Align",
+        "Stacking",
+        "BackgroundExtraction",
+        "Stretching",
+        "ColorCalibration",
+        "Platesolve",
+        "PixelMath"
+    };
+}
+
+ParameterSchema Algorithm::schemaForName(const std::string& name) {
+    using P = ParameterDef;
+    std::string canon = canonicalAlgorithmName(name);
+
+    if (canon == "Calibration") {
+        return ParameterSchema("Calibration", "Subtracts Master Bias/Dark and divides by Master Flat.", {
+            P::makeWorkspaceRef("input_name", "Input", true, "Input image or batch name."),
+            P::makeWorkspaceRef("output_name", "Output", true, "Output image or batch name."),
+            P::makeWorkspaceRef("bias_name", "Master Bias", false, "Optional master bias image."),
+            P::makeWorkspaceRef("dark_name", "Master Dark", false, "Optional master dark image."),
+            P::makeWorkspaceRef("flat_name", "Master Flat", false, "Optional master flat image."),
+            P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = Preferences default).")
+        });
+    }
+
+    if (canon == "Debayer") {
+        return ParameterSchema("Debayer", "Converts raw Bayer CFA images or batches into RGB.", {
+            P::makeWorkspaceRef("input_name", "Input", true, "Input CFA image or batch name."),
+            P::makeWorkspaceRef("output_name", "Output", true, "Output RGB image or batch name."),
+            P::makeEnum("pattern", "Bayer Pattern", "RGGB", {"RGGB", "BGGR", "GRBG", "GBRG"}, "CFA Bayer matrix pattern."),
+            P::makeEnum("method", "Debayer Method", "bilinear", {"bilinear", "vng", "superpixel"}, "Demosaicing algorithm."),
+            P::makeBool("green_equalize", "Green Equalize", false, "Equalize G1 and G2 sub-channels before demosaicing."),
+            P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
+        });
+    }
+
+    if (canon == "StarFinding") {
+        return ParameterSchema("StarFinding", "Detects and refines stellar centroids, FWHM, and SNR.", {
+            P::makeWorkspaceRef("input_name", "Input", true, "Input image or batch name."),
+            P::makeEnum("detection_method", "Detection Method", "adaptive", {"adaptive", "global"}, "Background thresholding strategy."),
+            P::makeDouble("snr_min", "Min SNR", 4.0, true, 0.5, true, 1000.0, "Minimum star signal-to-noise ratio."),
+            P::makeDouble("min_fwhm", "Min FWHM", 1.5, true, 0.5, true, 50.0, "Minimum star FWHM in pixels."),
+            P::makeInt("max_stars", "Max Stars", 10000, true, 10, true, 100000, "Maximum candidate stars detected."),
+            P::makeInt("max_refined_stars", "Max Refined Stars", 250, true, 5, true, 10000, "Maximum stars refined with Moffat/Gaussian PSF."),
+            P::makeDouble("max_eccentricity", "Max Eccentricity", 0.9, true, 0.0, true, 1.0, "Maximum allowed star eccentricity."),
+            P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
+        });
+    }
+
+    if (canon == "Register") {
+        return ParameterSchema("Register", "Computes per-frame alignment transforms via star constellation matching.", {
+            P::makeWorkspaceRef("input_name", "Input", true, "Input batch name."),
+            P::makeEnum("reference_strategy", "Reference Strategy", "snr", {"snr", "fwhm", "stars", "manual"}, "Reference frame selection metric."),
+            P::makeInt("ref_frame_index", "Reference Frame Index", -1, true, -1, false, 0, "Explicit 0-based reference frame index (-1 = auto)."),
+            P::makeInt("max_stars", "Max Stars", 250, true, 10, true, 10000, "Maximum brightest stars used for triangle matching."),
+            P::makeDouble("match_tolerance", "Match Tolerance", 1.5, true, 0.1, true, 50.0, "Inlier residual tolerance in pixels."),
+            P::makeEnum("transformation_model", "Transform Model", "rigid", {"rigid", "affine"}, "Rigid (shift+rotation) or full 2D affine model."),
+            P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
+        });
+    }
+
+    if (canon == "Align") {
+        return ParameterSchema("Align", "Warps registered batch frames onto a common grid via interpolation or drizzle.", {
+            P::makeWorkspaceRef("input_name", "Input", true, "Registered input batch name."),
+            P::makeWorkspaceRef("output_name", "Output", true, "Aligned output batch name."),
+            P::makeEnum("interpolation_method", "Interpolation", "drizzle", {"drizzle", "bilinear", "bicubic", "lanczos"}, "Resampling kernel."),
+            P::makeDouble("drizzle_scale", "Drizzle Scale", 1.0, true, 0.5, true, 4.0, "Output grid scale factor for drizzle."),
+            P::makeDouble("drop_shrink", "Drop Shrink", 1.0, true, 0.1, true, 1.0, "Drizzle drop shrink factor (pixfrac)."),
+            P::makeEnum("reference_mode", "Reference Mode", "first", {"first", "best", "custom"}, "Canvas reference frame mode."),
+            P::makeBool("evict_cache", "Evict Cache", false, "Evict frame buffers from RAM immediately after warping."),
+            P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
+        });
+    }
+
+    if (canon == "Stacking") {
+        return ParameterSchema("Stacking", "Integrates aligned frames with normalization and outlier rejection.", {
+            P::makeWorkspaceRef("input_name", "Input", true, "Aligned input batch name."),
+            P::makeWorkspaceRef("output_name", "Output", true, "Output stacked master name."),
+            P::makeEnum("method", "Integration Method", "average", {"average", "median", "max", "min"}, "Pixel combination operator."),
+            P::makeEnum("rejection", "Rejection Method", "winsorized_sigma", {"none", "sigma", "winsorized_sigma", "quantile"}, "Outlier pixel rejection method."),
+            P::makeDouble("sigma_low", "Sigma Low", 2.5, true, 0.1, true, 20.0, "Lower sigma clipping threshold."),
+            P::makeDouble("sigma_high", "Sigma High", 2.5, true, 0.1, true, 20.0, "Upper sigma clipping threshold."),
+            P::makeDouble("quantile_low", "Quantile Low", 0.1, true, 0.0, true, 0.49, "Lower quantile rejection fraction."),
+            P::makeDouble("quantile_high", "Quantile High", 0.1, true, 0.0, true, 0.49, "Upper quantile rejection fraction."),
+            P::makeEnum("stacking_mode", "Memory Mode", "chunked", {"chunked", "ram", "full"}, "Chunked patch stacking vs full RAM stacking."),
+            P::makeInt("patch_size", "Patch Size", 1024, true, 2, true, 16384, "Tile dimension in pixels for chunked mode."),
+            P::makeBool("scale_additive", "Additive Normalization", false, "Match frame sky background medians."),
+            P::makeBool("scale_multiplicative", "Multiplicative Normalization", false, "Match frame signal scale factors."),
+            P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
+        });
+    }
+
+    if (canon == "BackgroundExtraction") {
+        return ParameterSchema("BackgroundExtraction", "Models and subtracts smooth sky gradients using Polynomial or RBF surfaces.", {
+            P::makeWorkspaceRef("input_name", "Input", false, "Input image or batch name."),
+            P::makeWorkspaceRef("output_name", "Output", false, "Output image or batch name."),
+            P::makeEnum("method", "Model Method", "Polynomial", {"Polynomial", "RBF"}, "Background surface model."),
+            P::makeInt("order", "Polynomial Order", 3, true, 1, true, 6, "2D polynomial degree."),
+            P::makeInt("grid_size", "Grid Size", 10, true, 2, true, 64, "Sample grid divisions per axis."),
+            P::makeDouble("huber_delta", "Huber Delta", 5.0, true, 0.1, true, 100.0, "Robust Huber loss transition threshold."),
+            P::makeDouble("rbf_smoothing", "RBF Smoothing", 0.0, true, 0.0, true, 100.0, "RBF regularization smoothing parameter."),
+            P::makeBool("normalize", "Normalize Background", true, "Preserve original median background level after subtraction."),
+            P::makeBool("auto_exclude", "Auto Exclude Outliers", true, "Automatically reject sample points on stars/nebulae."),
+            P::makeDouble("max_deviation", "Max Deviation", 3.0, true, 0.1, true, 50.0, "MAD deviation threshold for auto exclusion."),
+            P::makeDouble("max_structure", "Max Structure", 1.5, true, 0.1, true, 50.0, "Local structure threshold for auto exclusion."),
+            P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
+        });
+    }
+
+    if (canon == "Stretching") {
+        return ParameterSchema("Stretching", "Applies non-linear Histogram, GHS, or Automated Stretch.", {
+            P::makeWorkspaceRef("input_name", "Input", false, "Input image name."),
+            P::makeWorkspaceRef("output_name", "Output", false, "Output image name."),
+            P::makeEnum("mode", "Stretch Mode", "ghs", {"ghs", "histogram", "autostretch", "curves"}, "Stretch transformation mode."),
+            P::makeBool("color_preserving", "Color Preserving", true, "Preserve RGB chromaticity ratios."),
+            P::makeInt("level", "Autostretch Level", 1, true, 0, true, 2, "Autostretch aggressiveness (0=soft, 1=medium, 2=strong)."),
+            P::makeBool("linked", "Linked Channels", true, "Link RGB channels during autostretch."),
+            P::makeDouble("blackpoint", "Blackpoint", 0.0, true, 0.0, true, 1.0, "Histogram Transformation blackpoint."),
+            P::makeDouble("whitepoint", "Whitepoint", 1.0, true, 0.0, true, 1.0, "Histogram Transformation whitepoint."),
+            P::makeDouble("midpoint", "Midpoint", 0.5, true, 0.0001, true, 0.9999, "Histogram Transformation midpoint."),
+            P::makeDouble("low_point", "Low Point", 0.0, true, 0.0, true, 1.0, "GHS blackpoint."),
+            P::makeDouble("high_point", "High Point", 1.0, true, 0.0, true, 1.0, "GHS whitepoint."),
+            P::makeDouble("symmetry_point", "Symmetry Point", 0.5, true, 0.0, true, 1.0, "GHS symmetry point (SP)."),
+            P::makeDouble("stretch_factor", "Stretch Factor", 3.0, true, 0.0, true, 20.0, "GHS stretch factor (D)."),
+            P::makeDouble("shadow_protect", "Shadow Protect", 0.0, true, 0.0, true, 1.0, "GHS shadow protection (LP)."),
+            P::makeDouble("highlight_protect", "Highlight Protect", 0.0, true, 0.0, true, 1.0, "GHS highlight protection (HP)."),
+            P::makeInt("form", "GHS Form", 1, true, 0, true, 4, "GHS curve form."),
+            P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
+        });
+    }
+
+    if (canon == "ColorCalibration") {
+        return ParameterSchema("ColorCalibration", "Calibrates RGB color balance via Automatic, Photometric (PCC), Spectrophotometric (SPCC), or Manual factors.", {
+            P::makeWorkspaceRef("target", "Target Image", false, "Target RGB image name (alias: input_name)."),
+            P::makeWorkspaceRef("input_name", "Input Image", false, "Input RGB image name."),
+            P::makeWorkspaceRef("output_name", "Output Image", false, "Output RGB image name (defaults to in-place)."),
+            P::makeEnum("mode", "Calibration Mode", "automatic", {"automatic", "auto", "photometric", "pcc", "spectral", "spcc", "manual"}, "Color calibration algorithm."),
+            P::makeBool("preserve_bg", "Preserve Background", true, "Keep average sky background level after neutralization."),
+            P::makeDouble("min_snr", "Min Star SNR", 5.0, true, 1.0, true, 1000.0, "Minimum star SNR for automatic calibration."),
+            P::makeInt("max_stars", "Max Stars", 500, true, 5, true, 10000, "Maximum stars used for automatic calibration."),
+            P::makeEnum("catalog", "Catalog", "gaia_dr3", {"gaia_dr3", "apass", "nomad"}, "Reference photometric/spectral catalog."),
+            P::makeString("catalog_path", "Catalog Path", "", "Optional local catalog directory override."),
+            P::makeDouble("match_radius", "Match Radius (arcsec)", 5.0, true, 0.5, true, 60.0, "Star-to-catalog matching radius in arcseconds."),
+            P::makeInt("max_catalog_stars", "Max Catalog Stars", 2000, true, 10, true, 50000, "Maximum catalog stars queried."),
+            P::makeInt("max_img_stars", "Max Image Stars", 2000, true, 10, true, 50000, "Maximum image stars matched."),
+            P::makeDouble("min_mag", "Min Magnitude", 8.0, true, -2.0, true, 25.0, "Brightest catalog star magnitude."),
+            P::makeDouble("max_mag", "Max Magnitude", 16.0, true, 0.0, true, 25.0, "Faintest catalog star magnitude."),
+            P::makeEnum("spcc_mode", "SPCC Mode", "auto", {"auto", "osc", "mono"}, "SPCC sensor/filter mode."),
+            P::makeString("sensor_profile", "Sensor Profile", "", "SPCC camera QE profile ID."),
+            P::makeString("filter_profile", "Filter Profile", "", "SPCC filter profile ID."),
+            P::makeString("osc_lpf_profile", "OSC LPF Profile", "", "SPCC OSC UV/IR or dual-band filter ID."),
+            P::makeString("mono_r_filter", "Mono R Filter", "", "SPCC mono red filter ID."),
+            P::makeString("mono_g_filter", "Mono G Filter", "", "SPCC mono green filter ID."),
+            P::makeString("mono_b_filter", "Mono B Filter", "", "SPCC mono blue filter ID."),
+            P::makeString("white_ref_profile", "White Reference", "avg_spiral", "SPCC white reference spectrum ID."),
+            P::makeString("spcc_db_folder", "SPCC DB Folder", "", "Optional Siril SPCC database path."),
+            P::makeDouble("r_shift", "Red Background Shift", 0.0, false, 0.0, false, 0.0, "Manual red channel background offset."),
+            P::makeDouble("g_shift", "Green Background Shift", 0.0, false, 0.0, false, 0.0, "Manual green channel background offset."),
+            P::makeDouble("b_shift", "Blue Background Shift", 0.0, false, 0.0, false, 0.0, "Manual blue channel background offset."),
+            P::makeDouble("r_scale", "Red Scale", 1.0, true, 0.01, true, 100.0, "Manual red channel gain."),
+            P::makeDouble("g_scale", "Green Scale", 1.0, true, 0.01, true, 100.0, "Manual green channel gain."),
+            P::makeDouble("b_scale", "Blue Scale", 1.0, true, 0.01, true, 100.0, "Manual blue channel gain.")
+        });
+    }
+
+    if (canon == "Platesolve") {
+        return ParameterSchema("Platesolve", "Computes astrometric WCS solution via ASTAP or astrometry.net solve-field.", {
+            P::makeWorkspaceRef("input_name", "Input", true, "Input image name."),
+            P::makeEnum("solver", "Solver Backend", "astap", {"astap", "astrometry"}, "External plate-solving backend."),
+            P::makeDouble("ra_hint", "RA Hint (deg)", -1.0, true, -1.0, true, 360.0, "Right Ascension search center (-1 = from FITS header)."),
+            P::makeDouble("dec_hint", "Dec Hint (deg)", -99.0, true, -99.0, true, 90.0, "Declination search center (-99 = from FITS header)."),
+            P::makeDouble("focal_length", "Focal Length (mm)", 0.0, true, 0.0, true, 50000.0, "Telescope focal length in mm (0 = from FITS header)."),
+            P::makeDouble("pixel_size", "Pixel Size (um)", 0.0, true, 0.0, true, 100.0, "Camera pixel pitch in microns (0 = from FITS header).")
+        });
+    }
+
+    if (canon == "PixelMath") {
+        return ParameterSchema("PixelMath", "Evaluates per-pixel mathematical expressions across workspace images.", {
+            P::makeWorkspaceRef("output_name", "Output", false, "Output image name."),
+            P::makeEnum("color_space", "Color Space", "RGB", {"RGB", "Grayscale"}, "Output color space."),
+            P::makeString("expr_r", "Red Expression", "", "Expression for Red channel."),
+            P::makeString("expr_g", "Green Expression", "", "Expression for Green channel."),
+            P::makeString("expr_b", "Blue Expression", "", "Expression for Blue channel."),
+            P::makeString("expr_k", "Gray Expression", "", "Expression for Grayscale channel."),
+            P::makeInt("width", "Fallback Width", 800, true, 1, true, 65536, "Output width when no image variables are referenced."),
+            P::makeInt("height", "Fallback Height", 600, true, 1, true, 65536, "Output height when no image variables are referenced."),
+            P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
+        });
+    }
+
+    return ParameterSchema(canon, "", {});
+}
+
+std::vector<ParameterSchema> Algorithm::allSchemas() {
+    std::vector<ParameterSchema> schemas;
+    for (const auto& n : registeredNames()) {
+        schemas.push_back(schemaForName(n));
+    }
+    return schemas;
+}
+
+} // namespace blastro

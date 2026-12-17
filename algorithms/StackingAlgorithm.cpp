@@ -135,8 +135,12 @@ static GrayscaleImagePtr stackChannels(const std::vector<GrayscaleImagePtr>& cha
         std::vector<float> threadActiveWeights(numFrames);
         std::vector<float> filteredValues;
         std::vector<float> filteredWeights;
+        std::vector<float> winsorBuf;
+        std::vector<std::pair<float, float>> threadPairs;
         filteredValues.reserve(numFrames);
         filteredWeights.reserve(numFrames);
+        winsorBuf.reserve(numFrames);
+        threadPairs.reserve(numFrames);
 
         #pragma omp for schedule(static)
         for (int p = 0; p < numPixels; ++p) {
@@ -175,59 +179,115 @@ static GrayscaleImagePtr stackChannels(const std::vector<GrayscaleImagePtr>& cha
             }
 
             if (rejection == "quantile" && n > 1) {
-                std::sort(threadActiveValues.begin(), threadActiveValues.end());
+                threadPairs.resize(n);
+                for (int i = 0; i < n; ++i) {
+                    threadPairs[i] = { threadActiveValues[i], threadActiveWeights[i] };
+                }
+                std::sort(threadPairs.begin(), threadPairs.end(),
+                          [](const std::pair<float, float>& a, const std::pair<float, float>& b) {
+                              return a.first < b.first;
+                          });
                 int rejectLow = static_cast<int>(n * quantileLow);
                 int rejectHigh = static_cast<int>(n * quantileHigh);
                 if (rejectLow + rejectHigh >= n) {
                     int mid = n / 2;
-                    threadActiveValues = { threadActiveValues[mid] };
+                    threadActiveValues.assign(1, threadPairs[mid].first);
+                    threadActiveWeights.assign(1, threadPairs[mid].second);
                 } else {
-                    threadActiveValues = std::vector<float>(threadActiveValues.begin() + rejectLow, threadActiveValues.end() - rejectHigh);
+                    int keepCount = n - rejectLow - rejectHigh;
+                    threadActiveValues.resize(keepCount);
+                    threadActiveWeights.resize(keepCount);
+                    for (int i = 0; i < keepCount; ++i) {
+                        threadActiveValues[i] = threadPairs[rejectLow + i].first;
+                        threadActiveWeights[i] = threadPairs[rejectLow + i].second;
+                    }
                 }
             } else if ((rejection == "sigma" || rejection == "winsorized_sigma") && n > 2) {
                 for (int iter = 0; iter < 2; ++iter) {
-                    int currSize = threadActiveValues.size();
+                    int currSize = static_cast<int>(threadActiveValues.size());
                     if (currSize <= 2) break;
 
-                    double sum = 0.0;
-                    for (float val : threadActiveValues) sum += val;
-                    double mean = sum / currSize;
-
-                    double sumSqDiff = 0.0;
-                    for (float val : threadActiveValues) {
-                        double diff = val - mean;
-                        sumSqDiff += diff * diff;
-                    }
-                    double stddev = std::sqrt(sumSqDiff / (currSize - 1));
-                    if (stddev < 1e-8) break;
-
-                    double lowBound = mean - sigmaLow * stddev;
-                    double highBound = mean + sigmaHigh * stddev;
+                    double center = 0.0;
+                    double stddev = 0.0;
 
                     if (rejection == "sigma") {
-                        filteredValues.clear();
-                        filteredWeights.clear();
-                        for (size_t i = 0; i < threadActiveValues.size(); ++i) {
-                            float val = threadActiveValues[i];
-                            if (val >= lowBound && val <= highBound) {
-                                filteredValues.push_back(val);
-                                filteredWeights.push_back(threadActiveWeights[i]);
-                            }
+                        double sum = 0.0;
+                        for (float val : threadActiveValues) sum += val;
+                        center = sum / currSize;
+
+                        double sumSqDiff = 0.0;
+                        for (float val : threadActiveValues) {
+                            double diff = val - center;
+                            sumSqDiff += diff * diff;
                         }
-                        if (filteredValues.empty()) {
-                            break;
-                        }
-                        threadActiveValues = filteredValues;
-                        threadActiveWeights = filteredWeights;
+                        stddev = std::sqrt(sumSqDiff / (currSize - 1));
+                        if (stddev < 1e-8) break;
                     } else {
-                        for (int i = 0; i < currSize; ++i) {
-                            if (threadActiveValues[i] < lowBound) {
-                                threadActiveValues[i] = static_cast<float>(lowBound);
-                            } else if (threadActiveValues[i] > highBound) {
-                                threadActiveValues[i] = static_cast<float>(highBound);
+                        // Huber 1.5-sigma iterative Winsorization for robust center & scale,
+                        // followed by outlier rejection on the original active samples.
+                        winsorBuf.assign(threadActiveValues.begin(), threadActiveValues.end());
+                        auto computeMedian = [](std::vector<float>& buf) -> double {
+                            size_t sz = buf.size();
+                            size_t mid = sz / 2;
+                            std::nth_element(buf.begin(), buf.begin() + mid, buf.end());
+                            double m = buf[mid];
+                            if (sz % 2 == 0) {
+                                float maxLo = *std::max_element(buf.begin(), buf.begin() + mid);
+                                m = 0.5 * (m + maxLo);
                             }
+                            return m;
+                        };
+                        auto computeStddev = [](const std::vector<float>& buf) -> double {
+                            size_t sz = buf.size();
+                            double s = 0.0;
+                            for (float v : buf) s += v;
+                            double mean = s / static_cast<double>(sz);
+                            double sq = 0.0;
+                            for (float v : buf) {
+                                double d = v - mean;
+                                sq += d * d;
+                            }
+                            return std::sqrt(sq / static_cast<double>(sz - 1));
+                        };
+
+                        center = computeMedian(winsorBuf);
+                        stddev = computeStddev(winsorBuf);
+                        if (stddev < 1e-8) break;
+
+                        for (int wIter = 0; wIter < 5; ++wIter) {
+                            double wLow = center - 1.5 * stddev;
+                            double wHigh = center + 1.5 * stddev;
+                            for (float& v : winsorBuf) {
+                                if (v < wLow) v = static_cast<float>(wLow);
+                                else if (v > wHigh) v = static_cast<float>(wHigh);
+                            }
+                            double newCenter = computeMedian(winsorBuf);
+                            double newStddev = 1.134 * computeStddev(winsorBuf);
+                            bool converged = (std::abs(newStddev - stddev) <= 1e-3 * std::max(stddev, 1e-8));
+                            center = newCenter;
+                            stddev = newStddev;
+                            if (converged || stddev < 1e-8) break;
                         }
                     }
+
+                    double effSigma = std::max(stddev, 1e-7);
+                    double lowBound = center - sigmaLow * effSigma;
+                    double highBound = center + sigmaHigh * effSigma;
+
+                    filteredValues.clear();
+                    filteredWeights.clear();
+                    for (size_t i = 0; i < threadActiveValues.size(); ++i) {
+                        float val = threadActiveValues[i];
+                        if (val >= lowBound && val <= highBound) {
+                            filteredValues.push_back(val);
+                            filteredWeights.push_back(threadActiveWeights[i]);
+                        }
+                    }
+                    if (filteredValues.empty() || filteredValues.size() == threadActiveValues.size()) {
+                        break;
+                    }
+                    threadActiveValues.swap(filteredValues);
+                    threadActiveWeights.swap(filteredWeights);
                 }
             }
 

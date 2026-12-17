@@ -17,8 +17,11 @@
  */
 
 #include "AlgorithmDialog.h"
+#include "PresetBar.h"
 #include "WorkspaceArea.h"
 #include "WorkspaceImageWindow.h"
+#include "algorithms/Algorithm.h"
+#include <QBoxLayout>
 #include <QMdiSubWindow>
 #include <QCloseEvent>
 #include <QMainWindow>
@@ -63,6 +66,33 @@ AlgorithmDialog::AlgorithmDialog(WorkspaceRegistry& workspace, QWidget* parent)
         "QGroupBox::title { subcontrol-origin: margin; left: 10px; }"
         "QGroupBox:disabled { color: #4a4a4a; border-color: #2c2c2c; }"
     );
+}
+
+PresetBar* AlgorithmDialog::installPresetBar() {
+    if (m_presetBar) return m_presetBar;
+    auto* box = qobject_cast<QBoxLayout*>(layout());
+    if (!box) return nullptr;
+
+    std::string algName = algorithmName();
+    if (algName == "Color Calibration") algName = "ColorCalibration";
+
+    auto captureFn = [this, algName]() -> std::pair<std::map<std::string, std::string>, QJsonObject> {
+        auto schema = Algorithm::schemaForName(algName);
+        auto params = schema.filterPresettable(getConfig());
+        QJsonObject state = serializeState();
+        return {std::move(params), std::move(state)};
+    };
+
+    auto applyFn = [this](const std::map<std::string, std::string>& /*params*/, const QJsonObject& state) {
+        if (!state.isEmpty()) {
+            restoreState(state);
+        }
+    };
+
+    m_presetBar = new PresetBar("algorithm", algName, std::move(captureFn), std::move(applyFn), nullptr, this);
+    m_presetBar->captureDefaultSnapshot();
+    box->insertWidget(0, m_presetBar);
+    return m_presetBar;
 }
 
 void AlgorithmDialog::onClose() {

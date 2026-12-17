@@ -51,6 +51,7 @@ add_library(blastro_ui
     ProjectUISerializer.cpp
     ColorCalibrationDialog.cpp
     PCCResultsWindow.cpp
+    PresetBar.cpp
     WorkflowRunner.cpp
 )
 target_include_directories(blastro_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

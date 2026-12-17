@@ -307,7 +307,7 @@ void BackgroundExtractionDialog::onApplyClicked() {
     });
     thread->setParent(this);
 
-    connect(thread, &QThread::finished, this, [this, thread, winPtr, result, errorMsg]() {
+    connect(thread, &QThread::finished, this, [this, thread, winPtr, frameName, result, errorMsg]() {
         thread->deleteLater();
 
         QApplication::restoreOverrideCursor();
@@ -315,6 +315,7 @@ void BackgroundExtractionDialog::onApplyClicked() {
         setEnabled(true);
 
         if (!errorMsg->isEmpty()) {
+            if (winPtr) winPtr->rollbackUndoState(false);
             QMessageBox::critical(this, "Apply Error",
                 QString("Error during background extraction:\n%1").arg(*errorMsg));
             return;
@@ -336,6 +337,7 @@ void BackgroundExtractionDialog::onApplyClicked() {
             winPtr->imageView()->setShowBgeControlPoints(false);
         }
         winPtr->setElement(elem, /*preserveZoom=*/true);
+        m_workspace.registerElement(frameName, elem);
     }, Qt::QueuedConnection);
 
     thread->start();

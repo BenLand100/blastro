@@ -29,6 +29,7 @@ namespace blastro {
 
 class WorkspaceArea;
 class WorkspaceImageWindow;
+class PresetBar;
 
 class AlgorithmDialog : public QWidget {
     Q_OBJECT
@@ -39,6 +40,10 @@ public:
     virtual std::map<std::string, std::string> getConfig() const = 0;
     virtual std::string algorithmName() const = 0;
     virtual void refreshWorkspaceElements() {}
+
+    /// Installs a compact PresetBar at the top of this dialog's root layout.
+    PresetBar* installPresetBar();
+    PresetBar* presetBar() const { return m_presetBar; }
 
     // Standardized helpers for target window tracking
     WorkspaceArea* findWorkspaceArea() const;
@@ -64,6 +69,7 @@ signals:
 
 protected:
     WorkspaceRegistry& m_workspace;
+    PresetBar* m_presetBar = nullptr;
 };
 
 } // namespace blastro

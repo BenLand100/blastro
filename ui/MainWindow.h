@@ -34,6 +34,7 @@
 #include <QObject>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 
 // Forward declarations for persistent algorithm dialogs
 namespace blastro {
@@ -243,6 +244,7 @@ private:
     QProgressBar* m_progressBar = nullptr;
     void showStatusMessage(const QString& message, int timeout = 0);
     bool m_algorithmRunning = false;
+    std::unordered_set<std::string> m_inPlaceUndoSaved;
     bool m_exitAfterLoad = false;
     bool m_pendingCLIAction = false;
 
@@ -284,6 +286,7 @@ private:
     QMenu* m_fileMenu;
     QMenu* m_imageMenu;
     QMenu* m_algoMenu;
+    QMenu* m_presetsMenu = nullptr;
     QMenu* m_windowMenu;
 
     // Actions

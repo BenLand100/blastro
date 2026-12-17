@@ -197,3 +197,22 @@ Open **File -> Preferences** and go to the **Update Repositories** tab. Example 
 ### 3. Startup & Autoloading
 - In **File -> Preferences** (General Settings), enable **Preload all libraries in PCL lib folder on startup** so auxiliary libraries (such as TensorFlow) are loaded before dependent modules.
 - Restart BLastro. It scans `plugins/bin/` on startup, loads installed PCL modules, and registers them in the **Algorithms** menu.
+
+---
+
+## 12. Presets & Composable Workflow Pipelines
+
+### Saving and Sharing Presets
+- Every native algorithm window, PCL process interface, and the Preprocessing Wizard includes a compact **Preset** bar at the top.
+- Choose **Save** or **⋯ -> Save As New Preset…** to store settings in either your **Global** user library (`presets.json`, stored separately from application preferences) or the current **Project** (`project.json`).
+- Use the top-level **Presets** menu to **Import**, **Export** (`.blpresets.json`), or **Manage** presets independently of image data.
+
+### Composable `--run-workflow <json>` Pipelines
+In addition to the legacy `ppw` + `post_steps` workflow schema, `--run-workflow` accepts a general ordered `"steps"` array with optional `"presets_file"` and `"vars"`:
+- `load` / `save` (FITS, XISF, PNG, or `format: "screenshot"`)
+- `ppw` (with optional `"preset"` and `"outputs"` list variable binding)
+- `algorithm` (any of the 11 built-in algorithms, supporting `"preset"` lookup + inline `"params"` overrides + `${var}` substitution)
+- `pcl` (execute loaded PCL processes with optional `"preset"` / `"params"`)
+- `foreach` (iterate over list variables, explicit arrays, or `"workspace"`)
+- `if` (branch on `is_rgb:<name>`, `is_gray:<name>`, `has_wcs:<name>`, `exists:<name>`, or `${var} == value`)
+

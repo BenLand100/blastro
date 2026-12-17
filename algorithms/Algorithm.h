@@ -18,8 +18,11 @@
 
 #pragma once
 #include "core/WorkspaceRegistry.h"
+#include "core/ParameterSchema.h"
 #include <string>
 #include <map>
+#include <memory>
+#include <vector>
 #include <functional>
 
 namespace blastro {
@@ -31,11 +34,24 @@ public:
     virtual ~Algorithm() = default;
     
     virtual std::string name() const = 0;
+
+    // Formal parameter schema (defaults to centralized schemaForName(name()))
+    virtual ParameterSchema parameterSchema() const;
+
+    // Validates a config map against parameterSchema()
+    bool validateConfig(const std::map<std::string, std::string>& config,
+                        std::string* errorOut = nullptr) const;
     
     // Executes the algorithm, mutating or creating elements in the workspace
     virtual void execute(WorkspaceRegistry& workspace, 
                          const std::map<std::string, std::string>& config, 
                          ProgressCallback progress = nullptr) = 0;
+
+    // Factory & schema registry for all built-in algorithms
+    static std::unique_ptr<Algorithm> createByName(const std::string& name);
+    static ParameterSchema schemaForName(const std::string& name);
+    static std::vector<ParameterSchema> allSchemas();
+    static std::vector<std::string> registeredNames();
 };
 
 } // namespace blastro

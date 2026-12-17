@@ -95,6 +95,9 @@ std::unordered_map<control_handle, api_handle> g_widgetToClient;
 std::unordered_map<process_handle,
                    std::unordered_map<ParameterKey, ParameterValue>>
     g_processParameters;
+std::unordered_map<meta_parameter_handle, std::string> g_paramHandleToId;
+std::unordered_map<std::string, meta_parameter_handle> g_paramIdToHandle;
+std::unordered_map<std::string, process_handle> g_interfaceActiveProcess;
 PCLImageMock *g_activeImage = nullptr;
 PCLBridge *g_pclBridgeInstance = nullptr;
 QString g_activeExecutingProcessId;
@@ -1045,13 +1048,18 @@ bool PCLBridge::launchInterface(const QString &processId,
   auto destInfo =
       (hMetaDest != nullptr) ? g_processes[hMetaDest] : PCLProcessInfo();
 
-  QObject::connect(hostWidget, &QObject::destroyed, [destInfo, hProcess]() {
+  if (hProcess) {
+    g_interfaceActiveProcess[idStr] = hProcess;
+  }
+
+  QObject::connect(hostWidget, &QObject::destroyed, [destInfo, hProcess, idStr]() {
     qDebug() << "[PCL Bridge] Host widget destroyed. Cleaning up process "
                 "instance...";
     if (hProcess && destInfo.destroyFn) {
       destInfo.destroyFn(hProcess);
     }
     g_processParameters.erase(hProcess);
+    g_interfaceActiveProcess.erase(idStr);
   });
 
   QString title = processId + " Process Interface";
@@ -1072,5 +1080,87 @@ void PCLBridge::setExecuteProcessHandler(PCLExecuteProcessHandler handler) {
   s_executeProcessHandler = std::move(handler);
 }
 
+std::map<std::string, std::string>
+PCLBridge::captureProcessParameters(const QString &processId) const {
+  std::map<std::string, std::string> out;
+  auto actIt = g_interfaceActiveProcess.find(processId.toStdString());
+  if (actIt == g_interfaceActiveProcess.end() || !actIt->second) {
+    return out;
+  }
+  auto procIt = g_processParameters.find(actIt->second);
+  if (procIt == g_processParameters.end()) {
+    return out;
+  }
+  for (const auto &kv : procIt->second) {
+    auto nameIt = g_paramHandleToId.find(kv.first.param);
+    if (nameIt == g_paramHandleToId.end()) continue;
+    std::string key = nameIt->second;
+    if (kv.first.rowIndex > 0) {
+      key += "#" + std::to_string(kv.first.rowIndex);
+    }
+    QByteArray raw(reinterpret_cast<const char *>(kv.second.data.data()),
+                   static_cast<int>(kv.second.data.size()));
+    out[key] = std::to_string(kv.second.type) + ":" + raw.toBase64().toStdString();
+  }
+  return out;
+}
+
+bool PCLBridge::applyProcessParameters(const QString &processId,
+                                       const std::map<std::string, std::string> &params) {
+  std::string idStr = processId.toStdString();
+  auto actIt = g_interfaceActiveProcess.find(idStr);
+  if (actIt == g_interfaceActiveProcess.end() || !actIt->second) {
+    return false;
+  }
+  process_handle hProcess = actIt->second;
+  for (const auto &kv : params) {
+    std::string baseKey = kv.first;
+    pcl::size_type rowIdx = 0;
+    auto hashPos = baseKey.find('#');
+    if (hashPos != std::string::npos) {
+      try { rowIdx = static_cast<pcl::size_type>(std::stoul(baseKey.substr(hashPos + 1))); } catch (...) {}
+      baseKey = baseKey.substr(0, hashPos);
+    }
+    auto hIt = g_paramIdToHandle.find(baseKey);
+    if (hIt == g_paramIdToHandle.end()) continue;
+
+    auto colonPos = kv.second.find(':');
+    if (colonPos == std::string::npos) continue;
+    uint32 pType = 0;
+    try { pType = static_cast<uint32>(std::stoul(kv.second.substr(0, colonPos))); } catch (...) { continue; }
+    QByteArray decoded = QByteArray::fromBase64(QByteArray::fromStdString(kv.second.substr(colonPos + 1)));
+
+    ParameterKey pKey{hIt->second, rowIdx};
+    ParameterValue pVal;
+    pVal.type = pType;
+    pVal.data.assign(reinterpret_cast<const uint8_t *>(decoded.constData()),
+                     reinterpret_cast<const uint8_t *>(decoded.constData()) + decoded.size());
+    g_processParameters[hProcess][pKey] = std::move(pVal);
+  }
+
+  // Ask PCL interface to import/refresh from updated process instance if supported
+  auto ifIt = g_interfaceIdToHandle.find(idStr);
+  if (ifIt != g_interfaceIdToHandle.end()) {
+    auto infoIt = g_interfaces.find(ifIt->second);
+    if (infoIt != g_interfaces.end() && infoIt->second.importProcessFn) {
+      infoIt->second.importProcessFn(const_cast<void *>(ifIt->second), hProcess);
+    }
+  }
+  return true;
+}
+
+bool PCLBridge::executeProcessWithParameters(const QString &processId,
+                                             const std::map<std::string, std::string> &params,
+                                             std::vector<ImageBufferPtr> &buffers) {
+  std::string idStr = processId.toStdString();
+  auto actIt = g_interfaceActiveProcess.find(idStr);
+  if (actIt != g_interfaceActiveProcess.end() && actIt->second) {
+    if (!params.empty()) {
+      applyProcessParameters(processId, params);
+    }
+    return executeProcessInstance(processId, actIt->second, buffers);
+  }
+  return executeProcess(processId, buffers);
+}
 
 } // namespace blastro

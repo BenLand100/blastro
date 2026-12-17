@@ -50,6 +50,8 @@
 #include "ui/AlgorithmDialog.h"
 #include "ui/PlatesolveDialog.h"
 #include "ui/ColorCalibrationDialog.h"
+#include "ui/PresetBar.h"
+#include <QBoxLayout>
 #include "ui/PreferencesWindow.h"
 #include "ui/UpdateManagerDialog.h"
 #include "ui/WorkspaceImageWindow.h"
@@ -76,30 +78,8 @@ namespace blastro {
 
 void AlgorithmWorker::run() {
     try {
-        std::unique_ptr<Algorithm> alg;
-        if (m_name == "PixelMath") {
-            alg = std::make_unique<PixelMathAlgorithm>();
-        } else if (m_name == "Stacking") {
-            alg = std::make_unique<StackingAlgorithm>();
-        } else if (m_name == "Calibration") {
-            alg = std::make_unique<CalibrationAlgorithm>();
-        } else if (m_name == "Debayer") {
-            alg = std::make_unique<DebayerAlgorithm>();
-        } else if (m_name == "StarFinding") {
-            alg = std::make_unique<StarFindingAlgorithm>();
-        } else if (m_name == "Register") {
-            alg = std::make_unique<RegisterAlgorithm>();
-        } else if (m_name == "Align") {
-            alg = std::make_unique<AlignAlgorithm>();
-        } else if (m_name == "BackgroundExtraction") {
-            alg = std::make_unique<BackgroundExtractionAlgorithm>();
-        } else if (m_name == "Stretching") {
-            alg = std::make_unique<StretchingAlgorithmWrapper>();
-        } else if (m_name == "Platesolve") {
-            alg = std::make_unique<PlatesolveAlgorithm>();
-        } else if (m_name == "Color Calibration" || m_name == "ColorCalibration") {
-            alg = std::make_unique<ColorCalibrationAlgorithm>();
-        } else {
+        std::unique_ptr<Algorithm> alg = Algorithm::createByName(m_name);
+        if (!alg) {
             throw std::runtime_error("Unknown algorithm: " + m_name);
         }
 
@@ -153,6 +133,7 @@ void MainWindow::executeAlgorithmSlot(const std::string& name, const std::map<st
         WorkspaceImageWindow* win = m_workspaceArea->getImageWindow(QString::fromStdString(targetName));
         if (win) {
             win->saveUndoState();
+            m_inPlaceUndoSaved.insert(targetName);
         }
     }
 
@@ -239,6 +220,14 @@ void MainWindow::executeAlgorithmSlot(const std::string& name, const std::map<st
                                      QString("Algorithm finished successfully, but failed to retrieve or display the output element:\n%1").arg(e.what()));
             }
         } else {
+            if (isInPlace && !targetName.empty()) {
+                m_inPlaceUndoSaved.erase(targetName);
+                if (auto* win = m_workspaceArea->getImageWindow(QString::fromStdString(targetName))) {
+                    win->rollbackUndoState(true);
+                    m_workspace.registerElement(targetName, win->element());
+                }
+                updateImageMenuState();
+            }
             if (!m_workflowRunning) {
                 QMessageBox::critical(this, QString("%1 Error").arg(QString::fromStdString(name)),
                                      QString("Error during execution:\n%1").arg(errorMsg));
@@ -342,6 +331,31 @@ QMdiSubWindow* MainWindow::createPluginSubWindow(QWidget* widget, const QString&
 }
 
 QMdiSubWindow* MainWindow::createPCLPluginSubWindow(QWidget* widget, const QString& processId, const QString& title) {
+    if (widget) {
+        if (auto* box = qobject_cast<QBoxLayout*>(widget->layout())) {
+            auto* pclBar = new PresetBar(
+                "pcl", processId.toStdString(),
+                [this, widget, processId]() -> std::pair<std::map<std::string, std::string>, QJsonObject> {
+                    std::map<std::string, std::string> params;
+                    if (m_pclBridge) {
+                        params = m_pclBridge->captureProcessParameters(processId);
+                    }
+                    QJsonObject wState = PresetBar::captureWidgetState(widget);
+                    return {std::move(params), std::move(wState)};
+                },
+                [this, widget, processId](const std::map<std::string, std::string>& params, const QJsonObject& state) {
+                    if (m_pclBridge && !params.empty()) {
+                        m_pclBridge->applyProcessParameters(processId, params);
+                    }
+                    if (!state.isEmpty()) {
+                        PresetBar::restoreWidgetState(widget, state);
+                    }
+                },
+                nullptr, widget);
+            pclBar->captureDefaultSnapshot();
+            box->insertWidget(0, pclBar);
+        }
+    }
     QMdiSubWindow* subWindow = m_workspaceArea->addSubWindow(widget);
     if (subWindow) {
         subWindow->setWindowTitle(title);
@@ -498,7 +512,7 @@ bool MainWindow::executePCLProcessOnActiveImage(const QString& processId, void* 
     worker->moveToThread(thread);
 
     // Connect progress updates
-    connect(m_pclBridge.get(), &PCLBridge::progressUpdated, m_progressBar, &QProgressBar::setValue);
+    connect(m_pclBridge.get(), &PCLBridge::progressUpdated, m_progressBar, &QProgressBar::setValue, Qt::UniqueConnection);
 
     // Wire up thread start and finish
     connect(thread, &QThread::started, worker, &PCLProcessWorker::run);
@@ -526,9 +540,16 @@ bool MainWindow::executePCLProcessOnActiveImage(const QString& processId, void* 
             if (auto* win = m_workspaceArea->getImageWindow(activeName)) {
                 win->notifyImageUpdated();
             }
+            updateImageMenuState();
             
             showStatusMessage(QString("%1 completed successfully.").arg(processId), 5000);
         } else {
+            // Roll back pre-saved undo state so failed PCL runs never corrupt buffers or pollute Undo
+            if (auto* win = m_workspaceArea->getImageWindow(activeName)) {
+                win->rollbackUndoState(true);
+                m_workspace.registerElement(activeName.toStdString(), win->element());
+            }
+            updateImageMenuState();
             showStatusMessage(QString("%1 failed.").arg(processId), 5000);
             QMessageBox::critical(this, "Process Execution Error", QString("%1 execution failed. Check console for details. %2").arg(processId, errorMsg));
         }

@@ -36,16 +36,20 @@ ImageBufferPtr cloneBuffer(const ImageBufferPtr& src) {
 
 GrayscaleImagePtr cloneImage(const GrayscaleImagePtr& src) {
     if (!src) return nullptr;
-    return std::make_shared<GrayscaleImage>(cloneBuffer(src->buffer()));
+    auto out = std::make_shared<GrayscaleImage>(cloneBuffer(src->buffer()));
+    out->setMetadata(src->metadata());
+    return out;
 }
 
 RGBImagePtr cloneImage(const RGBImagePtr& src) {
     if (!src) return nullptr;
-    return std::make_shared<RGBImage>(
+    auto out = std::make_shared<RGBImage>(
         cloneImage(src->r()),
         cloneImage(src->g()),
         cloneImage(src->b())
     );
+    out->setMetadata(src->metadata());
+    return out;
 }
 
 ImageVariant cloneImageVariant(const ImageVariant& src) {

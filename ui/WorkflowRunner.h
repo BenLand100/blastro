@@ -23,15 +23,17 @@
 #include <QStringList>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QMap>
 #include <QElapsedTimer>
+#include <deque>
 
 namespace blastro {
 
 class MainWindow;
 
-/// Automates end-to-end UI workflows (OSC or MONO) from raw FITS inputs
-/// through PreprocessingWizardDialog (Stage 1 & Stage 2), optional
-/// ColorCalibrationDialog, StretchingDialog (autostretch), and output export.
+/// Automates end-to-end UI workflows (legacy PPW+post_steps schema or general
+/// composable `steps` pipeline supporting load, save, ppw, algorithm, pcl,
+/// foreach, if, and PresetRegistry lookups).
 class WorkflowRunner : public QObject {
     Q_OBJECT
 public:
@@ -53,8 +55,23 @@ private slots:
     void onAlgorithmRunFinished(const QString& algoName, bool success, const QString& errorMsg);
 
 private:
+    // Legacy PPW+post_steps flow
     void processNextMaster();
     void finishCurrentMasterAfterColorCalib();
+
+    // General composable `steps` pipeline engine
+    void executeNextStep();
+    bool executeLoadStep(const QJsonObject& step);
+    bool executeSaveStep(const QJsonObject& step);
+    bool executePpwStep(const QJsonObject& step);
+    bool executeAlgorithmStep(const QJsonObject& step);
+    bool executePclStep(const QJsonObject& step);
+    bool executeForeachStep(const QJsonObject& step);
+    bool executeIfStep(const QJsonObject& step);
+    bool evaluateCondition(const QString& cond) const;
+    QString substituteVars(const QString& text) const;
+    QJsonObject substituteVarsInObject(const QJsonObject& obj) const;
+
     void completeWorkflow(bool success, const QString& message);
     void writeReport(bool success, const QString& message);
     QString resolvePath(const QString& path) const;
@@ -62,7 +79,7 @@ private:
     MainWindow* m_mainWindow = nullptr;
     QString m_baseDir;
     QString m_workflowName;
-    QString m_mode; // "osc" or "mono"
+    QString m_mode; // "osc", "mono", or "steps"
     QString m_outputDir;
     QString m_outPrefix;
     QString m_colorCalibMode; // "none", "auto", "photometric", "spectral"
@@ -74,9 +91,20 @@ private:
     bool m_savePng = true;
     bool m_saveScreenshot = true;
 
+    // Legacy state
     QStringList m_mastersQueue;
     int m_currentMasterIdx = 0;
     bool m_waitingForColorCalib = false;
+
+    // Composable steps pipeline state
+    bool m_stepsMode = false;
+    std::deque<QJsonObject> m_stepQueue;
+    QMap<QString, QString> m_vars;
+    QMap<QString, QStringList> m_listVars;
+    QString m_pendingPpwOutputVar;
+    bool m_waitingForStepAlgo = false;
+    QJsonArray m_stepReports;
+
     QJsonArray m_masterReports;
     QElapsedTimer m_timer;
     bool m_active = false;

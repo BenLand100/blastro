@@ -50,6 +50,9 @@
 #include "ui/AlgorithmDialog.h"
 #include "ui/PlatesolveDialog.h"
 #include "ui/ColorCalibrationDialog.h"
+#include "ui/PresetBar.h"
+#include "core/PresetRegistry.h"
+#include <QBoxLayout>
 #include "ui/PreferencesWindow.h"
 #include "ui/UpdateManagerDialog.h"
 #include "ui/WorkspaceImageWindow.h"
@@ -172,14 +175,35 @@ MainWindow::MainWindow(QWidget* parent)
     m_workspace.setElementRegisteredCallback([this](const std::string& name, bool visible) {
         QString qName = QString::fromStdString(name);
         QMetaObject::invokeMethod(this, [this, qName, visible]() {
-            if (!m_workspace.contains(qName.toStdString())) return;
-            WorkspaceElement element = m_workspace.getElement(qName.toStdString());
+            std::string stdName = qName.toStdString();
+            if (!m_workspace.contains(stdName)) return;
+            WorkspaceElement element = m_workspace.getElement(stdName);
             WorkspaceImageWindow* win = m_workspaceArea->getImageWindow(qName);
             if (win) {
-                win->saveUndoState();
-                win->setElement(element, true);
+                auto sameElement = [](const WorkspaceElement& a, const WorkspaceElement& b) -> bool {
+                    if (a.index() != b.index()) return false;
+                    if (std::holds_alternative<GrayscaleImagePtr>(a)) {
+                        return std::get<GrayscaleImagePtr>(a).get() == std::get<GrayscaleImagePtr>(b).get();
+                    }
+                    if (std::holds_alternative<RGBImagePtr>(a)) {
+                        return std::get<RGBImagePtr>(a).get() == std::get<RGBImagePtr>(b).get();
+                    }
+                    if (std::holds_alternative<ImageBatchPtr>(a)) {
+                        return std::get<ImageBatchPtr>(a).get() == std::get<ImageBatchPtr>(b).get();
+                    }
+                    return false;
+                };
+
+                bool alreadyPreSaved = (m_inPlaceUndoSaved.erase(stdName) > 0);
+                if (!sameElement(win->element(), element)) {
+                    if (!alreadyPreSaved) {
+                        win->saveUndoState();
+                    }
+                    win->setElement(element, true);
+                }
                 if (visible) m_workspaceArea->showElementView(qName);
             } else {
+                m_inPlaceUndoSaved.erase(stdName);
                 m_workspaceArea->addElementView(qName, element, visible);
             }
             for (auto* dlg : findChildren<AlgorithmDialog*>()) {
@@ -254,6 +278,27 @@ MainWindow::MainWindow(QWidget* parent)
     m_ppwDlg         = new PreprocessingWizardDialog(m_workspace, this);
     m_platesolveDlg  = new PlatesolveDialog(m_workspace, this);
     m_colorCalibDlg  = new ColorCalibrationDialog(m_workspace, this);
+
+    // Install compact PresetBar on all AlgorithmDialogs and PPW
+    for (AlgorithmDialog* dlg : std::initializer_list<AlgorithmDialog*>{
+             m_stretchingDlg, m_bgeDlg, m_stackingDlg, m_registerDlg,
+             m_starFindingDlg, m_alignDlg, m_debayerDlg, m_calibrationDlg,
+             m_pixelMathDlg, m_platesolveDlg, m_colorCalibDlg}) {
+        if (dlg) dlg->installPresetBar();
+    }
+    if (auto* ppwLayout = qobject_cast<QBoxLayout*>(m_ppwDlg->layout())) {
+        auto* ppwBar = new PresetBar(
+            "ppw", "PPW",
+            [this]() -> std::pair<std::map<std::string, std::string>, QJsonObject> {
+                return {{}, m_ppwDlg->serializeControlState()};
+            },
+            [this](const std::map<std::string, std::string>&, const QJsonObject& state) {
+                if (!state.isEmpty()) m_ppwDlg->restoreControlState(state);
+            },
+            nullptr, m_ppwDlg);
+        ppwBar->captureDefaultSnapshot();
+        ppwLayout->insertWidget(0, ppwBar);
+    }
 
     // Wire persistent dialog signals
     connect(m_stretchingDlg,  &StretchingDialog::algorithmExecuted,          this, &MainWindow::executeAlgorithmSlot);
@@ -491,6 +536,37 @@ void MainWindow::createMenus() {
     automationMenu->addAction(wbppAct);
 
     // Window Menu
+    m_presetsMenu = menuBar()->addMenu("&Presets");
+    QAction* importPresetsAct = m_presetsMenu->addAction("&Import Presets...");
+    connect(importPresetsAct, &QAction::triggered, this, [this]() {
+        QString path = QFileDialog::getOpenFileName(this, "Import Presets", QString(),
+                                                    "BLastro Presets (*.blpresets.json *.json);;All Files (*)");
+        if (path.isEmpty()) return;
+        int n = PresetRegistry::instance().importPresetsFromFile(path, PresetScope::Global, true);
+        if (n < 0) {
+            QMessageBox::warning(this, "Import Presets", "Failed to read or parse preset file.");
+        } else {
+            showStatusMessage(QString("Imported %1 preset(s).").arg(n), 5000);
+        }
+    });
+    QAction* exportPresetsAct = m_presetsMenu->addAction("&Export Presets...");
+    connect(exportPresetsAct, &QAction::triggered, this, [this]() {
+        QString path = QFileDialog::getSaveFileName(this, "Export Presets", "blastro_presets.blpresets.json",
+                                                    "BLastro Presets (*.blpresets.json *.json);;All Files (*)");
+        if (path.isEmpty()) return;
+        if (PresetRegistry::instance().exportPresetsToFile(path)) {
+            showStatusMessage("Presets exported successfully.", 5000);
+        } else {
+            QMessageBox::warning(this, "Export Presets", "Failed to write preset file.");
+        }
+    });
+    m_presetsMenu->addSeparator();
+    QAction* managePresetsAct = m_presetsMenu->addAction("&Manage Presets...");
+    connect(managePresetsAct, &QAction::triggered, this, [this]() {
+        PresetManagerDialog dlg(this);
+        dlg.exec();
+    });
+
     m_windowMenu = menuBar()->addMenu("&Window");
     connect(m_windowMenu, &QMenu::aboutToShow, this, &MainWindow::updateWindowMenu);
 

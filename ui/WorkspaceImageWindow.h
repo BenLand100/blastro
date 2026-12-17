@@ -53,7 +53,12 @@ public:
     void redo();
     bool canUndo() const { return !m_undoStack.empty(); }
     bool canRedo() const { return !m_redoStack.empty(); }
+    size_t undoDepth() const { return m_undoStack.size(); }
+    size_t redoDepth() const { return m_redoStack.size(); }
+    void setMaxUndoDepth(size_t depth) { m_maxUndoDepth = std::max<size_t>(1, depth); }
+    size_t maxUndoDepth() const { return m_maxUndoDepth; }
     void saveUndoState();
+    void rollbackUndoState(bool restoreImage = true);
     void clearUndoRedo();
 
     // Serialization
@@ -125,7 +130,7 @@ private:
     };
     std::vector<UndoState> m_undoStack;
     std::vector<UndoState> m_redoStack;
-    const size_t m_maxUndoDepth = 10;
+    size_t m_maxUndoDepth = 20;
 
 protected:
     void resizeEvent(QResizeEvent* event) override;

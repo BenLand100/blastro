@@ -65,7 +65,32 @@ void StretchingAlgorithmWrapper::execute(WorkspaceRegistry& workspace,
 
     if (progress) progress(20);
 
-    if (mode == "histogram") {
+    if (mode == "autostretch") {
+        int level = config.count("level") ? std::stoi(config.at("level")) : 1;
+        bool linked = config.count("linked") ? (config.at("linked") == "true" || config.at("linked") == "1") : true;
+
+        Logger::header("Stretching", QString("Starting Autostretch. Input: %1, output: %2, level: %3, linked: %4, color preserving: %5, threads: %6")
+                       .arg(QString::fromStdString(inputName))
+                       .arg(QString::fromStdString(outputName))
+                       .arg(level)
+                       .arg(linked ? "true" : "false")
+                       .arg(colorPreserving ? "true" : "false")
+                       .arg(threads));
+
+        if (std::holds_alternative<GrayscaleImagePtr>(inputElem)) {
+            auto gray = std::get<GrayscaleImagePtr>(inputElem);
+            double bp, wp, mp;
+            StretchingAlgorithm::computeAutoStretchParams(gray, level, bp, wp, mp);
+            outputElem = StretchingAlgorithm::stretchHistogramGrayscale(gray, bp, wp, mp);
+        } else if (std::holds_alternative<RGBImagePtr>(inputElem)) {
+            auto rgb = std::get<RGBImagePtr>(inputElem);
+            std::array<double, 3> bp, wp, mp;
+            StretchingAlgorithm::computeAutoStretchParamsRGB(rgb, level, linked, bp, wp, mp);
+            outputElem = StretchingAlgorithm::stretchHistogramRGB(rgb, bp, wp, mp, colorPreserving);
+        } else {
+            throw std::runtime_error("Stretch is not supported on batches in this mode");
+        }
+    } else if (mode == "histogram") {
         double blackpoint = config.count("blackpoint") ? std::stod(config.at("blackpoint")) : 0.0;
         double whitepoint = config.count("whitepoint") ? std::stod(config.at("whitepoint")) : 1.0;
         double midpoint = config.count("midpoint") ? std::stod(config.at("midpoint")) : 0.5;

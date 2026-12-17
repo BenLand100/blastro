@@ -94,3 +94,18 @@ For Gaia DR3 queries (`ColorCalibrationAlgorithm::fetchCatalogStars`), `SirilCat
 2. **Remote Siril HEALPix HTTP `Range` Requests**: Fetches only the needed HEALPix Level-8 index and record byte spans via `Qt6::Network` HTTP `206 Partial Content` from `Preferences/SirilRemotePrimaryUrl` (default Zenodo `17988559`), failing over to `Preferences/SirilRemoteBackupUrl` (default Hugging Face `siril-spcc/gaia`).
 3. **Legacy VizieR TAP / ASU Fallback**: Automatically falls back to Primary/Backup VizieR TAP ADQL mirrors (`tapvizier.cds.unistra.fr` / `tapvizier.u-strasbg.fr`) and then VizieR ASU TSV endpoints if Siril catalogs are unavailable (or when `apass` is selected).
 
+---
+
+## 7. Drizzle Pixel Rejection, Parameter Schemas & Core Auto Helpers
+
+- **Drizzle-Weighted Pixel Rejection (`StackingAlgorithm`)**:
+  - `quantile` rejection sorts `(value, weight)` pairs together so drizzle weights remain strictly aligned with surviving samples.
+  - `winsorized_sigma` performs iterative Huber $1.5\sigma$ Winsorization (with consistency factor `1.134`) solely to estimate a robust median and scale, then **rejects** original outlier pixels outside `[center - sigma_low * sigma, center + sigma_high * sigma]` while keeping drizzle weights aligned.
+- **Formal Parameter Schema (`core/ParameterSchema.h` & `Algorithm::schemaForName`)**:
+  - All 11 built-in algorithms expose typed `ParameterDef` metadata (type, default value, numeric bounds or enum choices, description, and `presettable` flag to strip transient workspace I/O bindings like `input_name`/`output_name`/`target`).
+  - `Algorithm::createByName()` and `Algorithm::validateConfig()` provide a single canonical dispatch and validation path shared by `AlgorithmWorker`, `PresetRegistry`, and `WorkflowRunner`.
+- **Headless Automated Helpers**:
+  - `StretchingAlgorithm::computeAutoStretchParams()` / `computeAutoStretchParamsRGB()` power `StretchingAlgorithmWrapper` (`mode=autostretch`, `level=0|1|2`, `linked=true|false`) headlessly without requiring `ImageView` or `StretchingDialog`.
+  - `ColorCalibrationAlgorithm::execute()` supports `mode=automatic|auto|photometric|pcc|spectral|spcc|manual` and accepts `input_name` as an alias for `target`.
+
+

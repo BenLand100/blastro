@@ -1465,7 +1465,10 @@ void StretchingDialog::onApplyClicked() {
 
     // Compute final result analytically
     ImageVariant finalResult = applyCurrentStretch(baseImg, /*isPreview=*/false);
-    if (finalResult.index() == 0 && std::get<0>(finalResult) == nullptr) return;
+    if (finalResult.index() == 0 && std::get<0>(finalResult) == nullptr) {
+        win->rollbackUndoState(false);
+        return;
+    }
 
     // Mutate in workspace
     WorkspaceElement elem;
@@ -1475,6 +1478,7 @@ void StretchingDialog::onApplyClicked() {
         elem = std::get<RGBImagePtr>(finalResult);
     }
     win->setElement(elem, /*preserveZoom=*/true);
+    m_workspace.registerElement(win->name().toStdString(), elem);
 }
 
 bool StretchingDialog::runAutomatedAutostretch(int level) {

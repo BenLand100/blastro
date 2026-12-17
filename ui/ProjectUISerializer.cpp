@@ -18,6 +18,7 @@
 
 #include "ui/ProjectUISerializer.h"
 #include "core/ProjectDataSerializer.h"
+#include "core/PresetRegistry.h"
 #include "core/Preferences.h"
 #include "ui/MainWindow.h"
 #include "ui/WorkspaceImageWindow.h"
@@ -237,6 +238,7 @@ bool ProjectUISerializer::saveProject(const QString& projectDir,
     // Tool windows & dialogs
     root["tool_windows"] = serializeMdiToolWindows(mdi, dialogs);
     root["algorithm_dialogs"] = serializeDialogs(dialogs);
+    root["presets"] = PresetRegistry::instance().serializeProjectPresets();
 
     // Main window geometry
     if (mainWin) {
@@ -281,6 +283,13 @@ bool ProjectUISerializer::loadProject(const QString& projectDir,
     }
 
     QJsonObject root = doc.object();
+
+    // 0. Restore project-scoped presets
+    if (root.contains("presets") && root["presets"].isArray()) {
+        PresetRegistry::instance().restoreProjectPresets(root["presets"].toArray());
+    } else {
+        PresetRegistry::instance().clearProjectPresets();
+    }
 
     // 1. Restore workspace data elements (load batch paths & image files via MainWindow)
     if (root.contains("workspace") && mainWin) {
@@ -440,6 +449,13 @@ bool ProjectUISerializer::loadSession(const QString& sessionPath,
     }
 
     QJsonObject root = doc.object();
+
+    // 0. Restore project-scoped presets
+    if (root.contains("presets") && root["presets"].isArray()) {
+        PresetRegistry::instance().restoreProjectPresets(root["presets"].toArray());
+    } else {
+        PresetRegistry::instance().clearProjectPresets();
+    }
     if (root.contains("tool_windows"))
         restoreMdiToolWindows(root["tool_windows"].toArray(), mdi, dialogs);
     if (root.contains("algorithm_dialogs"))

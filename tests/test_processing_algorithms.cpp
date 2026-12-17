@@ -18,6 +18,7 @@
 
 
 #include "tests/TestCommon.h"
+#include "core/PresetRegistry.h"
 #include "algorithms/StarFinder.h"
 #include "algorithms/ImageOperations.h"
 #include "algorithms/ConstellationMatcher.h"
@@ -908,6 +909,199 @@ void testSirilSpccDatabase() {
 }
 
 
+void testParameterSchemaAndAutoHelpers() {
+    std::cout << "=== Running Parameter Schema & Core Automated Helpers Test ===" << std::endl;
+
+    // 1. Verify all 11 built-in algorithms are creatable and expose valid schemas
+    auto names = Algorithm::registeredNames();
+    assert(names.size() == 11);
+    auto schemas = Algorithm::allSchemas();
+    assert(schemas.size() == 11);
+
+    for (const auto& name : names) {
+        auto alg = Algorithm::createByName(name);
+        assert(alg != nullptr);
+        ParameterSchema schema = alg->parameterSchema();
+        assert(!schema.parameters().empty());
+        assert(!schema.summary().empty());
+
+        // Default values + dummy required workspace refs must validate cleanly
+        auto cfg = schema.defaultValues(false);
+        for (const auto& p : schema.parameters()) {
+            if (p.required && cfg[p.key].empty()) {
+                cfg[p.key] = "dummy_ws_item";
+            }
+        }
+        std::string err;
+        assert(alg->validateConfig(cfg, &err));
+
+        // Presettable filter must strip input_name/output_name/target
+        auto presetCfg = schema.filterPresettable(cfg);
+        assert(presetCfg.count("input_name") == 0);
+        assert(presetCfg.count("output_name") == 0);
+        assert(presetCfg.count("target") == 0);
+    }
+
+    // 2. Verify schema validation rejects invalid enum / out-of-range numeric values
+    {
+        ParameterSchema stackSchema = Algorithm::schemaForName("Stacking");
+        std::string err;
+        std::map<std::string, std::string> badEnum = {
+            {"input_name", "a"}, {"output_name", "b"}, {"method", "invalid_op"}
+        };
+        assert(!stackSchema.validate(badEnum, &err));
+        assert(!err.empty());
+
+        std::map<std::string, std::string> badRange = {
+            {"input_name", "a"}, {"output_name", "b"}, {"sigma_low", "-5.0"}
+        };
+        assert(!stackSchema.validate(badRange, &err));
+    }
+
+    // 3. Verify headless StretchingAlgorithmWrapper mode=autostretch
+    {
+        WorkspaceRegistry ws;
+        auto img = std::make_shared<GrayscaleImage>(32, 32);
+        float* ptr = img->buffer()->data();
+        for (int i = 0; i < 32 * 32; ++i) {
+            ptr[i] = 0.01f + 0.00005f * (i % 64);
+        }
+        ws.registerElement("linear_img", img);
+
+        auto stretchAlg = Algorithm::createByName("Stretching");
+        assert(stretchAlg != nullptr);
+        stretchAlg->execute(ws, {
+            {"input_name", "linear_img"},
+            {"output_name", "auto_stretched"},
+            {"mode", "autostretch"},
+            {"level", "1"}
+        });
+        assert(ws.contains("auto_stretched"));
+        auto out = std::get<GrayscaleImagePtr>(ws.getElement("auto_stretched"));
+        float outMed = out->buffer()->pixel(16, 16);
+        assert(outMed > 0.05f && outMed < 0.5f);
+    }
+
+    std::cout << "[+] Parameter Schema & Core Automated Helpers Test PASSED." << std::endl << std::endl;
+}
+
+
+void testPresetRegistryPersistenceAndScoping() {
+    std::cout << "=== Running PresetRegistry Persistence & Scoping Test ===" << std::endl;
+
+    std::string tmpDir = TempDirectory::createTempDir("preset_registry_test");
+    QString globalPath = QString::fromStdString(tmpDir) + "/presets.json";
+    QString exportPath = QString::fromStdString(tmpDir) + "/pack.blpresets.json";
+
+    auto& reg = PresetRegistry::instance();
+    assert(reg.loadGlobalPresets(globalPath));
+    reg.clearProjectPresets();
+
+    PresetEntry gEntry;
+    gEntry.targetType = "algorithm";
+    gEntry.targetId   = "Stacking";
+    gEntry.name       = "Fast Drizzle";
+    gEntry.scope      = PresetScope::Global;
+    gEntry.params     = {{"method", "average"}, {"rejection", "winsorized_sigma"}, {"sigma_high", "2.5"}};
+    reg.savePreset(gEntry);
+
+    PresetEntry pEntry = gEntry;
+    pEntry.scope = PresetScope::Project;
+    pEntry.params["sigma_high"] = "2.0";
+    reg.savePreset(pEntry);
+
+    auto resolved = reg.findPreset("algorithm", "Stacking", "Fast Drizzle");
+    assert(resolved.has_value());
+    assert(resolved->scope == PresetScope::Project);
+    assert(resolved->params.at("sigma_high") == "2.0");
+
+    auto resolvedGlobal = reg.findPreset("algorithm", "Stacking", "Fast Drizzle", PresetScope::Global);
+    assert(resolvedGlobal.has_value());
+    assert(resolvedGlobal->params.at("sigma_high") == "2.5");
+
+    QJsonArray projArr = reg.serializeProjectPresets();
+    assert(projArr.size() == 1);
+    reg.clearProjectPresets();
+    assert(!reg.findPreset("algorithm", "Stacking", "Fast Drizzle", PresetScope::Project).has_value());
+    reg.restoreProjectPresets(projArr);
+    assert(reg.findPreset("algorithm", "Stacking", "Fast Drizzle", PresetScope::Project).has_value());
+
+    assert(reg.loadGlobalPresets(globalPath));
+    auto reloaded = reg.findPreset("algorithm", "Stacking", "Fast Drizzle", PresetScope::Global);
+    assert(reloaded.has_value());
+    assert(reloaded->params.at("rejection") == "winsorized_sigma");
+
+    assert(reg.exportPresetsToFile(exportPath, PresetScope::Global));
+    assert(reg.deletePreset("algorithm", "Stacking", "Fast Drizzle", PresetScope::Global));
+    assert(!reg.findPreset("algorithm", "Stacking", "Fast Drizzle", PresetScope::Global).has_value());
+    int imported = reg.importPresetsFromFile(exportPath, PresetScope::Global, true);
+    assert(imported == 1);
+    assert(reg.findPreset("algorithm", "Stacking", "Fast Drizzle", PresetScope::Global).has_value());
+
+    assert(reg.renamePreset("algorithm", "Stacking", "Fast Drizzle", "Drizzle 2x", PresetScope::Global));
+    assert(reg.findPreset("algorithm", "Stacking", "Drizzle 2x", PresetScope::Global).has_value());
+    assert(reg.copyPresetToScope("algorithm", "Stacking", "Drizzle 2x", PresetScope::Global, PresetScope::Project));
+    assert(reg.findPreset("algorithm", "Stacking", "Drizzle 2x", PresetScope::Project).has_value());
+
+    reg.clearProjectPresets();
+    QDir(QString::fromStdString(tmpDir)).removeRecursively();
+    std::cout << "[+] PresetRegistry Persistence & Scoping Test PASSED." << std::endl << std::endl;
+}
+
+
+void testCloneImageMetadataPreservation() {
+    std::cout << "=== Running Clone Image Metadata Preservation (Undo/Redo Foundation) Test ===" << std::endl;
+
+    // 1. Grayscale image clone preserves pixels + WCS + FITS keywords
+    auto gray = std::make_shared<GrayscaleImage>(8, 8);
+    gray->buffer()->setPixel(3, 4, 0.42f);
+    gray->metadata().wcsSolved = true;
+    gray->metadata().wcsRaCenter = 123.456;
+    gray->metadata().wcsDecCenter = -45.678;
+    gray->metadata().exposureTime = 180.0;
+    gray->metadata().fitsKeywords["OBJECT"] = "NGC7000";
+
+    ImageVariant clonedGrayVar = ImageOperations::cloneImageVariant(ImageVariant{gray});
+    assert(std::holds_alternative<GrayscaleImagePtr>(clonedGrayVar));
+    auto clonedGray = std::get<GrayscaleImagePtr>(clonedGrayVar);
+    assert(clonedGray.get() != gray.get());
+    assert(approxEqual(clonedGray->buffer()->pixel(3, 4), 0.42f, 1e-6));
+    assert(clonedGray->metadata().wcsSolved);
+    assert(approxEqual(clonedGray->metadata().wcsRaCenter, 123.456, 1e-6));
+    assert(clonedGray->metadata().fitsKeywords.at("OBJECT") == "NGC7000");
+
+    // Mutating original must not affect clone
+    gray->buffer()->setPixel(3, 4, 0.99f);
+    gray->metadata().wcsSolved = false;
+    assert(approxEqual(clonedGray->buffer()->pixel(3, 4), 0.42f, 1e-6));
+    assert(clonedGray->metadata().wcsSolved);
+
+    // 2. RGB image clone preserves all 3 channels + metadata
+    auto r = std::make_shared<GrayscaleImage>(4, 4);
+    auto g = std::make_shared<GrayscaleImage>(4, 4);
+    auto b = std::make_shared<GrayscaleImage>(4, 4);
+    r->buffer()->setPixel(1, 2, 0.1f);
+    g->buffer()->setPixel(1, 2, 0.2f);
+    b->buffer()->setPixel(1, 2, 0.3f);
+    auto rgb = std::make_shared<RGBImage>(r, g, b);
+    rgb->metadata().wcsSolved = true;
+    rgb->metadata().filter = "OSC";
+    rgb->metadata().fitsKeywords["INSTRUME"] = "ASI2600MC";
+
+    ImageVariant clonedRgbVar = ImageOperations::cloneImageVariant(ImageVariant{rgb});
+    assert(std::holds_alternative<RGBImagePtr>(clonedRgbVar));
+    auto clonedRgb = std::get<RGBImagePtr>(clonedRgbVar);
+    assert(approxEqual(clonedRgb->r()->buffer()->pixel(1, 2), 0.1f, 1e-6));
+    assert(approxEqual(clonedRgb->g()->buffer()->pixel(1, 2), 0.2f, 1e-6));
+    assert(approxEqual(clonedRgb->b()->buffer()->pixel(1, 2), 0.3f, 1e-6));
+    assert(clonedRgb->metadata().wcsSolved);
+    assert(clonedRgb->metadata().filter == "OSC");
+    assert(clonedRgb->metadata().fitsKeywords.at("INSTRUME") == "ASI2600MC");
+
+    std::cout << "[+] Clone Image Metadata Preservation Test PASSED." << std::endl << std::endl;
+}
+
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     blastro_test::installSilentMessageHandler();
@@ -927,6 +1121,9 @@ int main(int argc, char** argv) {
     RUN_TEST(testColorCalibration);
     RUN_TEST(testSirilCatalogReader);
     RUN_TEST(testSirilSpccDatabase);
+    RUN_TEST(testParameterSchemaAndAutoHelpers);
+    RUN_TEST(testPresetRegistryPersistenceAndScoping);
+    RUN_TEST(testCloneImageMetadataPreservation);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Processing Algorithm Tests PASSED!" << std::endl;

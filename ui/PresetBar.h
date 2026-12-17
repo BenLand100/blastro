@@ -1,0 +1,113 @@
+/*
+ * BLastro - Astronomical Image Processing Software
+ * Copyright (C) 2026 Benjamin Land
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+#include "core/PresetRegistry.h"
+#include <QDialog>
+#include <QJsonObject>
+#include <QWidget>
+#include <functional>
+#include <map>
+#include <string>
+
+class QComboBox;
+class QPushButton;
+class QToolButton;
+class QTableWidget;
+
+namespace blastro {
+
+/// Compact per-window preset bar embedded at the top of AlgorithmDialogs,
+/// PCL Process Interfaces, and PreprocessingWizardDialog.
+class PresetBar : public QWidget {
+    Q_OBJECT
+public:
+    using CaptureFn = std::function<std::pair<std::map<std::string, std::string>, QJsonObject>()>;
+    using ApplyFn   = std::function<void(const std::map<std::string, std::string>&, const QJsonObject&)>;
+    using ResetFn   = std::function<void()>;
+
+    PresetBar(const std::string& targetType,
+              const std::string& targetId,
+              CaptureFn captureFn,
+              ApplyFn applyFn,
+              ResetFn resetFn = nullptr,
+              QWidget* parent = nullptr);
+
+    /// Captures the current dialog state as the clean default snapshot for "Reset to Defaults".
+    void captureDefaultSnapshot();
+
+    /// Refreshes the dropdown from PresetRegistry.
+    void refreshPresets();
+
+    /// Marks the currently selected preset as modified (shows "*" indicator).
+    void markModified(bool modified = true);
+
+    /// Generic widget-tree state capture/restore helpers (used for PCL Process Interfaces).
+    static QJsonObject captureWidgetState(QWidget* root);
+    static void restoreWidgetState(QWidget* root, const QJsonObject& state);
+
+private slots:
+    void onComboActivated(int index);
+    void onSaveClicked();
+    void onSaveAsClicked();
+    void onRenameClicked();
+    void onDeleteClicked();
+    void onCopyScopeClicked();
+    void onResetDefaultsClicked();
+    void onCopyWorkflowStepJson();
+
+private:
+    bool currentSelection(std::string& outName, PresetScope& outScope) const;
+    void updateActionStates();
+
+    std::string m_targetType;
+    std::string m_targetId;
+    CaptureFn m_captureFn;
+    ApplyFn m_applyFn;
+    ResetFn m_resetFn;
+
+    std::map<std::string, std::string> m_defaultParams;
+    QJsonObject m_defaultState;
+    bool m_hasDefaultSnapshot = false;
+    bool m_modified = false;
+    bool m_updatingCombo = false;
+
+    QComboBox* m_combo = nullptr;
+    QPushButton* m_saveBtn = nullptr;
+    QToolButton* m_moreBtn = nullptr;
+};
+
+/// Lightweight manager dialog accessible via Presets -> Manage Presets...
+class PresetManagerDialog : public QDialog {
+    Q_OBJECT
+public:
+    explicit PresetManagerDialog(QWidget* parent = nullptr);
+
+private slots:
+    void refreshTable();
+    void onImportClicked();
+    void onExportClicked();
+    void onDeleteClicked();
+    void onMoveScopeClicked();
+
+private:
+    QTableWidget* m_table = nullptr;
+};
+
+} // namespace blastro

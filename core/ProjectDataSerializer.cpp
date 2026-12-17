@@ -17,6 +17,7 @@
  */
 
 #include "core/ProjectDataSerializer.h"
+#include "core/PresetRegistry.h"
 #include "core/Preferences.h"
 #include "core/GrayscaleImage.h"
 #include "core/RGBImage.h"
@@ -229,6 +230,7 @@ bool ProjectDataSerializer::saveProjectData(const QString& projectDir,
     root["saved_at"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     root["process_folder"] = QString::fromStdString(Preferences::instance().getProcessFolderName());
     root["workspace"] = serializeWorkspace(projectDir, workspace);
+    root["presets"] = PresetRegistry::instance().serializeProjectPresets();
 
     QString jsonPath = dir.filePath("project.json");
     QFile f(jsonPath);
@@ -262,6 +264,11 @@ bool ProjectDataSerializer::loadProjectData(const QString& projectDir,
     QJsonObject root = doc.object();
     if (root.contains("workspace")) {
         restoreWorkspaceData(root["workspace"].toObject(), projectDir, workspace);
+    }
+    if (root.contains("presets") && root["presets"].isArray()) {
+        PresetRegistry::instance().restoreProjectPresets(root["presets"].toArray());
+    } else {
+        PresetRegistry::instance().clearProjectPresets();
     }
     qDebug() << "[ProjectDataSerializer] Project data loaded from" << jsonPath;
     return true;

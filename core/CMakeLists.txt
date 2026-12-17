@@ -23,6 +23,7 @@ add_library(blastro_core
     TempDirectory.cpp
     StageCache.cpp
     Preferences.cpp
+    PresetRegistry.cpp
     Logger.cpp
     ProjectDataSerializer.cpp
     MathUtils.cpp

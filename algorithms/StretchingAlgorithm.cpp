@@ -650,4 +650,107 @@ RGBImagePtr StretchingAlgorithm::stretchCurvesHSL(RGBImagePtr src,
     return out;
 }
 
+static void computeChannelAutoStretch(const std::vector<float>& samples,
+                                      double targetMedian,
+                                      double& outBp,
+                                      double& outWp,
+                                      double& outMp) {
+    outBp = 0.0;
+    outWp = 1.0;
+    outMp = 0.5;
+    if (samples.empty()) return;
+
+    std::vector<float> sorted = samples;
+    std::sort(sorted.begin(), sorted.end());
+
+    size_t bpIdx = static_cast<size_t>(sorted.size() * 0.0001);
+    double bp = sorted[bpIdx];
+    double wp = 1.0;
+    if (bp >= wp) {
+        bp = 0.0;
+        wp = 1.0;
+    }
+
+    size_t medIdx = sorted.size() / 2;
+    double origMed = sorted[medIdx];
+    double med = std::clamp((origMed - bp) / (wp - bp), 0.001, 0.999);
+    double mp = (med * (targetMedian - 1.0)) / (2.0 * med * targetMedian - targetMedian - med);
+    mp = std::clamp(mp, 0.001, 0.999);
+
+    outBp = bp;
+    outWp = wp;
+    outMp = mp;
+}
+
+static double targetMedianForLevel(int level) {
+    if (level <= 0) return 0.0625;
+    if (level == 1) return 0.125;
+    return 0.25;
+}
+
+void StretchingAlgorithm::computeAutoStretchParams(const GrayscaleImagePtr& src,
+                                                   int level,
+                                                   double& outBp,
+                                                   double& outWp,
+                                                   double& outMp) {
+    outBp = 0.0; outWp = 1.0; outMp = 0.5;
+    if (!src) return;
+    int total = src->width() * src->height();
+    int step = std::max(1, total / 20000);
+    const float* data = src->buffer()->data();
+    std::vector<float> samples;
+    samples.reserve(total / step + 1);
+    for (int i = 0; i < total; i += step) {
+        float v = data[i];
+        if (std::isfinite(v)) samples.push_back(v);
+    }
+    computeChannelAutoStretch(samples, targetMedianForLevel(level), outBp, outWp, outMp);
+}
+
+void StretchingAlgorithm::computeAutoStretchParamsRGB(const RGBImagePtr& src,
+                                                      int level,
+                                                      bool linked,
+                                                      std::array<double, 3>& outBp,
+                                                      std::array<double, 3>& outWp,
+                                                      std::array<double, 3>& outMp) {
+    outBp = {0.0, 0.0, 0.0};
+    outWp = {1.0, 1.0, 1.0};
+    outMp = {0.5, 0.5, 0.5};
+    if (!src) return;
+
+    int total = src->width() * src->height();
+    int step = std::max(1, total / 20000);
+    const float* rData = src->r()->buffer()->data();
+    const float* gData = src->g()->buffer()->data();
+    const float* bData = src->b()->buffer()->data();
+    double T = targetMedianForLevel(level);
+
+    if (linked) {
+        std::vector<float> samples;
+        samples.reserve(total / step + 1);
+        for (int i = 0; i < total; i += step) {
+            float r = rData[i], g = gData[i], b = bData[i];
+            if (std::isfinite(r) && std::isfinite(g) && std::isfinite(b)) {
+                samples.push_back((r + g + b) / 3.0f);
+            }
+        }
+        double bp, wp, mp;
+        computeChannelAutoStretch(samples, T, bp, wp, mp);
+        outBp = {bp, bp, bp};
+        outWp = {wp, wp, wp};
+        outMp = {mp, mp, mp};
+    } else {
+        const float* chans[3] = {rData, gData, bData};
+        for (int c = 0; c < 3; ++c) {
+            std::vector<float> samples;
+            samples.reserve(total / step + 1);
+            for (int i = 0; i < total; i += step) {
+                float v = chans[c][i];
+                if (std::isfinite(v)) samples.push_back(v);
+            }
+            computeChannelAutoStretch(samples, T, outBp[c], outWp[c], outMp[c]);
+        }
+    }
+}
+
 } // namespace blastro

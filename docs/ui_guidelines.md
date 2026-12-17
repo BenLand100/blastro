@@ -77,3 +77,23 @@ All algorithm dialogs follow these sizing rules:
 2. **Top-justify form controls**: Add `mainLayout->addStretch(1)` between form controls and the bottom button row.
 3. **Horizontally expanding controls**: Wrap `QComboBox`, `QLineEdit`, and `QSlider` in layouts with stretch factor `1`.
 4. **Priority view widgets**: View widgets (e.g. histogram displays) absorb vertical resize space using a stretch factor of `1`.
+
+---
+
+## 5. Algorithm & PCL Presets (`PresetBar` & `PresetRegistry`)
+
+- Every `AlgorithmDialog` (`installPresetBar()`), PCL Process Interface subwindow, and `PreprocessingWizardDialog` embeds a compact `PresetBar` at the top of its root `QVBoxLayout`.
+- Presets are stored separately from `Preferences`:
+  - **Global Library**: `~/.config/BLastro/presets.json`
+  - **Project Scope**: `"presets"` array inside `project.json` (serialized independently of image data)
+  - **Portable Packs**: `.blpresets.json` files imported/exported via the top-level **Presets** menu (**Import Presets…**, **Export Presets…**, **Manage Presets…**).
+- `PresetBar` also includes **Copy as Workflow Step JSON** to export configured tool/preset settings directly into `WorkflowRunner` pipelines.
+
+---
+
+## 6. Undo/Redo Checkpointing & Hardening
+
+- `WorkspaceImageWindow` maintains a bounded in-memory undo/redo history (default depth 20) where `ImageOperations::cloneImageVariant()` deep-copies both pixel buffers and `ImageMetadata` (WCS, FITS keywords).
+- `MainWindow`'s `elementRegisteredCallback` compares underlying `shared_ptr` identities (`sameElement`) and tracks `m_inPlaceUndoSaved` to avoid duplicate undo pushes or wiping the redo stack during undo/redo or registry syncs.
+- Failed in-place algorithm executions and failed PCL module executions call `rollbackUndoState(true)` and re-sync `WorkspaceRegistry`, preventing partial buffer corruption or bogus undo entries.
+

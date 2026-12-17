@@ -144,11 +144,9 @@ void testStackingMathematics() {
 
         // The outlier pixel (2,2) without rejection would average to:
         // (11 * 0.10 + 0.105 + 0.095 + 0.50 + 0.102) / 15 = 0.1268
-        // With winsorization (2 iterations, sigma=2.0), the 0.50 is clipped and replaced,
-        // and the average should be around 0.1092
-        // Verify that the outlier is rejected and the value is close to 0.1092
-        assert(valOutlier < 0.12f);
-        assert(approxEqual(valOutlier, 0.1092, 0.0005));
+        // With Huber Winsorized Sigma rejection (sigma=2.0), the 0.50 outlier is
+        // rejected rather than clamped, leaving the stack cleanly at ~0.100.
+        assert(approxEqual(valOutlier, 0.10, 0.001));
 
         // Verify NaN ignoring: (3, 3) should average only the 10 valid frames with value 0.15f
         float valNanIgnored = outImg->buffer()->pixel(3, 3);
@@ -448,6 +446,168 @@ void testStackingReferenceSelectionAndFrameMetrics() {
 }
 
 
+void testDrizzlePixelRejection() {
+    std::cout << "=== Running Drizzle Pixel Rejection (Sigma / Winsorized / Quantile) Test ===" << std::endl;
+
+    const int W = 32, H = 32;
+    const int N_FRAMES = 18;
+    const double BG = 0.10;
+    const double NOISE_SIGMA = 0.002;
+    const double TRAIL_VAL = 0.85;
+    const int TRAIL_Y = 16;
+
+    std::string tmpDir = TempDirectory::createTempDir("drizzle_rejection_test");
+    assert(!tmpDir.empty());
+
+    std::mt19937 rng(20261216);
+    std::normal_distribution<double> noise(0.0, NOISE_SIGMA);
+
+    FitsIO fits;
+    std::vector<std::string> names(N_FRAMES), paths(N_FRAMES);
+
+    for (int f = 0; f < N_FRAMES; ++f) {
+        auto dataImg = std::make_shared<GrayscaleImage>(W, H);
+        auto weightImg = std::make_shared<GrayscaleImage>(W, H);
+        dataImg->metadata().fitsKeywords["DRIZZLED"] = "T";
+
+        float* dPtr = dataImg->buffer()->data();
+        float* wPtr = weightImg->buffer()->data();
+
+        // Give each frame a distinct non-uniform drizzle weight
+        float frameWeight = (f == 3) ? 0.95f : (0.25f + 0.04f * f);
+
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                int idx = y * W + x;
+                double val = BG + noise(rng);
+                if (f == 3 && y == TRAIL_Y) {
+                    val = TRAIL_VAL; // Bright satellite trail on frame 3
+                }
+                // Drizzle FITS stores weight-multiplied data plane
+                wPtr[idx] = frameWeight;
+                dPtr[idx] = static_cast<float>(val * frameWeight);
+            }
+        }
+
+        // At pixel (0, 0), construct an exact quantile-weight alignment test:
+        // Low outlier (frame 0) has weight 100.0, high outlier (frame 17) has weight 100.0,
+        // middle frames have deterministic values & weights so mis-aligned weights would skew the result.
+        if (f == 0) {
+            wPtr[0] = 100.0f;
+            dPtr[0] = static_cast<float>(0.001 * 100.0);
+        } else if (f == N_FRAMES - 1) {
+            wPtr[0] = 100.0f;
+            dPtr[0] = static_cast<float>(5.0 * 100.0);
+        } else {
+            // Even frames: val=0.10, weight=0.1; Odd frames: val=0.20, weight=2.0
+            float w = (f % 2 == 0) ? 0.1f : 2.0f;
+            float v = (f % 2 == 0) ? 0.10f : 0.20f;
+            wPtr[0] = w;
+            dPtr[0] = v * w;
+        }
+
+        paths[f] = tmpDir + "/drizzle_" + std::to_string(f) + ".fits";
+        names[f] = "drizzle_" + std::to_string(f);
+        assert(fits.writeDrizzleImage(paths[f], dataImg, weightImg));
+    }
+
+    WorkspaceRegistry ws;
+    auto batch = std::make_shared<ImageBatch>(
+        N_FRAMES,
+        [paths](int idx) -> ImageVariant {
+            FitsIO r;
+            return r.readImage(paths[idx]);
+        },
+        names, paths);
+    for (int i = 0; i < N_FRAMES; ++i) batch->setFrameSelected(i, true);
+    ws.registerElement("drizzle_batch", batch);
+
+    StackingAlgorithm stacker;
+
+    // 1. Winsorized Sigma Rejection (2.5 sigma): must REJECT satellite trail, not clamp it into stack
+    {
+        std::map<std::string, std::string> cfg = {
+            {"input_name", "drizzle_batch"},
+            {"output_name", "stack_winsor"},
+            {"method", "average"},
+            {"rejection", "winsorized_sigma"},
+            {"sigma_low", "2.5"},
+            {"sigma_high", "2.5"},
+            {"quantile_low", "0.1"},
+            {"quantile_high", "0.1"},
+            {"stacking_mode", "full"}
+        };
+        stacker.execute(ws, cfg);
+        auto out = std::get<GrayscaleImagePtr>(ws.getElement("stack_winsor"));
+        double trailMean = 0.0, bgMean = 0.0;
+        for (int x = 1; x < W; ++x) {
+            trailMean += out->buffer()->pixel(x, TRAIL_Y);
+            bgMean += out->buffer()->pixel(x, TRAIL_Y - 4);
+        }
+        trailMean /= (W - 1);
+        bgMean /= (W - 1);
+        std::cout << "  [winsorized_sigma] trailMean=" << trailMean << " bgMean=" << bgMean << std::endl;
+        assert(std::abs(trailMean - BG) < 0.003 && "Winsorized sigma failed to reject satellite trail!");
+        assert(std::abs(trailMean - bgMean) < 0.003 && "Satellite trail residual left in winsorized stack!");
+    }
+
+    // 2. Standard Sigma Rejection (2.5 sigma)
+    {
+        std::map<std::string, std::string> cfg = {
+            {"input_name", "drizzle_batch"},
+            {"output_name", "stack_sigma"},
+            {"method", "average"},
+            {"rejection", "sigma"},
+            {"sigma_low", "2.5"},
+            {"sigma_high", "2.5"},
+            {"quantile_low", "0.1"},
+            {"quantile_high", "0.1"},
+            {"stacking_mode", "full"}
+        };
+        stacker.execute(ws, cfg);
+        auto out = std::get<GrayscaleImagePtr>(ws.getElement("stack_sigma"));
+        double trailMean = 0.0;
+        for (int x = 1; x < W; ++x) trailMean += out->buffer()->pixel(x, TRAIL_Y);
+        trailMean /= (W - 1);
+        std::cout << "  [sigma] trailMean=" << trailMean << std::endl;
+        assert(std::abs(trailMean - BG) < 0.003 && "Sigma rejection failed to reject satellite trail!");
+    }
+
+    // 3. Quantile Rejection: must keep weights aligned with sorted values AND reject satellite trail
+    {
+        std::map<std::string, std::string> cfg = {
+            {"input_name", "drizzle_batch"},
+            {"output_name", "stack_quantile"},
+            {"method", "average"},
+            {"rejection", "quantile"},
+            {"sigma_low", "2.5"},
+            {"sigma_high", "2.5"},
+            {"quantile_low", "0.1"},   // rejects floor(18*0.1)=1 lowest (frame 0)
+            {"quantile_high", "0.1"},  // rejects floor(18*0.1)=1 highest (frame 17)
+            {"stacking_mode", "full"}
+        };
+        stacker.execute(ws, cfg);
+        auto out = std::get<GrayscaleImagePtr>(ws.getElement("stack_quantile"));
+        double trailMean = 0.0;
+        for (int x = 1; x < W; ++x) trailMean += out->buffer()->pixel(x, TRAIL_Y);
+        trailMean /= (W - 1);
+        std::cout << "  [quantile] trailMean=" << trailMean << std::endl;
+        assert(std::abs(trailMean - BG) < 0.003 && "Quantile rejection failed to reject satellite trail!");
+
+        // Check pixel (0, 0): frames 1..16 survive (8 even with v=0.10,w=0.1 and 8 odd with v=0.20,w=2.0).
+        // Correct weighted average = (8*0.10*0.1 + 8*0.20*2.0) / (8*0.1 + 8*2.0) = 3.28 / 16.8 = 0.195238...
+        // If weights were NOT sorted with values, frame 0's weight=100.0 would pair with v=0.10, yielding ~0.11!
+        float p0 = out->buffer()->pixel(0, 0);
+        double expectedP0 = (8.0 * 0.10 * 0.1 + 8.0 * 0.20 * 2.0) / (8.0 * 0.1 + 8.0 * 2.0);
+        std::cout << "  [quantile] weighted pixel(0,0)=" << p0 << " (expected " << expectedP0 << ")" << std::endl;
+        assert(std::abs(p0 - expectedP0) < 1e-4 && "Quantile rejection desynchronized drizzle weights!");
+    }
+
+    QDir(QString::fromStdString(tmpDir)).removeRecursively();
+    std::cout << "[+] Drizzle Pixel Rejection Test PASSED." << std::endl << std::endl;
+}
+
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     blastro_test::installSilentMessageHandler();
@@ -459,6 +619,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testStackingMathematics);
     RUN_TEST(testCalibrationPipeline);
     RUN_TEST(testStackingReferenceSelectionAndFrameMetrics);
+    RUN_TEST(testDrizzlePixelRejection);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Calibration & Stacking Tests PASSED!" << std::endl;

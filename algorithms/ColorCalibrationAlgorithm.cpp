@@ -1531,11 +1531,17 @@ void ColorCalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
     };
 
     std::string inputName = getString("target", "");
+    if (inputName.empty()) {
+        inputName = getString("input_name", "");
+    }
     if (inputName.empty() || !workspace.contains(inputName)) {
         throw std::runtime_error("Color Calibration: Target image '" + inputName + "' not found in workspace.");
     }
 
     std::string mode = getString("mode", "automatic");
+    if (mode == "auto") mode = "automatic";
+    else if (mode == "pcc") mode = "photometric";
+    else if (mode == "spcc") mode = "spectral";
     std::string outputName = getString("output_name", inputName);
 
     WorkspaceElement elem = workspace.getElement(inputName);

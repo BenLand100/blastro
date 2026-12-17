@@ -718,10 +718,28 @@ void WorkspaceImageWindow::saveUndoState() {
     UndoState state;
     state.image = ImageOperations::cloneImageVariant(currentImage());
     m_undoStack.push_back(state);
-    if (m_undoStack.size() > m_maxUndoDepth) {
+    while (m_undoStack.size() > m_maxUndoDepth) {
         m_undoStack.erase(m_undoStack.begin());
     }
     m_redoStack.clear();
+    emit undoRedoStateChanged();
+}
+
+void WorkspaceImageWindow::rollbackUndoState(bool restoreImage) {
+    if (m_undoStack.empty()) return;
+    UndoState lastState = m_undoStack.back();
+    m_undoStack.pop_back();
+    if (restoreImage) {
+        WorkspaceElement elem;
+        if (std::holds_alternative<GrayscaleImagePtr>(lastState.image)) {
+            elem = std::get<GrayscaleImagePtr>(lastState.image);
+        } else if (std::holds_alternative<RGBImagePtr>(lastState.image)) {
+            elem = std::get<RGBImagePtr>(lastState.image);
+        }
+        if (std::holds_alternative<GrayscaleImagePtr>(elem) || std::holds_alternative<RGBImagePtr>(elem)) {
+            setElement(elem, true);
+        }
+    }
     emit undoRedoStateChanged();
 }
 
@@ -737,6 +755,9 @@ void WorkspaceImageWindow::undo() {
     UndoState redoState;
     redoState.image = ImageOperations::cloneImageVariant(currentImage());
     m_redoStack.push_back(redoState);
+    while (m_redoStack.size() > m_maxUndoDepth) {
+        m_redoStack.erase(m_redoStack.begin());
+    }
 
     UndoState undoState = m_undoStack.back();
     m_undoStack.pop_back();
@@ -758,6 +779,9 @@ void WorkspaceImageWindow::redo() {
     UndoState undoState;
     undoState.image = ImageOperations::cloneImageVariant(currentImage());
     m_undoStack.push_back(undoState);
+    while (m_undoStack.size() > m_maxUndoDepth) {
+        m_undoStack.erase(m_undoStack.begin());
+    }
 
     UndoState redoState = m_redoStack.back();
     m_redoStack.pop_back();

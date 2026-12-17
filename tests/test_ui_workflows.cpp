@@ -444,6 +444,120 @@ int main(int argc, char** argv) {
         std::cout << "PASSED" << std::endl;
     }
 
+    // 3. Composable `steps` Pipeline Test (load -> if -> foreach -> algorithm+preset -> save)
+    {
+        std::cout << "Running composable `steps` pipeline workflow (presets + if + foreach + algorithm + save)... " << std::flush;
+        QString stepsDir = QString::fromStdString((tmpRoot / "steps_test").string());
+        QString stepsOutDir = QString::fromStdString((tmpRoot / "steps_out").string());
+        QDir().mkpath(stepsDir);
+
+        // Write synthetic linear grayscale FITS
+        auto synth = std::make_shared<GrayscaleImage>(64, 64);
+        float* ptr = synth->buffer()->data();
+        for (int y = 0; y < 64; ++y) {
+            for (int x = 0; x < 64; ++x) {
+                ptr[y * 64 + x] = 0.02f + 0.0005f * x + 0.0003f * y;
+            }
+        }
+        QString inFits = QDir(stepsDir).filePath("input.fits");
+        writeFitsFrame(inFits.toStdString(), synth, "Light", 60.0, "L");
+
+        // Write portable preset pack
+        QJsonObject presetPack;
+        presetPack["schema_version"] = 1;
+        presetPack["format"] = "blastro_presets";
+        presetPack["presets"] = QJsonArray{
+            QJsonObject{
+                {"target_type", "algorithm"},
+                {"target_id", "Stretching"},
+                {"name", "Gentle Auto"},
+                {"params", QJsonObject{{"mode", "autostretch"}, {"level", "1"}}}
+            }
+        };
+        QString presetsPath = QDir(stepsDir).filePath("test.blpresets.json");
+        {
+            QFile pf(presetsPath);
+            assert(pf.open(QIODevice::WriteOnly));
+            pf.write(QJsonDocument(presetPack).toJson(QJsonDocument::Indented));
+        }
+
+        // Write composable steps workflow JSON
+        QJsonObject spec;
+        spec["name"] = "Composable Steps Pipeline Test";
+        spec["output_dir"] = stepsOutDir;
+        spec["presets_file"] = presetsPath;
+        spec["steps"] = QJsonArray{
+            QJsonObject{{"type", "load"}, {"path", inFits}, {"name", "raw_img"}},
+            QJsonObject{
+                {"type", "if"},
+                {"condition", "is_gray:raw_img"},
+                {"then", QJsonArray{
+                    QJsonObject{
+                        {"type", "algorithm"},
+                        {"name", "BackgroundExtraction"},
+                        {"input", "raw_img"},
+                        {"output", "bge_img"},
+                        {"params", QJsonObject{{"method", "Polynomial"}, {"order", 1}, {"grid_size", 4}}}
+                    }
+                }}
+            },
+            QJsonObject{
+                {"type", "foreach"},
+                {"items", QJsonArray{"bge_img"}},
+                {"var", "cur"},
+                {"steps", QJsonArray{
+                    QJsonObject{
+                        {"type", "algorithm"},
+                        {"name", "Stretching"},
+                        {"preset", "Gentle Auto"},
+                        {"input", "${cur}"},
+                        {"output", "${cur}_stretched"}
+                    },
+                    QJsonObject{
+                        {"type", "save"},
+                        {"input", "${cur}_stretched"},
+                        {"path", "${output_dir}/${cur}_stretched.fits"}
+                    },
+                    QJsonObject{
+                        {"type", "save"},
+                        {"input", "${cur}_stretched"},
+                        {"path", "${output_dir}/${cur}_stretched.png"}
+                    }
+                }}
+            }
+        };
+
+        QString stepsJsonPath = QDir(stepsDir).filePath("steps_workflow.json");
+        {
+            QFile sf(stepsJsonPath);
+            assert(sf.open(QIODevice::WriteOnly));
+            sf.write(QJsonDocument(spec).toJson(QJsonDocument::Indented));
+        }
+
+        QProcess proc;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("QT_QPA_PLATFORM", "offscreen");
+        proc.setProcessEnvironment(env);
+        proc.setProcessChannelMode(QProcess::MergedChannels);
+        proc.start(blastroBin, QStringList{"--no-restore", "--run-workflow", stepsJsonPath, "--exit"});
+        assert(proc.waitForStarted(10000));
+        bool ok = proc.waitForFinished(120000);
+        if (!ok || proc.exitCode() != 0) {
+            std::cerr << "Composable workflow output:\n" << proc.readAllStandardOutput().toStdString() << std::endl;
+        }
+        assert(ok && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0);
+
+        QString procDir = QDir(stepsOutDir).filePath("process");
+        assert(QFile::exists(QDir(procDir).filePath("bge_img_stretched.fits")));
+        assert(QFile::exists(QDir(procDir).filePath("bge_img_stretched.png")));
+        QFile repFile(QDir(procDir).filePath("workflow_report.json"));
+        assert(repFile.open(QIODevice::ReadOnly));
+        QJsonObject rep = QJsonDocument::fromJson(repFile.readAll()).object();
+        assert(rep["status"].toString() == "success");
+        assert(rep["steps"].toArray().size() >= 5);
+        std::cout << "PASSED" << std::endl;
+    }
+
     std::filesystem::remove_all(tmpRoot, ec);
 
     std::cout << "========================================" << std::endl;

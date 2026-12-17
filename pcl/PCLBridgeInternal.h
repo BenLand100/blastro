@@ -139,6 +139,9 @@ extern std::unordered_map<control_handle, api_handle> g_widgetToClient;
 extern std::unordered_map<process_handle,
                           std::unordered_map<ParameterKey, ParameterValue>>
     g_processParameters;
+extern std::unordered_map<meta_parameter_handle, std::string> g_paramHandleToId;
+extern std::unordered_map<std::string, meta_parameter_handle> g_paramIdToHandle;
+extern std::unordered_map<std::string, process_handle> g_interfaceActiveProcess;
 extern PCLImageMock *g_activeImage;
 extern PCLBridge *g_pclBridgeInstance;
 extern QString g_activeExecutingProcessId;

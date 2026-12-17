@@ -106,6 +106,21 @@ public:
     static RGBImagePtr stretchCurvesHSL(RGBImagePtr src,
                                         const std::vector<float>& lut,
                                         bool stretchSaturation);
+
+    // Computes automated Histogram Transformation parameters (blackpoint, whitepoint, midpoint)
+    // matching the ImageView live autostretch algorithm (level: 0=soft, 1=medium, 2=strong).
+    static void computeAutoStretchParams(const GrayscaleImagePtr& src,
+                                         int level,
+                                         double& outBp,
+                                         double& outWp,
+                                         double& outMp);
+
+    static void computeAutoStretchParamsRGB(const RGBImagePtr& src,
+                                            int level,
+                                            bool linked,
+                                            std::array<double, 3>& outBp,
+                                            std::array<double, 3>& outWp,
+                                            std::array<double, 3>& outMp);
 };
 
 } // namespace blastro

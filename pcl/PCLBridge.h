@@ -21,7 +21,9 @@
 #include <QObject>
 #include <QString>
 #include <pcl/api/APIDefs.h>
+#include <map>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 #include "core/ImageBuffer.h"
@@ -134,6 +136,15 @@ public:
 
     // Execute a registered process instance by ID on a set of BLastro image buffers
     bool executeProcessInstance(const QString& processId, void* hProcess, std::vector<ImageBufferPtr>& buffers);
+
+    // Execute a registered process by ID with an explicit parameter map (e.g. from a preset or WorkflowRunner)
+    bool executeProcessWithParameters(const QString& processId,
+                                      const std::map<std::string, std::string>& params,
+                                      std::vector<ImageBufferPtr>& buffers);
+
+    // Capture/apply registered PCL parameter values for a process interface's active instance
+    std::map<std::string, std::string> captureProcessParameters(const QString& processId) const;
+    bool applyProcessParameters(const QString& processId, const std::map<std::string, std::string>& params);
 
     // Launch a process interface in a host-provided parent widget/dialog
     bool launchInterface(const QString& processId, QWidget* parentWindow);

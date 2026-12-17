@@ -25,7 +25,11 @@
 #include "ui/StretchingDialog.h"
 #include "core/Logger.h"
 #include "core/Preferences.h"
+#include "core/PresetRegistry.h"
+#include "algorithms/Algorithm.h"
+#include "pcl/PCLBridge.h"
 #include "io/FitsIO.h"
+#include "io/XisfIO.h"
 #include "io/QtImageIO.h"
 
 #include <QDir>
@@ -144,12 +148,21 @@ bool WorkflowRunner::startFromJson(const QJsonObject& spec, const QString& baseD
     m_currentMasterIdx = 0;
     m_waitingForColorCalib = false;
     m_masterReports = QJsonArray();
+    m_stepsMode = false;
+    m_stepQueue.clear();
+    m_vars.clear();
+    m_listVars.clear();
+    m_pendingPpwOutputVar.clear();
+    m_waitingForStepAlgo = false;
+    m_stepReports = QJsonArray();
 
     m_workflowName = spec.value("name").toString("Automated Workflow");
-    m_mode = spec.value("mode").toString("osc").toLower().trimmed();
-    if (m_mode != "osc" && m_mode != "mono") {
-        completeWorkflow(false, QString("Unsupported workflow mode '%1' (expected 'osc' or 'mono').").arg(m_mode));
-        return false;
+
+    // Optional portable preset pack to load into Project scope before running
+    if (spec.contains("presets_file") && spec["presets_file"].isString()) {
+        QString pf = resolvePath(spec["presets_file"].toString());
+        int n = PresetRegistry::instance().importPresetsFromFile(pf, PresetScope::Project, true, false);
+        Logger::info("Workflow", QString("Loaded %1 preset(s) from %2").arg(n).arg(pf));
     }
 
     QString rawOutDir = spec.value("output_dir").toString();
@@ -159,8 +172,6 @@ bool WorkflowRunner::startFromJson(const QJsonObject& spec, const QString& baseD
     QString baseOutDir = resolvePath(rawOutDir);
     QDir().mkpath(baseOutDir);
 
-    // Direct PPW's working directory to baseOutDir ({workdir}), and resolve the process/cache
-    // directory using the optional workflow "process_dir" template or Preferences (default "{workdir}/process").
     QDir::setCurrent(baseOutDir);
     if (spec.contains("process_dir") && spec["process_dir"].isString() && !spec["process_dir"].toString().trimmed().isEmpty()) {
         Preferences::instance().setProcessFolderName(spec["process_dir"].toString().trimmed().toStdString());
@@ -169,6 +180,59 @@ bool WorkflowRunner::startFromJson(const QJsonObject& spec, const QString& baseD
 
     m_outputDir = QString::fromStdString(Preferences::instance().resolveProcessDir(baseOutDir.toStdString()));
     QDir().mkpath(m_outputDir);
+
+    // Connect completion signals (unique connections so re-runs don't duplicate)
+    PreprocessingWizardDialog* ppw = m_mainWindow->m_ppwDlg;
+    connect(ppw, &PreprocessingWizardDialog::stage1Finished,
+            this, &WorkflowRunner::onPpwStage1Finished, Qt::UniqueConnection);
+    connect(ppw, &PreprocessingWizardDialog::stage2Finished,
+            this, &WorkflowRunner::onPpwStage2Finished, Qt::UniqueConnection);
+    connect(m_mainWindow, &MainWindow::algorithmRunFinished,
+            this, &WorkflowRunner::onAlgorithmRunFinished, Qt::UniqueConnection);
+
+    // ─── Composable `steps` Pipeline Mode ────────────────────────────────────
+    if (spec.contains("steps") && spec["steps"].isArray()) {
+        m_stepsMode = true;
+        m_mode = spec.value("mode").toString("steps").toLower().trimmed();
+        m_outPrefix = spec.value("out_prefix").toString().trimmed();
+
+        m_vars["output_dir"] = m_outputDir;
+        m_vars["workdir"]    = baseOutDir;
+        m_vars["base_dir"]   = m_baseDir;
+        m_vars["mode"]       = m_mode;
+
+        if (spec.contains("vars") && spec["vars"].isObject()) {
+            QJsonObject vObj = spec["vars"].toObject();
+            for (auto it = vObj.begin(); it != vObj.end(); ++it) {
+                if (it.value().isArray()) {
+                    QStringList lst;
+                    for (const auto& elem : it.value().toArray()) lst << elem.toString();
+                    m_listVars[it.key()] = lst;
+                } else {
+                    m_vars[it.key()] = it.value().toVariant().toString();
+                }
+            }
+        }
+
+        QJsonArray stepsArr = spec["steps"].toArray();
+        for (const auto& s : stepsArr) {
+            if (s.isObject()) {
+                m_stepQueue.push_back(s.toObject());
+            }
+        }
+
+        Logger::info("Workflow", QString("Starting composable pipeline '%1' (%2 top-level step(s), output_dir=%3)")
+                     .arg(m_workflowName).arg(m_stepQueue.size()).arg(m_outputDir));
+        QTimer::singleShot(0, this, &WorkflowRunner::executeNextStep);
+        return true;
+    }
+
+    // ─── Legacy PPW + post_steps Mode ────────────────────────────────────────
+    m_mode = spec.value("mode").toString("osc").toLower().trimmed();
+    if (m_mode != "osc" && m_mode != "mono") {
+        completeWorkflow(false, QString("Unsupported workflow mode '%1' (expected 'osc' or 'mono').").arg(m_mode));
+        return false;
+    }
 
     // Parse post_steps with mode-aware defaults
     QJsonObject post = spec.value("post_steps").toObject();
@@ -188,7 +252,6 @@ bool WorkflowRunner::startFromJson(const QJsonObject& spec, const QString& baseD
 
     // Open the real PreprocessingWizardDialog in the MDI workspace
     m_mainWindow->onOpenPpw();
-    PreprocessingWizardDialog* ppw = m_mainWindow->m_ppwDlg;
     ppw->setAutomatedMode(true);
     ppw->clearFiles();
 
@@ -231,14 +294,6 @@ bool WorkflowRunner::startFromJson(const QJsonObject& spec, const QString& baseD
     ppwState["open_light_masters"] = true;
     ppw->restoreControlState(ppwState);
 
-    // Connect PPW completion signals (unique connections so re-runs don't duplicate)
-    connect(ppw, &PreprocessingWizardDialog::stage1Finished,
-            this, &WorkflowRunner::onPpwStage1Finished, Qt::UniqueConnection);
-    connect(ppw, &PreprocessingWizardDialog::stage2Finished,
-            this, &WorkflowRunner::onPpwStage2Finished, Qt::UniqueConnection);
-    connect(m_mainWindow, &MainWindow::algorithmRunFinished,
-            this, &WorkflowRunner::onAlgorithmRunFinished, Qt::UniqueConnection);
-
     // Kick off Stage 1 (Calibration, Star Finding & Registration)
     Logger::info("Workflow", "Launching PPW Stage 1 (Calibration & Registration)...");
     QTimer::singleShot(0, ppw, &PreprocessingWizardDialog::startStage1);
@@ -273,6 +328,17 @@ void WorkflowRunner::onPpwStage2Finished(bool success, const QString& errorMsg, 
     Logger::info("Workflow", QString("PPW Stage 2 succeeded. Produced %1 light master(s): %2")
                  .arg(lightMasterNames.size())
                  .arg(lightMasterNames.join(", ")));
+
+    if (m_stepsMode) {
+        QString outVar = m_pendingPpwOutputVar.isEmpty() ? "masters" : m_pendingPpwOutputVar;
+        m_listVars[outVar] = lightMasterNames;
+        if (!lightMasterNames.isEmpty()) {
+            m_vars[outVar + "_first"] = lightMasterNames.first();
+        }
+        m_pendingPpwOutputVar.clear();
+        QTimer::singleShot(50, this, &WorkflowRunner::executeNextStep);
+        return;
+    }
 
     m_mastersQueue = lightMasterNames;
     m_currentMasterIdx = 0;
@@ -342,7 +408,26 @@ void WorkflowRunner::processNextMaster() {
 }
 
 void WorkflowRunner::onAlgorithmRunFinished(const QString& algoName, bool success, const QString& errorMsg) {
-    if (!m_active || !m_waitingForColorCalib) return;
+    if (!m_active) return;
+
+    if (m_stepsMode && m_waitingForStepAlgo) {
+        m_waitingForStepAlgo = false;
+        QJsonObject rep;
+        rep["type"] = "algorithm";
+        rep["name"] = algoName;
+        rep["status"] = success ? "success" : "failed";
+        if (!errorMsg.isEmpty()) rep["error"] = errorMsg;
+        m_stepReports.append(rep);
+
+        if (!success) {
+            completeWorkflow(false, QString("Pipeline algorithm step '%1' failed: %2").arg(algoName, errorMsg));
+            return;
+        }
+        QTimer::singleShot(20, this, &WorkflowRunner::executeNextStep);
+        return;
+    }
+
+    if (!m_waitingForColorCalib) return;
 
     m_waitingForColorCalib = false;
     if (!success) {
@@ -505,6 +590,9 @@ void WorkflowRunner::writeReport(bool success, const QString& message) {
     report["message"] = message;
     report["elapsed_seconds"] = m_timer.isValid() ? (m_timer.elapsed() / 1000.0) : 0.0;
     report["masters"] = m_masterReports;
+    if (m_stepsMode) {
+        report["steps"] = m_stepReports;
+    }
 
     QString reportPath = QDir(m_outputDir).filePath("workflow_report.json");
     QFile f(reportPath);
@@ -541,6 +629,465 @@ void WorkflowRunner::completeWorkflow(bool success, const QString& message) {
     }
 
     emit finished(success, message);
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Composable `steps` Pipeline Engine
+// ═════════════════════════════════════════════════════════════════════════════
+
+QString WorkflowRunner::substituteVars(const QString& text) const {
+    QString out = text;
+    for (auto it = m_vars.begin(); it != m_vars.end(); ++it) {
+        out.replace("${" + it.key() + "}", it.value());
+    }
+    return out;
+}
+
+QJsonObject WorkflowRunner::substituteVarsInObject(const QJsonObject& obj) const {
+    QJsonObject res;
+    for (auto it = obj.begin(); it != obj.end(); ++it) {
+        if (it.value().isString()) {
+            res[it.key()] = substituteVars(it.value().toString());
+        } else if (it.value().isObject()) {
+            res[it.key()] = substituteVarsInObject(it.value().toObject());
+        } else if (it.value().isArray()) {
+            QJsonArray arr;
+            for (const auto& v : it.value().toArray()) {
+                if (v.isString()) arr.append(substituteVars(v.toString()));
+                else if (v.isObject()) arr.append(substituteVarsInObject(v.toObject()));
+                else arr.append(v);
+            }
+            res[it.key()] = arr;
+        } else {
+            res[it.key()] = it.value();
+        }
+    }
+    return res;
+}
+
+bool WorkflowRunner::evaluateCondition(const QString& rawCond) const {
+    QString cond = substituteVars(rawCond).trimmed();
+    bool negate = false;
+    if (cond.startsWith("!")) {
+        negate = true;
+        cond = cond.mid(1).trimmed();
+    }
+
+    bool result = false;
+    if (cond.startsWith("is_rgb:")) {
+        std::string target = cond.mid(7).trimmed().toStdString();
+        if (m_mainWindow->m_workspace.contains(target)) {
+            result = std::holds_alternative<RGBImagePtr>(m_mainWindow->m_workspace.getElement(target));
+        }
+    } else if (cond.startsWith("is_gray:")) {
+        std::string target = cond.mid(8).trimmed().toStdString();
+        if (m_mainWindow->m_workspace.contains(target)) {
+            result = std::holds_alternative<GrayscaleImagePtr>(m_mainWindow->m_workspace.getElement(target));
+        }
+    } else if (cond.startsWith("exists:")) {
+        std::string target = cond.mid(7).trimmed().toStdString();
+        result = m_mainWindow->m_workspace.contains(target);
+    } else if (cond.startsWith("has_wcs:")) {
+        std::string target = cond.mid(8).trimmed().toStdString();
+        if (m_mainWindow->m_workspace.contains(target)) {
+            auto elem = m_mainWindow->m_workspace.getElement(target);
+            if (std::holds_alternative<RGBImagePtr>(elem)) {
+                result = std::get<RGBImagePtr>(elem)->metadata().wcsSolved;
+            } else if (std::holds_alternative<GrayscaleImagePtr>(elem)) {
+                result = std::get<GrayscaleImagePtr>(elem)->metadata().wcsSolved;
+            }
+        }
+    } else if (cond.contains("==")) {
+        auto parts = cond.split("==");
+        if (parts.size() == 2) {
+            result = (parts[0].trimmed() == parts[1].trimmed());
+        }
+    } else if (cond.contains("!=")) {
+        auto parts = cond.split("!=");
+        if (parts.size() == 2) {
+            result = (parts[0].trimmed() != parts[1].trimmed());
+        }
+    } else {
+        result = (!cond.isEmpty() && cond != "false" && cond != "0");
+    }
+
+    return negate ? !result : result;
+}
+
+void WorkflowRunner::executeNextStep() {
+    if (!m_active) return;
+
+    if (m_stepQueue.empty()) {
+        completeWorkflow(true, QString("Composable workflow '%1' completed successfully (%2 step(s)).")
+                         .arg(m_workflowName).arg(m_stepReports.size()));
+        return;
+    }
+
+    QJsonObject step = m_stepQueue.front();
+    m_stepQueue.pop_front();
+
+    QString type = step.value("type").toString().toLower().trimmed();
+    Logger::info("Workflow", QString("Executing pipeline step: type='%1'").arg(type));
+
+    // Internal synthetic step used by `foreach` to set loop variable before running body
+    if (type == "__set_var__") {
+        m_vars[step.value("var").toString()] = step.value("value").toString();
+        QTimer::singleShot(0, this, &WorkflowRunner::executeNextStep);
+        return;
+    }
+
+    bool asyncStarted = false;
+    if (type == "load") {
+        if (!executeLoadStep(step)) return;
+    } else if (type == "save") {
+        if (!executeSaveStep(step)) return;
+    } else if (type == "ppw") {
+        if (!executePpwStep(step)) return;
+        asyncStarted = true;
+    } else if (type == "algorithm") {
+        if (!executeAlgorithmStep(step)) return;
+        asyncStarted = true;
+    } else if (type == "pcl") {
+        if (!executePclStep(step)) return;
+    } else if (type == "foreach") {
+        if (!executeForeachStep(step)) return;
+    } else if (type == "if") {
+        if (!executeIfStep(step)) return;
+    } else {
+        completeWorkflow(false, QString("Unknown pipeline step type: '%1'").arg(type));
+        return;
+    }
+
+    if (!asyncStarted && m_active) {
+        QTimer::singleShot(0, this, &WorkflowRunner::executeNextStep);
+    }
+}
+
+bool WorkflowRunner::executeLoadStep(const QJsonObject& rawStep) {
+    QJsonObject step = substituteVarsInObject(rawStep);
+    QString path = resolvePath(step.value("path").toString());
+    QString name = step.value("name").toString().trimmed();
+    if (path.isEmpty()) {
+        completeWorkflow(false, "Load step missing 'path'.");
+        return false;
+    }
+    if (name.isEmpty()) {
+        name = QFileInfo(path).completeBaseName();
+    }
+
+    m_mainWindow->loadImageDirectly(path, name);
+    if (!m_mainWindow->m_workspace.contains(name.toStdString())) {
+        completeWorkflow(false, QString("Load step failed to load '%1' as '%2'.").arg(path, name));
+        return false;
+    }
+
+    QJsonObject rep;
+    rep["type"] = "load";
+    rep["path"] = path;
+    rep["name"] = name;
+    rep["status"] = "success";
+    m_stepReports.append(rep);
+    return true;
+}
+
+bool WorkflowRunner::executeSaveStep(const QJsonObject& rawStep) {
+    QJsonObject step = substituteVarsInObject(rawStep);
+    QString inputName = step.value("input").toString().trimmed();
+    if (inputName.isEmpty()) inputName = step.value("target").toString().trimmed();
+    QString path = resolvePath(step.value("path").toString());
+    QString format = step.value("format").toString().toLower().trimmed();
+
+    if (path.isEmpty()) {
+        completeWorkflow(false, "Save step missing 'path'.");
+        return false;
+    }
+    QDir().mkpath(QFileInfo(path).absolutePath());
+
+    QJsonObject rep;
+    rep["type"] = "save";
+    rep["input"] = inputName;
+    rep["path"] = path;
+
+    if (format == "screenshot") {
+        QPixmap pix = m_mainWindow->grab();
+        if (!pix.save(path, "PNG")) {
+            completeWorkflow(false, QString("Save step failed to write screenshot: %1").arg(path));
+            return false;
+        }
+        rep["status"] = "success";
+        m_stepReports.append(rep);
+        return true;
+    }
+
+    if (inputName.isEmpty() || !m_mainWindow->m_workspace.contains(inputName.toStdString())) {
+        completeWorkflow(false, QString("Save step input '%1' not found in workspace.").arg(inputName));
+        return false;
+    }
+
+    WorkspaceElement elem = m_mainWindow->m_workspace.getElement(inputName.toStdString());
+    ImageVariant img;
+    if (std::holds_alternative<GrayscaleImagePtr>(elem)) {
+        auto g = std::get<GrayscaleImagePtr>(elem);
+        img = g;
+        rep["stats"] = statsToJson(computeBufferStats(g->buffer()));
+    } else if (std::holds_alternative<RGBImagePtr>(elem)) {
+        auto rgb = std::get<RGBImagePtr>(elem);
+        img = rgb;
+        QJsonObject ch;
+        ch["R"] = statsToJson(computeBufferStats(rgb->r()->buffer()));
+        ch["G"] = statsToJson(computeBufferStats(rgb->g()->buffer()));
+        ch["B"] = statsToJson(computeBufferStats(rgb->b()->buffer()));
+        rep["stats"] = ch;
+    } else {
+        completeWorkflow(false, QString("Save step cannot save non-image element '%1'.").arg(inputName));
+        return false;
+    }
+
+    QString ext = QFileInfo(path).suffix().toLower();
+    bool ok = false;
+    if (format == "fits" || ext == "fits" || ext == "fit" || ext == "fts") {
+        FitsIO fits;
+        ok = fits.writeImage(path.toStdString(), img);
+    } else if (format == "xisf" || ext == "xisf") {
+        XisfIO xisf;
+        ok = xisf.writeImage(path.toStdString(), img);
+    } else {
+        QtImageIO qtio;
+        ok = qtio.writeImage(path.toStdString(), img);
+    }
+
+    if (!ok) {
+        completeWorkflow(false, QString("Save step failed to write '%1'.").arg(path));
+        return false;
+    }
+
+    rep["status"] = "success";
+    m_stepReports.append(rep);
+    m_masterReports.append(rep);
+    return true;
+}
+
+bool WorkflowRunner::executePpwStep(const QJsonObject& rawStep) {
+    QJsonObject step = substituteVarsInObject(rawStep);
+    m_pendingPpwOutputVar = step.value("outputs").toString("masters").trimmed();
+
+    m_mainWindow->onOpenPpw();
+    PreprocessingWizardDialog* ppw = m_mainWindow->m_ppwDlg;
+    ppw->setAutomatedMode(true);
+    ppw->clearFiles();
+
+    for (const QJsonValue& v : step.value("input_dirs").toArray()) {
+        ppw->addInputDirectory(resolvePath(v.toString()));
+    }
+    QStringList files;
+    for (const QJsonValue& v : step.value("input_files").toArray()) {
+        files << resolvePath(v.toString());
+    }
+    if (!files.isEmpty()) {
+        ppw->addInputFiles(files);
+    }
+
+    QJsonObject ppwState = ppw->serializeControlState();
+    // Apply optional named PPW preset
+    QString presetName = step.value("preset").toString().trimmed();
+    if (!presetName.isEmpty()) {
+        auto entry = PresetRegistry::instance().findPreset("ppw", "PPW", presetName.toStdString());
+        if (entry && !entry->state.isEmpty()) {
+            for (auto it = entry->state.begin(); it != entry->state.end(); ++it) {
+                ppwState[it.key()] = it.value();
+            }
+        } else {
+            Logger::warning("Workflow", QString("PPW preset '%1' not found; using defaults.").arg(presetName));
+        }
+    }
+
+    // Apply inline options overrides
+    QJsonObject opts = step.contains("options") ? step.value("options").toObject() : step.value("ppw").toObject();
+    for (auto it = opts.begin(); it != opts.end(); ++it) {
+        ppwState[it.key()] = it.value();
+    }
+    ppwState["open_light_masters"] = true;
+    ppw->restoreControlState(ppwState);
+
+    QTimer::singleShot(0, ppw, &PreprocessingWizardDialog::startStage1);
+    return true;
+}
+
+bool WorkflowRunner::executeAlgorithmStep(const QJsonObject& rawStep) {
+    QJsonObject step = substituteVarsInObject(rawStep);
+    QString algoName = step.value("name").toString().trimmed();
+    if (algoName.isEmpty()) {
+        completeWorkflow(false, "Algorithm step missing 'name'.");
+        return false;
+    }
+
+    std::string algStr = algoName.toStdString();
+    ParameterSchema schema = Algorithm::schemaForName(algStr);
+    std::map<std::string, std::string> cfg = schema.defaultValues(false);
+
+    // 1. Overlay named preset if specified
+    QString presetName = step.value("preset").toString().trimmed();
+    if (!presetName.isEmpty()) {
+        auto entry = PresetRegistry::instance().findPreset("algorithm", algStr, presetName.toStdString());
+        if (!entry) {
+            completeWorkflow(false, QString("Algorithm '%1' preset '%2' not found.").arg(algoName, presetName));
+            return false;
+        }
+        for (const auto& kv : entry->params) {
+            cfg[kv.first] = kv.second;
+        }
+    }
+
+    // 2. Overlay inline params
+    QJsonObject paramsObj = step.value("params").toObject();
+    for (auto it = paramsObj.begin(); it != paramsObj.end(); ++it) {
+        if (it.value().isBool()) {
+            cfg[it.key().toStdString()] = it.value().toBool() ? "true" : "false";
+        } else if (it.value().isDouble()) {
+            cfg[it.key().toStdString()] = QString::number(it.value().toDouble(), 'g', 12).toStdString();
+        } else {
+            cfg[it.key().toStdString()] = it.value().toString().toStdString();
+        }
+    }
+
+    // Convenience top-level input/output shorthands
+    if (step.contains("input") && !step["input"].toString().isEmpty()) {
+        std::string inStr = step["input"].toString().toStdString();
+        if (cfg.count("input_name") == 0) cfg["input_name"] = inStr;
+        if (cfg.count("target") == 0) cfg["target"] = inStr;
+    }
+    if (step.contains("output") && !step["output"].toString().isEmpty()) {
+        cfg["output_name"] = step["output"].toString().toStdString();
+    }
+
+    std::string valErr;
+    if (!schema.validate(cfg, &valErr)) {
+        completeWorkflow(false, QString("Algorithm '%1' parameter validation failed: %2")
+                         .arg(algoName, QString::fromStdString(valErr)));
+        return false;
+    }
+
+    m_waitingForStepAlgo = true;
+    m_mainWindow->executeAlgorithmSlot(algStr, cfg);
+    return true;
+}
+
+bool WorkflowRunner::executePclStep(const QJsonObject& rawStep) {
+    QJsonObject step = substituteVarsInObject(rawStep);
+    QString procId = step.value("process").toString().trimmed();
+    QString target = step.value("target").toString().trimmed();
+    if (target.isEmpty()) target = step.value("input").toString().trimmed();
+
+    if (procId.isEmpty() || target.isEmpty()) {
+        completeWorkflow(false, "PCL step requires 'process' and 'target' (or 'input').");
+        return false;
+    }
+    if (!m_mainWindow->m_pclBridge || !m_mainWindow->m_pclBridge->isProcessRegistered(procId)) {
+        completeWorkflow(false, QString("PCL process '%1' is not loaded/registered.").arg(procId));
+        return false;
+    }
+    if (!m_mainWindow->m_workspace.contains(target.toStdString())) {
+        completeWorkflow(false, QString("PCL target '%1' not found in workspace.").arg(target));
+        return false;
+    }
+
+    std::map<std::string, std::string> params;
+    QString presetName = step.value("preset").toString().trimmed();
+    if (!presetName.isEmpty()) {
+        auto entry = PresetRegistry::instance().findPreset("pcl", procId.toStdString(), presetName.toStdString());
+        if (entry) params = entry->params;
+    }
+    QJsonObject pObj = step.value("params").toObject();
+    for (auto it = pObj.begin(); it != pObj.end(); ++it) {
+        params[it.key().toStdString()] = it.value().toVariant().toString().toStdString();
+    }
+
+    WorkspaceElement elem = m_mainWindow->m_workspace.getElement(target.toStdString());
+    std::vector<ImageBufferPtr> buffers;
+    if (std::holds_alternative<GrayscaleImagePtr>(elem)) {
+        buffers.push_back(std::get<GrayscaleImagePtr>(elem)->buffer());
+    } else if (std::holds_alternative<RGBImagePtr>(elem)) {
+        auto rgb = std::get<RGBImagePtr>(elem);
+        buffers.push_back(rgb->r()->buffer());
+        buffers.push_back(rgb->g()->buffer());
+        buffers.push_back(rgb->b()->buffer());
+    } else {
+        completeWorkflow(false, QString("PCL target '%1' is not an image.").arg(target));
+        return false;
+    }
+
+    if (auto* win = m_mainWindow->m_workspaceArea->getImageWindow(target)) {
+        win->saveUndoState();
+    }
+
+    bool ok = m_mainWindow->m_pclBridge->executeProcessWithParameters(procId, params, buffers);
+    if (!ok) {
+        completeWorkflow(false, QString("PCL process '%1' execution failed on '%2'.").arg(procId, target));
+        return false;
+    }
+    if (auto* win = m_mainWindow->m_workspaceArea->getImageWindow(target)) {
+        win->notifyImageUpdated();
+    }
+
+    QJsonObject rep;
+    rep["type"] = "pcl";
+    rep["process"] = procId;
+    rep["target"] = target;
+    rep["status"] = "success";
+    m_stepReports.append(rep);
+    return true;
+}
+
+bool WorkflowRunner::executeForeachStep(const QJsonObject& step) {
+    QString varName = step.value("var").toString("item").trimmed();
+    QJsonArray body = step.value("steps").toArray();
+    if (body.isEmpty()) return true;
+
+    QStringList items;
+    if (step.value("items").isArray()) {
+        for (const auto& v : step.value("items").toArray()) {
+            items << substituteVars(v.toString());
+        }
+    } else if (step.value("items").isString()) {
+        QString src = step.value("items").toString().trimmed();
+        if (src == "workspace") {
+            for (const auto& n : m_mainWindow->m_workspace.elementNames()) {
+                items << QString::fromStdString(n);
+            }
+        } else if (src.startsWith("${") && src.endsWith("}")) {
+            QString key = src.mid(2, src.size() - 3);
+            items = m_listVars.value(key);
+        } else if (m_listVars.contains(src)) {
+            items = m_listVars.value(src);
+        }
+    }
+
+    // Push expanded iterations in reverse order onto the front of m_stepQueue
+    for (int i = items.size() - 1; i >= 0; --i) {
+        for (int s = body.size() - 1; s >= 0; --s) {
+            if (body[s].isObject()) {
+                m_stepQueue.push_front(body[s].toObject());
+            }
+        }
+        QJsonObject setVar;
+        setVar["type"] = "__set_var__";
+        setVar["var"] = varName;
+        setVar["value"] = items[i];
+        m_stepQueue.push_front(setVar);
+    }
+    return true;
+}
+
+bool WorkflowRunner::executeIfStep(const QJsonObject& step) {
+    QString cond = step.value("condition").toString();
+    bool pass = evaluateCondition(cond);
+    QJsonArray branch = pass ? step.value("then").toArray() : step.value("else").toArray();
+    for (int i = branch.size() - 1; i >= 0; --i) {
+        if (branch[i].isObject()) {
+            m_stepQueue.push_front(branch[i].toObject());
+        }
+    }
+    return true;
 }
 
 } // namespace blastro

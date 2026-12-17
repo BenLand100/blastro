@@ -1596,8 +1596,12 @@ static void mock_ExitInterfaceDefinitionContext() {
 // ============================================================================
 // Process / Parameter Metadata Definition Mocks
 // ============================================================================
-static void mock_BeginParameterDefinition(meta_parameter_handle /*hParam*/,
+static void mock_BeginParameterDefinition(meta_parameter_handle hParam,
                                           const char *paramId, uint32 type) {
+  if (hParam && paramId) {
+    g_paramHandleToId[hParam] = paramId;
+    g_paramIdToHandle[paramId] = hParam;
+  }
   qDebug() << "[PCL ProcessDef] BeginParameterDefinition:" << paramId
            << "type =" << type;
 }
