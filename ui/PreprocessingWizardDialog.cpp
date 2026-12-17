@@ -114,6 +114,7 @@ PreprocessingWizardDialog::PreprocessingWizardDialog(WorkspaceRegistry& workspac
       m_alignRefModeCombo(new QComboBox(this)),
       m_drizzleScaleSpin(new QDoubleSpinBox(this)),
       m_drizzleDropSizeSpin(new QDoubleSpinBox(this)),
+      m_cfaDrizzleChk(new QCheckBox("CFA Sparse Drizzle (Un-debayered OSC)", this)),
       m_alignMutuallyChk(new QCheckBox(this)),
       m_interpolationMethodCombo(new QComboBox(this)),
       // Background Extraction

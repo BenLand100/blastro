@@ -8,8 +8,9 @@
  * (at your option) any later version.
  */
 
-#include "StarFindingAlgorithm.h"
-#include "StarFinder.h"
+#include "algorithms/StarFindingAlgorithm.h"
+#include "algorithms/StarFinder.h"
+#include "algorithms/Warping.h"
 #include "core/GrayscaleImage.h"
 #include "core/RGBImage.h"
 #include "core/ImageBatch.h"
@@ -25,9 +26,13 @@
 
 namespace blastro {
 
-static GrayscaleImagePtr getDetectionChannel(const ImageVariant& img) {
+static GrayscaleImagePtr getDetectionChannel(const ImageVariant& img, const std::string& bayerPattern = "") {
     if (std::holds_alternative<GrayscaleImagePtr>(img)) {
-        return std::get<GrayscaleImagePtr>(img);
+        auto gray = std::get<GrayscaleImagePtr>(img);
+        if (!bayerPattern.empty() && gray) {
+            return Warping::extractCFAGreenChannel(gray, bayerPattern);
+        }
+        return gray;
     } else if (std::holds_alternative<RGBImagePtr>(img)) {
         return std::get<RGBImagePtr>(img)->g();
     }
@@ -47,6 +52,7 @@ void StarFindingAlgorithm::execute(WorkspaceRegistry& workspace,
     int maxStars = config.count("max_stars") ? std::stoi(config.at("max_stars")) : 10000;
     int maxRefinedStars = config.count("max_refined_stars") ? std::stoi(config.at("max_refined_stars")) : 250;
     double maxEccentricity = config.count("max_eccentricity") ? std::stod(config.at("max_eccentricity")) : 0.9;
+    std::string bayerPattern = config.count("bayer_pattern") ? config.at("bayer_pattern") : "";
 
     WorkspaceElement inputElem = workspace.getElement(inputName);
     if (!std::holds_alternative<ImageBatchPtr>(inputElem)) {
@@ -101,7 +107,7 @@ void StarFindingAlgorithm::execute(WorkspaceRegistry& workspace,
             frameTimer.start();
 
             ImageVariant frame = batch->getImage(i);
-            auto channel = getDetectionChannel(frame);
+            auto channel = getDetectionChannel(frame, bayerPattern);
             if (!channel) {
                 batch->clearCache(i);
                 if (progress) {

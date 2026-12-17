@@ -24,8 +24,9 @@
 #include "RegisterAlgorithm.h"
 #include "StarFindingAlgorithm.h"
 #include "BackgroundExtractionAlgorithm.h"
-#include "AlignAlgorithm.h"
-#include "PlatesolveAlgorithm.h"
+#include "algorithms/AlignAlgorithm.h"
+#include "algorithms/PlatesolveAlgorithm.h"
+#include "algorithms/Warping.h"
 #include "core/Logger.h"
 #include "core/TempDirectory.h"
 #include "core/StageCache.h"
@@ -306,6 +307,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
         bool strictDark = config.count("strict_dark") ? (config.at("strict_dark") == "true") : false;
         double expTolerance = config.count("exp_tolerance") ? std::stod(config.at("exp_tolerance")) : 0.5;
         bool debayer = config.count("debayer") ? (config.at("debayer") == "true") : false;
+        bool cfaDrizzle = config.count("cfa_drizzle") ? (config.at("cfa_drizzle") == "true") : false;
         std::string bayerPattern = config.count("bayer_pattern") ? config.at("bayer_pattern") : "RGGB";
         std::string debayerMethod = config.count("debayer_method") ? config.at("debayer_method") : "bilinear";
 
@@ -819,8 +821,8 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 std::string registerInputName = calibBatchName;
                 std::string upstreamFp = calibFp;
 
-                // Optionally Debayer
-                if (debayer) {
+                // Optionally Debayer (skipped when CFA Sparse Drizzle is enabled so raw Bayer photosites are drizzled directly)
+                if (debayer && !cfaDrizzle) {
                     std::string debayerBatchName = "debayer_light_batch_" + key;
                     std::string greenEq = config.count("green_equalize") ? config.at("green_equalize") : "false";
                     std::string debayerStageDir = StageCache::stageDir(outDir, "debayer_" + key);
@@ -867,6 +869,9 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                     }
                     registerInputName = debayerBatchName;
                     upstreamFp = debayerFp;
+                } else if (cfaDrizzle) {
+                    Logger::info("Preprocessing", QString("CFA Sparse Drizzle enabled (%1): skipping pre-registration debayering and retaining raw calibrated CFA frames.")
+                                 .arg(QString::fromStdString(bayerPattern)));
                 }
 
                 std::string starMinSnr = config.count("star_min_snr") ? config.at("star_min_snr") : "4.0";
@@ -880,14 +885,34 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
 
                 // Star finding (metadata-only cache)
                 std::string starsStageDir = StageCache::stageDir(outDir, "stars_" + key);
-                std::string starsFp = StageCache::computeFingerprint("star_finding", {upstreamFp}, {
+                std::map<std::string, std::string> starsFpParams = {
                     {"detection_method", starDetectMethod},
                     {"snr_min", starMinSnr},
                     {"min_fwhm", starMinFwhm},
                     {"max_stars", starMaxStars},
                     {"max_refined_stars", starMaxRefinedStars},
                     {"max_eccentricity", starMaxEcc}
-                });
+                };
+                if (cfaDrizzle) {
+                    starsFpParams["bayer_pattern"] = bayerPattern;
+                }
+                std::string starsFp = StageCache::computeFingerprint("star_finding", {upstreamFp}, starsFpParams);
+
+                auto buildStarCfg = [&]() {
+                    std::map<std::string, std::string> cfg = {
+                        {"input_name", registerInputName},
+                        {"detection_method", starDetectMethod},
+                        {"snr_min", starMinSnr},
+                        {"min_fwhm", starMinFwhm},
+                        {"max_stars", starMaxStars},
+                        {"max_refined_stars", starMaxRefinedStars},
+                        {"max_eccentricity", starMaxEcc}
+                    };
+                    if (cfaDrizzle) {
+                        cfg["bayer_pattern"] = bayerPattern;
+                    }
+                    return cfg;
+                };
 
                 if (useCache && StageCache::loadBatchManifest(starsStageDir, starsFp, cachedEntries, false)) {
                     auto targetBatch = std::get<ImageBatchPtr>(workspace.getElement(registerInputName));
@@ -901,15 +926,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                     } else {
                         Logger::info("Preprocessing", "Detecting stars in calibrated light frames...");
                         StarFindingAlgorithm finder;
-                        runStep(finder, {
-                            {"input_name", registerInputName},
-                            {"detection_method", starDetectMethod},
-                            {"snr_min", starMinSnr},
-                            {"min_fwhm", starMinFwhm},
-                            {"max_stars", starMaxStars},
-                            {"max_refined_stars", starMaxRefinedStars},
-                            {"max_eccentricity", starMaxEcc}
-                        }, [&]() {
+                        runStep(finder, buildStarCfg(), [&]() {
                             if (useCache && workspace.contains(registerInputName)) {
                                 StageCache::saveBatchManifest(starsStageDir, "star_finding", starsFp,
                                     std::get<ImageBatchPtr>(workspace.getElement(registerInputName)), true);
@@ -919,15 +936,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 } else {
                     Logger::info("Preprocessing", "Detecting stars in calibrated light frames...");
                     StarFindingAlgorithm finder;
-                    runStep(finder, {
-                        {"input_name", registerInputName},
-                        {"detection_method", starDetectMethod},
-                        {"snr_min", starMinSnr},
-                        {"min_fwhm", starMinFwhm},
-                        {"max_stars", starMaxStars},
-                        {"max_refined_stars", starMaxRefinedStars},
-                        {"max_eccentricity", starMaxEcc}
-                    }, [&]() {
+                    runStep(finder, buildStarCfg(), [&]() {
                         if (useCache && workspace.contains(registerInputName)) {
                             StageCache::saveBatchManifest(starsStageDir, "star_finding", starsFp,
                                 std::get<ImageBatchPtr>(workspace.getElement(registerInputName)), true);
@@ -1083,7 +1092,14 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 Logger::info("Preprocessing", QString("Detecting stars on local reference frame (index %1) for mutual alignment...")
                              .arg(bestFrameIdx));
                 ImageVariant refFrame = batch->getImage(bestFrameIdx);
-                auto refChannel = getRegistrationChannel(refFrame);
+                bool stage2Cfa = config.count("cfa_drizzle") && (config.at("cfa_drizzle") == "true");
+                std::string stage2Bayer = config.count("bayer_pattern") ? config.at("bayer_pattern") : "RGGB";
+                GrayscaleImagePtr refChannel = nullptr;
+                if (stage2Cfa && std::holds_alternative<GrayscaleImagePtr>(refFrame)) {
+                    refChannel = Warping::extractCFAGreenChannel(std::get<GrayscaleImagePtr>(refFrame), stage2Bayer);
+                } else {
+                    refChannel = getRegistrationChannel(refFrame);
+                }
                 if (!refChannel) {
                     throw std::runtime_error("Failed to extract registration channel from reference frame " + std::to_string(bestFrameIdx));
                 }
@@ -1260,6 +1276,9 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
         };
 
         // 1.5 Background Normalization Phase (BGE)
+        bool cfaDrizzle = config.count("cfa_drizzle") ? (config.at("cfa_drizzle") == "true") : false;
+        std::string bayerPattern = config.count("bayer_pattern") ? config.at("bayer_pattern") : "RGGB";
+
         if (runBGE) {
             for (size_t k = 0; k < batchNames.size(); ++k) {
                 std::string name = batchNames[k];
@@ -1284,6 +1303,9 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                     {"normalize", "true"},
                     {"ref_frame_index", std::to_string(bestFrameIdx)}
                 };
+                if (cfaDrizzle) {
+                    bgeConfig["bayer_pattern"] = bayerPattern;
+                }
 
                 auto inBatch = std::get<ImageBatchPtr>(workspace.getElement(name));
                 bool canCacheBge = useCache && !outDir.empty() && inBatch && inBatch->count() > 0 && !inBatch->frameFilepath(0).empty();
@@ -1295,8 +1317,8 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 if (!stage2Prefix.empty() && bgeBaseKey.rfind(stage2Prefix, 0) == 0) {
                     bgeBaseKey = bgeBaseKey.substr(stage2Prefix.size());
                 }
-                std::string bgeStageDir = StageCache::stageDir(outDir, "bge_" + bgeBaseKey);
-                std::string bgeFp = canCacheBge ? StageCache::computeFingerprint("bge", batchInputSignatures(inBatch, true), {
+                std::string bgeStageDir = StageCache::stageDir(outDir, "bge_" + bgeBaseKey + (cfaDrizzle ? "_cfa" : ""));
+                std::map<std::string, std::string> bgeFpParams = {
                     {"order", bgeConfig["order"]},
                     {"grid_size", bgeConfig["grid_size"]},
                     {"method", bgeConfig["method"]},
@@ -1306,7 +1328,11 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                     {"max_structure", bgeConfig["max_structure"]},
                     {"normalize", bgeConfig["normalize"]},
                     {"ref_frame_index", bgeConfig["ref_frame_index"]}
-                }) : "";
+                };
+                if (cfaDrizzle) {
+                    bgeFpParams["bayer_pattern"] = bayerPattern;
+                }
+                std::string bgeFp = canCacheBge ? StageCache::computeFingerprint("bge", batchInputSignatures(inBatch, true), bgeFpParams) : "";
 
                 std::vector<CachedFrameEntry> cachedEntries;
                 if (canCacheBge && StageCache::loadBatchManifest(bgeStageDir, bgeFp, cachedEntries, true)) {
@@ -1349,6 +1375,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
 
             std::string alignedBatchName = name + "_aligned";
             std::string interpMethod = config.count("interpolation_method") ? config.at("interpolation_method") : "drizzle";
+            bool useCfaDrizzle = cfaDrizzle && (interpMethod == "drizzle" || interpMethod == "cfa_drizzle");
             std::map<std::string, std::string> alignConfig = {
                 {"input_name", name},
                 {"output_name", alignedBatchName},
@@ -1359,6 +1386,10 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 {"drop_shrink", std::to_string(dropShrink)},
                 {"evict_cache", "true"}
             };
+            if (useCfaDrizzle) {
+                alignConfig["cfa_drizzle"] = "true";
+                alignConfig["bayer_pattern"] = bayerPattern;
+            }
             if (hasCustomRef) {
                 alignConfig["ref_dx"] = QString::number(globalRefDx, 'g', 17).toStdString();
                 alignConfig["ref_dy"] = QString::number(globalRefDy, 'g', 17).toStdString();
@@ -1374,13 +1405,18 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
             if (!stage2Prefix.empty() && alignBaseKey.rfind(stage2Prefix, 0) == 0) {
                 alignBaseKey = alignBaseKey.substr(stage2Prefix.size());
             }
-            std::string alignStageDir = StageCache::stageDir(outDir, "align_" + alignBaseKey + "_" + interpMethod);
+            std::string alignMethodKey = useCfaDrizzle ? "cfa_drizzle" : interpMethod;
+            std::string alignStageDir = StageCache::stageDir(outDir, "align_" + alignBaseKey + "_" + alignMethodKey);
             std::map<std::string, std::string> alignFpParams = {
                 {"drizzle_scale", alignConfig["drizzle_scale"]},
                 {"reference_mode", alignConfig["reference_mode"]},
                 {"interpolation_method", alignConfig["interpolation_method"]},
                 {"drop_shrink", alignConfig["drop_shrink"]}
             };
+            if (useCfaDrizzle) {
+                alignFpParams["cfa_drizzle"] = "true";
+                alignFpParams["bayer_pattern"] = bayerPattern;
+            }
             if (hasCustomRef) {
                 alignFpParams["ref_dx"] = alignConfig["ref_dx"];
                 alignFpParams["ref_dy"] = alignConfig["ref_dy"];
@@ -1826,6 +1862,7 @@ std::vector<std::string> PreprocessingPipeline::getPlannedSteps(const std::map<s
     if (stage == "calibrate_register") {
         double expTolerance = config.count("exp_tolerance") ? std::stod(config.at("exp_tolerance")) : 0.5;
         bool debayer = config.count("debayer") ? (config.at("debayer") == "true") : false;
+        bool cfaDrizzle = config.count("cfa_drizzle") ? (config.at("cfa_drizzle") == "true") : false;
 
         std::vector<std::string> biasFiles = splitString(config.count("bias_files") ? config.at("bias_files") : "", ';');
         std::vector<std::string> darkFiles = splitString(config.count("dark_files") ? config.at("dark_files") : "", ';');
@@ -1940,7 +1977,7 @@ std::vector<std::string> PreprocessingPipeline::getPlannedSteps(const std::map<s
             if (g.type == "Light") {
                 std::string finalBatchName = outPrefix + "preprocessed_lights_" + g.filter;
                 steps.push_back("Calibrate Lights -> " + finalBatchName);
-                if (debayer) {
+                if (debayer && !cfaDrizzle) {
                     steps.push_back("Debayer Lights -> " + finalBatchName);
                 }
                 steps.push_back("Star Finding -> " + finalBatchName);

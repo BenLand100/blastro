@@ -8,8 +8,9 @@
  * (at your option) any later version.
  */
 
-#include "BackgroundExtractionAlgorithm.h"
-#include "BackgroundExtractor.h"
+#include "algorithms/BackgroundExtractionAlgorithm.h"
+#include "algorithms/BackgroundExtractor.h"
+#include "algorithms/Warping.h"
 #include "core/GrayscaleImage.h"
 #include "core/RGBImage.h"
 #include "core/ImageBatch.h"
@@ -27,13 +28,86 @@
 
 namespace blastro {
 
-static GrayscaleImagePtr getExtractionChannel(const ImageVariant& img) {
+static GrayscaleImagePtr getExtractionChannel(const ImageVariant& img, const std::string& bayerPattern = "") {
     if (std::holds_alternative<GrayscaleImagePtr>(img)) {
-        return std::get<GrayscaleImagePtr>(img);
+        auto gray = std::get<GrayscaleImagePtr>(img);
+        if (!bayerPattern.empty() && gray) {
+            return Warping::extractCFAGreenChannel(gray, bayerPattern);
+        }
+        return gray;
     } else if (std::holds_alternative<RGBImagePtr>(img)) {
         return std::get<RGBImagePtr>(img)->g();
     }
     return nullptr;
+}
+
+// Extracts sky background independently per 2x2 Bayer phase (R, G1, G2, B) on an un-debayered
+// raw CFA image so each color channel's gradient is removed without demosaicing.
+static GrayscaleImagePtr extractCFAGrayscale(
+    GrayscaleImagePtr gray,
+    int order,
+    int gridSize,
+    double huberDelta,
+    bool normalize,
+    const std::string& method,
+    double rbfSmoothing,
+    const std::vector<std::pair<double, double>>& fullResPts,
+    double maxDev,
+    double maxStruct,
+    const std::string& frameName) {
+    const int w = gray->width();
+    const int h = gray->height();
+    const float* inData = gray->buffer()->data();
+
+    auto outBuf = std::make_shared<ImageBuffer>(w, h);
+    float* outData = outBuf->data();
+
+    for (int dy = 0; dy < 2; ++dy) {
+        const int subH = (h - dy + 1) / 2;
+        if (subH <= 0) continue;
+        for (int dx = 0; dx < 2; ++dx) {
+            const int subW = (w - dx + 1) / 2;
+            if (subW <= 0) continue;
+
+            auto subImg = std::make_shared<GrayscaleImage>(subW, subH);
+            float* subData = subImg->buffer()->data();
+            for (int sy = 0; sy < subH; ++sy) {
+                const long srcRow = static_cast<long>(sy * 2 + dy) * w;
+                const long dstRow = static_cast<long>(sy) * subW;
+                for (int sx = 0; sx < subW; ++sx) {
+                    subData[dstRow + sx] = inData[srcRow + (sx * 2 + dx)];
+                }
+            }
+
+            std::vector<std::pair<double, double>> subPts;
+            subPts.reserve(fullResPts.size());
+            for (const auto& pt : fullResPts) {
+                double sx = (pt.first - dx) * 0.5;
+                double sy = (pt.second - dy) * 0.5;
+                if (sx >= 0.0 && sx < subW && sy >= 0.0 && sy < subH) {
+                    subPts.emplace_back(sx, sy);
+                }
+            }
+
+            auto subRes = BackgroundExtractor::extractGrayscale(
+                subImg, order, gridSize, huberDelta, normalize,
+                nullptr, 0, 100, method, rbfSmoothing, subPts, maxDev, maxStruct,
+                frameName + "_cfa" + std::to_string(dy * 2 + dx));
+
+            const float* resData = subRes->buffer()->data();
+            for (int sy = 0; sy < subH; ++sy) {
+                const long dstRow = static_cast<long>(sy * 2 + dy) * w;
+                const long srcRow = static_cast<long>(sy) * subW;
+                for (int sx = 0; sx < subW; ++sx) {
+                    outData[dstRow + (sx * 2 + dx)] = resData[srcRow + sx];
+                }
+            }
+        }
+    }
+
+    auto outImg = std::make_shared<GrayscaleImage>(outBuf);
+    outImg->setMetadata(gray->metadata());
+    return outImg;
 }
 
 void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
@@ -62,6 +136,7 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
     double maxStructure = config.count("max_structure") ? std::stod(config.at("max_structure")) : 1.5;
     double effectiveMaxDeviation = autoExclude ? maxDeviation : 9999.0;
     double effectiveMaxStructure = autoExclude ? maxStructure : 9999.0;
+    std::string bayerPattern = config.count("bayer_pattern") ? config.at("bayer_pattern") : "";
 
     int threads = config.count("threads") ? std::stoi(config.at("threads")) : -1;
     if (threads <= 0) {
@@ -120,7 +195,7 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
         // 2. Establish sample points on reference frame
         ImageVariant refFrame = inputBatch->getImage(refFrameIdx);
         auto refMeta = inputBatch->frameMetadata(refFrameIdx);
-        auto refChannel = getExtractionChannel(refFrame);
+        auto refChannel = getExtractionChannel(refFrame, bayerPattern);
         if (!refChannel) {
             throw std::runtime_error("Failed to extract reference channel from reference frame");
         }
@@ -186,12 +261,18 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
                 std::string frameName = inputBatch->frameName(i);
                 if (std::holds_alternative<GrayscaleImagePtr>(frame)) {
                     auto gray = std::get<GrayscaleImagePtr>(frame);
-                    auto res = BackgroundExtractor::extractGrayscale(
-                        gray,
-                        order, gridSize, huberDelta, normalize,
-                        nullptr, 0, 100, method, rbfSmoothing, targetPts, effectiveMaxDeviation, effectiveMaxStructure, frameName);
-                    res->setMetadata(gray->metadata());
-                    extracted = res;
+                    if (!bayerPattern.empty()) {
+                        extracted = extractCFAGrayscale(
+                            gray, order, gridSize, huberDelta, normalize,
+                            method, rbfSmoothing, targetPts, effectiveMaxDeviation, effectiveMaxStructure, frameName);
+                    } else {
+                        auto res = BackgroundExtractor::extractGrayscale(
+                            gray,
+                            order, gridSize, huberDelta, normalize,
+                            nullptr, 0, 100, method, rbfSmoothing, targetPts, effectiveMaxDeviation, effectiveMaxStructure, frameName);
+                        res->setMetadata(gray->metadata());
+                        extracted = res;
+                    }
                 } else if (std::holds_alternative<RGBImagePtr>(frame)) {
                     auto rgb = std::get<RGBImagePtr>(frame);
                     auto res = BackgroundExtractor::extractRGB(

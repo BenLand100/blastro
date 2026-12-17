@@ -16,8 +16,9 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "Warping.h"
+#include "algorithms/Warping.h"
 #include <cmath>
+#include <cctype>
 #include <limits>
 #include <algorithm>
 
@@ -349,6 +350,181 @@ RGBImagePtr Warping::warpRGB(RGBImagePtr src,
     auto warpedB = warpGrayscale(src->b(), transform, drizzleScale, interpolation);
 
     return std::make_shared<RGBImage>(warpedR, warpedG, warpedB);
+}
+
+std::string Warping::normalizeBayerPattern(const std::string& pattern) {
+    std::string cleaned;
+    cleaned.reserve(pattern.size());
+    for (char ch : pattern) {
+        if (!std::isspace(static_cast<unsigned char>(ch)) && ch != '\'' && ch != '"') {
+            cleaned.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
+        }
+    }
+    if (cleaned == "RGGB" || cleaned == "BGGR" || cleaned == "GBRG" || cleaned == "GRBG") {
+        return cleaned;
+    }
+    return "RGGB";
+}
+
+GrayscaleImagePtr Warping::extractCFAGreenChannel(GrayscaleImagePtr src,
+                                                  const std::string& bayerPattern) {
+    if (!src) return nullptr;
+
+    const int w = src->width();
+    const int h = src->height();
+    const float* inData = src->buffer()->data();
+
+    auto outBuffer = std::make_shared<ImageBuffer>(w, h);
+    float* outData = outBuffer->data();
+
+    const std::string pat = normalizeBayerPattern(bayerPattern);
+    // RGGB / BGGR have G at (x + y) % 2 == 1; GBRG / GRBG have G at (x + y) % 2 == 0
+    const int greenParity = (pat == "GBRG" || pat == "GRBG") ? 0 : 1;
+
+    #pragma omp parallel for
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const long idx = static_cast<long>(y) * w + x;
+            if (((x + y) & 1) == greenParity) {
+                outData[idx] = inData[idx];
+            } else {
+                float sum = 0.0f;
+                int cnt = 0;
+                if (x > 0) {
+                    float v = inData[idx - 1];
+                    if (!std::isnan(v)) { sum += v; ++cnt; }
+                }
+                if (x + 1 < w) {
+                    float v = inData[idx + 1];
+                    if (!std::isnan(v)) { sum += v; ++cnt; }
+                }
+                if (y > 0) {
+                    float v = inData[idx - w];
+                    if (!std::isnan(v)) { sum += v; ++cnt; }
+                }
+                if (y + 1 < h) {
+                    float v = inData[idx + w];
+                    if (!std::isnan(v)) { sum += v; ++cnt; }
+                }
+                outData[idx] = (cnt > 0) ? (sum / static_cast<float>(cnt))
+                                         : std::numeric_limits<float>::quiet_NaN();
+            }
+        }
+    }
+
+    auto outImg = std::make_shared<GrayscaleImage>(outBuffer);
+    outImg->setMetadata(src->metadata());
+    return outImg;
+}
+
+Warping::DrizzleRGBResult Warping::warpDrizzleCFA(
+    GrayscaleImagePtr src,
+    const std::array<double, 6>& transform,
+    const std::string& bayerPattern,
+    double drizzleScale,
+    double dropShrink) {
+    DrizzleRGBResult res;
+    if (!src) return res;
+
+    const int w_in = src->width();
+    const int h_in = src->height();
+    const int w_out = static_cast<int>(std::round(w_in * drizzleScale));
+    const int h_out = static_cast<int>(std::round(h_in * drizzleScale));
+    const size_t outPixels = static_cast<size_t>(w_out) * static_cast<size_t>(h_out);
+
+    auto rDataBuf = std::make_shared<ImageBuffer>(w_out, h_out);
+    auto rWeightBuf = std::make_shared<ImageBuffer>(w_out, h_out);
+    auto gDataBuf = std::make_shared<ImageBuffer>(w_out, h_out);
+    auto gWeightBuf = std::make_shared<ImageBuffer>(w_out, h_out);
+    auto bDataBuf = std::make_shared<ImageBuffer>(w_out, h_out);
+    auto bWeightBuf = std::make_shared<ImageBuffer>(w_out, h_out);
+
+    float* outData[3] = { rDataBuf->data(), gDataBuf->data(), bDataBuf->data() };
+    float* outWeight[3] = { rWeightBuf->data(), gWeightBuf->data(), bWeightBuf->data() };
+    for (int c = 0; c < 3; ++c) {
+        std::fill(outData[c], outData[c] + outPixels, 0.0f);
+        std::fill(outWeight[c], outWeight[c] + outPixels, 0.0f);
+    }
+
+    // Channel map indexed by [y & 1][x & 1]: 0=R, 1=G, 2=B
+    const std::string pat = normalizeBayerPattern(bayerPattern);
+    int chanMap[2][2] = { {0, 1}, {1, 2} }; // RGGB default
+    if (pat == "BGGR") {
+        chanMap[0][0] = 2; chanMap[0][1] = 1;
+        chanMap[1][0] = 1; chanMap[1][1] = 0;
+    } else if (pat == "GBRG") {
+        chanMap[0][0] = 1; chanMap[0][1] = 2;
+        chanMap[1][0] = 0; chanMap[1][1] = 1;
+    } else if (pat == "GRBG") {
+        chanMap[0][0] = 1; chanMap[0][1] = 0;
+        chanMap[1][0] = 2; chanMap[1][1] = 1;
+    }
+
+    const float* inData = src->buffer()->data();
+    const double a = transform[0];
+    const double b = transform[1];
+    const double tx = transform[2];
+    const double c = transform[3];
+    const double d = transform[4];
+    const double ty = transform[5];
+
+    const double scaleX = std::sqrt(a * a + c * c) * drizzleScale;
+    const double scaleY = std::sqrt(b * b + d * d) * drizzleScale;
+    const double halfDropX = scaleX * dropShrink * 0.5;
+    const double halfDropY = scaleY * dropShrink * 0.5;
+
+    #pragma omp parallel for
+    for (int y_in = 0; y_in < h_in; ++y_in) {
+        const int yPhase = y_in & 1;
+        const long rowOffset = static_cast<long>(y_in) * w_in;
+        for (int x_in = 0; x_in < w_in; ++x_in) {
+            const float val = inData[rowOffset + x_in];
+            if (std::isnan(val)) continue;
+
+            const int ch = chanMap[yPhase][x_in & 1];
+            float* chData = outData[ch];
+            float* chWeight = outWeight[ch];
+
+            const double x_mapped = (a * x_in + b * y_in + tx) * drizzleScale;
+            const double y_mapped = (c * x_in + d * y_in + ty) * drizzleScale;
+
+            const double x_min = x_mapped - halfDropX;
+            const double x_max = x_mapped + halfDropX;
+            const double y_min = y_mapped - halfDropY;
+            const double y_max = y_mapped + halfDropY;
+
+            const int px_min = std::max(0, static_cast<int>(std::floor(x_min)));
+            const int px_max = std::min(w_out - 1, static_cast<int>(std::floor(x_max)));
+            const int py_min = std::max(0, static_cast<int>(std::floor(y_min)));
+            const int py_max = std::min(h_out - 1, static_cast<int>(std::floor(y_max)));
+
+            for (int py = py_min; py <= py_max; ++py) {
+                const double overlapY = std::max(0.0, std::min(y_max, py + 1.0) - std::max(y_min, static_cast<double>(py)));
+                if (overlapY <= 0.0) continue;
+
+                const long outRowOffset = static_cast<long>(py) * w_out;
+                for (int px = px_min; px <= px_max; ++px) {
+                    const double overlapX = std::max(0.0, std::min(x_max, px + 1.0) - std::max(x_min, static_cast<double>(px)));
+                    const double overlapArea = overlapX * overlapY;
+                    if (overlapArea > 0.0) {
+                        const long idx_out = outRowOffset + px;
+                        #pragma omp atomic
+                        chData[idx_out] += static_cast<float>(val * overlapArea);
+                        #pragma omp atomic
+                        chWeight[idx_out] += static_cast<float>(overlapArea);
+                    }
+                }
+            }
+        }
+    }
+
+    res.rData = std::make_shared<GrayscaleImage>(rDataBuf);
+    res.rWeight = std::make_shared<GrayscaleImage>(rWeightBuf);
+    res.gData = std::make_shared<GrayscaleImage>(gDataBuf);
+    res.gWeight = std::make_shared<GrayscaleImage>(gWeightBuf);
+    res.bData = std::make_shared<GrayscaleImage>(bDataBuf);
+    res.bWeight = std::make_shared<GrayscaleImage>(bWeightBuf);
+    return res;
 }
 
 } // namespace blastro

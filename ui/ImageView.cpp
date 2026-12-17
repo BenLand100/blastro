@@ -148,7 +148,11 @@ ImageVariant ImageView::renderLocalHistImage(int level) {
     DisplayMode prevMode = m_displayMode;
     int prevLevel = m_localHistLevel;
 
-    setLocalHistLevel(level);
+    m_localHistLevel = std::max(0, std::min(2, level));
+    clearCLAHE();
+    m_displayMode = LocalHist;
+    ensureLocalHistComputed();
+
     ImageVariant actImg = activeImage();
     ImageVariant result = actImg;
 
@@ -176,6 +180,7 @@ ImageVariant ImageView::renderLocalHistImage(int level) {
     }
 
     m_localHistLevel = prevLevel;
+    clearCLAHE();
     setDisplayMode(prevMode, false);
     return result;
 }
@@ -228,6 +233,7 @@ static void runFastCLAHE(const float* src, float* dst, int width, int height, in
             for (int y = yStart; y < yEnd; ++y) {
                 for (int x = xStart; x < xEnd; ++x) {
                     float val = src[y * width + x];
+                    if (!std::isfinite(val)) val = 0.0f;
                     int bin = std::max(0, std::min(numBins - 1, static_cast<int>(val * (numBins - 1))));
                     hist[bin]++;
                 }
@@ -300,21 +306,138 @@ static void runFastCLAHE(const float* src, float* dst, int width, int height, in
             int tx1 = tx1_arr[x];
 
             float val = src[y * width + x];
+            if (!std::isfinite(val)) val = 0.0f;
             int bin = std::max(0, std::min(numBins - 1, static_cast<int>(val * (numBins - 1))));
 
-            float cdf00 = histograms[ty0 * gridX + tx0][bin];
-            float cdf10 = histograms[ty0 * gridX + tx1][bin];
-            float cdf01 = histograms[ty1 * gridX + tx0][bin];
-            float cdf11 = histograms[ty1 * gridX + tx1][bin];
+            int idx00 = ty0 * gridX + tx0;
+            int idx10 = ty0 * gridX + tx1;
+            int idx01 = ty1 * gridX + tx0;
+            int idx11 = ty1 * gridX + tx1;
 
-            // Bilinear interpolation
-            float cdf = (1.0f - ty_weight) * ((1.0f - tx_weight) * cdf00 + tx_weight * cdf10) +
-                        ty_weight * ((1.0f - tx_weight) * cdf01 + tx_weight * cdf11);
+            float cdf00 = static_cast<float>(histograms[idx00][bin]) / static_cast<float>(tilePixelsList[idx00]);
+            float cdf10 = static_cast<float>(histograms[idx10][bin]) / static_cast<float>(tilePixelsList[idx10]);
+            float cdf01 = static_cast<float>(histograms[idx01][bin]) / static_cast<float>(tilePixelsList[idx01]);
+            float cdf11 = static_cast<float>(histograms[idx11][bin]) / static_cast<float>(tilePixelsList[idx11]);
 
-            int numPix00 = tilePixelsList[ty0 * gridX + tx0];
-            float outVal = cdf / numPix00;
+            // Bilinear interpolation of normalized tile CDFs
+            float outVal = (1.0f - ty_weight) * ((1.0f - tx_weight) * cdf00 + tx_weight * cdf10) +
+                           ty_weight * ((1.0f - tx_weight) * cdf01 + tx_weight * cdf11);
             dst[y * width + x] = std::max(0.0f, std::min(1.0f, outVal));
         }
+    }
+}
+
+void ImageView::ensureLocalHistComputed() {
+    ImageVariant actImg = activeImage();
+    float clip = 1.5f;
+    if (m_localHistLevel == 1) clip = 3.0f;
+    else if (m_localHistLevel == 2) clip = 5.0f;
+
+    auto computePreStretchParams = [](const std::vector<float>& rawSamples, float& B, float& W, float& M) {
+        B = 0.0f; W = 1.0f; M = 0.5f;
+        if (rawSamples.empty()) return;
+        std::vector<float> samples = rawSamples;
+        std::sort(samples.begin(), samples.end());
+        int bpIdx = static_cast<int>(samples.size() * 0.0001);
+        B = samples[bpIdx];
+        W = 1.0f;
+        if (B >= W) { B = 0.0f; W = 1.0f; }
+        int medIdx = static_cast<int>(samples.size() * 0.5);
+        float originalMedian = samples[medIdx];
+        float med = (originalMedian - B) / (W - B);
+        med = std::max(1e-6f, std::min(1.0f - 1e-6f, med));
+        float T = 0.25f;
+        M = (med * (T - 1.0f)) / (2.0f * med * T - T - med);
+        M = std::max(1e-6f, std::min(1.0f - 1e-6f, M));
+    };
+
+    if (std::holds_alternative<GrayscaleImagePtr>(actImg)) {
+        auto img = std::get<GrayscaleImagePtr>(actImg);
+        if (!img || !img->buffer() || !m_claheGray.empty()) return;
+
+        int imgW = img->width();
+        int imgH = img->height();
+        int totalPixels = imgW * imgH;
+        m_claheGray.resize(totalPixels);
+        std::vector<float> stretched(totalPixels);
+
+        int sampleStep = std::max(1, totalPixels / 20000);
+        std::vector<float> samples;
+        samples.reserve(totalPixels / sampleStep + 1);
+        const float* rawData = img->buffer()->data();
+        for (int i = 0; i < totalPixels; i += sampleStep) {
+            float val = rawData[i];
+            if (std::isfinite(val)) samples.push_back(val);
+        }
+        float B, W, M;
+        computePreStretchParams(samples, B, W, M);
+
+        #pragma omp parallel for
+        for (int i = 0; i < totalPixels; ++i) {
+            stretched[i] = applyMTF(rawData[i], B, W, M);
+        }
+        runFastCLAHE(stretched.data(), m_claheGray.data(), imgW, imgH, 8, 8, clip);
+    } else if (std::holds_alternative<RGBImagePtr>(actImg)) {
+        auto img = std::get<RGBImagePtr>(actImg);
+        if (!img || !img->r() || !img->g() || !img->b() || !m_claheR.empty()) return;
+
+        int imgW = img->width();
+        int imgH = img->height();
+        int totalPixels = imgW * imgH;
+        const float* origR = img->r()->buffer()->data();
+        const float* origG = img->g()->buffer()->data();
+        const float* origB = img->b()->buffer()->data();
+
+        m_claheR.resize(totalPixels);
+        m_claheG.resize(totalPixels);
+        m_claheB.resize(totalPixels);
+        std::vector<float> stretched(totalPixels);
+        int sampleStep = std::max(1, totalPixels / 20000);
+
+        float bR, wR, mR, bG, wG, mG, bB, wB, mB;
+        if (m_channelsLinked) {
+            std::vector<float> samples;
+            samples.reserve(totalPixels / sampleStep + 1);
+            for (int i = 0; i < totalPixels; i += sampleStep) {
+                float val = (origR[i] + origG[i] + origB[i]) / 3.0f;
+                if (std::isfinite(val)) samples.push_back(val);
+            }
+            float B, W, M;
+            computePreStretchParams(samples, B, W, M);
+            bR = bG = bB = B;
+            wR = wG = wB = W;
+            mR = mG = mB = M;
+        } else {
+            auto sampleChannel = [&](const float* data, float& B, float& W, float& M) {
+                std::vector<float> samples;
+                samples.reserve(totalPixels / sampleStep + 1);
+                for (int i = 0; i < totalPixels; i += sampleStep) {
+                    if (std::isfinite(data[i])) samples.push_back(data[i]);
+                }
+                computePreStretchParams(samples, B, W, M);
+            };
+            sampleChannel(origR, bR, wR, mR);
+            sampleChannel(origG, bG, wG, mG);
+            sampleChannel(origB, bB, wB, mB);
+        }
+
+        #pragma omp parallel for
+        for (int i = 0; i < totalPixels; ++i) {
+            stretched[i] = applyMTF(origR[i], bR, wR, mR);
+        }
+        runFastCLAHE(stretched.data(), m_claheR.data(), imgW, imgH, 8, 8, clip);
+
+        #pragma omp parallel for
+        for (int i = 0; i < totalPixels; ++i) {
+            stretched[i] = applyMTF(origG[i], bG, wG, mG);
+        }
+        runFastCLAHE(stretched.data(), m_claheG.data(), imgW, imgH, 8, 8, clip);
+
+        #pragma omp parallel for
+        for (int i = 0; i < totalPixels; ++i) {
+            stretched[i] = applyMTF(origB[i], bB, wB, mB);
+        }
+        runFastCLAHE(stretched.data(), m_claheB.data(), imgW, imgH, 8, 8, clip);
     }
 }
 
@@ -505,10 +628,10 @@ void ImageView::runAutostretch() {
         int medIdx = static_cast<int>(sortedSamples.size() * 0.5);
         double originalMedian = sortedSamples[medIdx];
         double med = (originalMedian - bp) / (wp - bp);
-        med = std::max(0.001, std::min(0.999, med));
+        med = std::max(1e-6, std::min(1.0 - 1e-6, med));
 
         double mp = (med * (T - 1.0)) / (2.0 * med * T - T - med);
-        mp = std::max(0.001, std::min(0.999, mp));
+        mp = std::max(1e-6, std::min(1.0 - 1e-6, mp));
 
         outBp = bp;
         outWp = wp;
@@ -1106,44 +1229,7 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
             imgW = img->width();
             imgH = img->height();
             if (m_displayMode == LocalHist) {
-                if (m_claheGray.empty()) {
-                    m_claheGray.resize(imgW * imgH);
-                    std::vector<float> stretched(imgW * imgH);
-                    float B = 0.0f, W = 1.0f, M = 0.5f;
-                    int totalPixels = imgW * imgH;
-                    int sampleStep = std::max(1, totalPixels / 20000);
-                    std::vector<float> samples;
-                    samples.reserve(totalPixels / sampleStep);
-                    const float* rawData = img->buffer()->data();
-                    for (int i = 0; i < totalPixels; i += sampleStep) {
-                        float val = rawData[i];
-                        if (!std::isnan(val)) {
-                            samples.push_back(val);
-                        }
-                    }
-                    if (!samples.empty()) {
-                        std::sort(samples.begin(), samples.end());
-                        int bpIdx = static_cast<int>(samples.size() * 0.0001);
-                        B = samples[bpIdx];
-                        W = 1.0f;
-                        if (B >= W) { B = 0.0f; W = 1.0f; }
-                        int medIdx = static_cast<int>(samples.size() * 0.5);
-                        float originalMedian = samples[medIdx];
-                        float med = (originalMedian - B) / (W - B);
-                        med = std::max(0.001f, std::min(0.999f, med));
-                        float T = 0.25f;
-                        M = (med * (T - 1.0f)) / (2.0f * med * T - T - med);
-                        M = std::max(0.001f, std::min(0.999f, M));
-                    }
-                    #pragma omp parallel for
-                    for (int i = 0; i < totalPixels; ++i) {
-                        stretched[i] = applyMTF(rawData[i], B, W, M);
-                    }
-                    float clip = 1.5f;
-                    if (m_localHistLevel == 1) clip = 3.0f;
-                    else if (m_localHistLevel == 2) clip = 5.0f;
-                    runFastCLAHE(stretched.data(), m_claheGray.data(), imgW, imgH, 8, 8, clip);
-                }
+                ensureLocalHistComputed();
                 bufGray = m_claheGray.data();
             } else {
                 bufGray = img->buffer()->data();
@@ -1160,92 +1246,7 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
             const float* origB = img->b()->buffer()->data();
 
             if (m_displayMode == LocalHist) {
-                if (m_claheR.empty()) {
-                    m_claheR.resize(imgW * imgH);
-                    m_claheG.resize(imgW * imgH);
-                    m_claheB.resize(imgW * imgH);
-                    
-                    std::vector<float> stretched(imgW * imgH);
-                    int totalPixels = imgW * imgH;
-                    int sampleStep = std::max(1, totalPixels / 20000);
-                    
-                    auto computeParams = [&](const float* data, float& B, float& W, float& M) {
-                        std::vector<float> samples;
-                        samples.reserve(totalPixels / sampleStep);
-                        for (int i = 0; i < totalPixels; i += sampleStep) {
-                            if (!std::isnan(data[i])) samples.push_back(data[i]);
-                        }
-                        B = 0.0f; W = 1.0f; M = 0.5f;
-                        if (!samples.empty()) {
-                            std::sort(samples.begin(), samples.end());
-                            int bpIdx = static_cast<int>(samples.size() * 0.0001);
-                            B = samples[bpIdx];
-                            W = 1.0f;
-                            if (B >= W) { B = 0.0f; W = 1.0f; }
-                            int medIdx = static_cast<int>(samples.size() * 0.5);
-                            float originalMedian = samples[medIdx];
-                            float med = (originalMedian - B) / (W - B);
-                            med = std::max(0.001f, std::min(0.999f, med));
-                            float T = 0.25f;
-                            M = (med * (T - 1.0f)) / (2.0f * med * T - T - med);
-                            M = std::max(0.001f, std::min(0.999f, M));
-                        }
-                    };
-
-                    float bR, wR, mR, bG, wG, mG, bB, wB, mB;
-                    if (m_channelsLinked) {
-                        std::vector<float> samples;
-                        samples.reserve(totalPixels / sampleStep);
-                        for (int i = 0; i < totalPixels; i += sampleStep) {
-                            float val = (origR[i] + origG[i] + origB[i]) / 3.0f;
-                            if (!std::isnan(val)) samples.push_back(val);
-                        }
-                        float B = 0.0f, W = 1.0f, M = 0.5f;
-                        if (!samples.empty()) {
-                            std::sort(samples.begin(), samples.end());
-                            int bpIdx = static_cast<int>(samples.size() * 0.0001);
-                            B = samples[bpIdx];
-                            W = 1.0f;
-                            if (B >= W) { B = 0.0f; W = 1.0f; }
-                            int medIdx = static_cast<int>(samples.size() * 0.5);
-                            float originalMedian = samples[medIdx];
-                            float med = (originalMedian - B) / (W - B);
-                            med = std::max(0.001f, std::min(0.999f, med));
-                            float T = 0.25f;
-                            M = (med * (T - 1.0f)) / (2.0f * med * T - T - med);
-                            M = std::max(0.001f, std::min(0.999f, M));
-                        }
-                        bR = bG = bB = B;
-                        wR = wG = wB = W;
-                        mR = mG = mB = M;
-                    } else {
-                        computeParams(origR, bR, wR, mR);
-                        computeParams(origG, bG, wG, mG);
-                        computeParams(origB, bB, wB, mB);
-                    }
-                    
-                    float clip = 1.5f;
-                    if (m_localHistLevel == 1) clip = 3.0f;
-                    else if (m_localHistLevel == 2) clip = 5.0f;
-                    
-                    #pragma omp parallel for
-                    for (int i = 0; i < totalPixels; ++i) {
-                        stretched[i] = applyMTF(origR[i], bR, wR, mR);
-                    }
-                    runFastCLAHE(stretched.data(), m_claheR.data(), imgW, imgH, 8, 8, clip);
-                    
-                    #pragma omp parallel for
-                    for (int i = 0; i < totalPixels; ++i) {
-                        stretched[i] = applyMTF(origG[i], bG, wG, mG);
-                    }
-                    runFastCLAHE(stretched.data(), m_claheG.data(), imgW, imgH, 8, 8, clip);
-                    
-                    #pragma omp parallel for
-                    for (int i = 0; i < totalPixels; ++i) {
-                        stretched[i] = applyMTF(origB[i], bB, wB, mB);
-                    }
-                    runFastCLAHE(stretched.data(), m_claheB.data(), imgW, imgH, 8, 8, clip);
-                }
+                ensureLocalHistComputed();
                 bufR = m_claheR.data();
                 bufG = m_claheG.data();
                 bufB = m_claheB.data();

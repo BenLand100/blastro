@@ -1,5 +1,5 @@
 {
-  "name": "2026-11-10 Sh2-190 Heart Nebula OSC Drizzle + SPCC Workflow",
+  "name": "2026-11-10 Sh2-190 Heart Nebula OSC CFA Sparse Drizzle + SPCC Workflow",
   "mode": "osc",
   "input_dirs": [
     "/home/benland100/Desktop/astro/2026-11-10_Sh2-190_Heart_Nebula/Light"
@@ -13,10 +13,10 @@
   "ppw": {
     "out_prefix": "blastro_sh2_190_drizzle",
     "use_cache": true,
-    "debayer": true,
+    "debayer": false,
     "bayer_pattern": "RGGB",
-    "debayer_method": "bilinear",
     "align_method": "drizzle",
+    "cfa_drizzle": true,
     "drizzle_scale": 1.0,
     "run_bge": true,
     "autocrop": true,

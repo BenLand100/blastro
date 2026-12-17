@@ -22,6 +22,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QDoubleSpinBox>
+#include <QCheckBox>
 
 namespace blastro {
 
@@ -49,6 +50,8 @@ private:
     QComboBox* m_alignMethodCombo;
     QComboBox* m_drizzleCombo;
     QDoubleSpinBox* m_drizzleDropSizeSpin;
+    QCheckBox* m_cfaDrizzleChk;
+    QComboBox* m_bayerPatternCombo;
     QComboBox* m_refModeCombo;
     QComboBox* m_interpolationCombo;
 

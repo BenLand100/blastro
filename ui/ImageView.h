@@ -155,6 +155,7 @@ private:
     void updateLUT();
     float applyMTF(float v, float B, float W, float M);
     void clearCLAHE();
+    void ensureLocalHistComputed();
     ImageVariant activeImage() const;
     void applyLivePreviewToPixel(float& r, float& g, float& b) const;
     float applyLivePreviewToGrayscale(float val) const;

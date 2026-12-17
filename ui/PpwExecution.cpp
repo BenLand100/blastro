@@ -140,6 +140,8 @@ void PreprocessingWizardDialog::onRunCalibrationRegister() {
     config["debayer"] = m_debayerChk->isChecked() ? "true" : "false";
     config["bayer_pattern"] = m_bayerPatternCombo->currentText().toStdString();
     config["debayer_method"] = m_debayerMethodCombo->currentText().toStdString();
+    bool cfaDrizzleActive = m_cfaDrizzleChk->isChecked() && (m_alignMethodCombo->currentData().toString() == "drizzle");
+    config["cfa_drizzle"] = cfaDrizzleActive ? "true" : "false";
     config["out_dir"] = Preferences::instance().resolveProcessDir();
     config["use_cache"] = m_useCacheChk->isChecked() ? "true" : "false";
     config["keep_intermediate"] = m_keepIntermediateChk->isChecked() ? "true" : "false";
@@ -396,10 +398,13 @@ void PreprocessingWizardDialog::onResumeStacking() {
         config["interpolation_method"] = "drizzle";
         config["drizzle_scale"] = QString::number(m_drizzleScaleSpin->value()).toStdString();
         config["drop_shrink"] = QString::number(m_drizzleDropSizeSpin->value()).toStdString();
+        config["cfa_drizzle"] = m_cfaDrizzleChk->isChecked() ? "true" : "false";
+        config["bayer_pattern"] = m_bayerPatternCombo->currentText().toStdString();
     } else {
         config["interpolation_method"] = m_interpolationMethodCombo->currentData().toString().toStdString();
         config["drizzle_scale"] = QString::number(m_drizzleScaleSpin->value()).toStdString();
         config["drop_shrink"] = "1.0";
+        config["cfa_drizzle"] = "false";
     }
     config["align_ref_mode"] = m_alignRefModeCombo->currentData().toString().toStdString();
     config["align_mutually"] = m_alignMutuallyChk->isChecked() ? "true" : "false";
@@ -690,6 +695,7 @@ void PreprocessingWizardDialog::updateStepsPlan(const std::string& dummyStage) {
     
     // Stage 1
     config["stage"] = "calibrate_register";
+    config["cfa_drizzle"] = (m_cfaDrizzleChk->isChecked() && m_alignMethodCombo->currentData().toString() == "drizzle") ? "true" : "false";
     std::vector<std::string> stage1Steps = PreprocessingPipeline::getPlannedSteps(config);
     m_stage1StepCount = stage1Steps.size();
 
@@ -711,10 +717,13 @@ void PreprocessingWizardDialog::updateStepsPlan(const std::string& dummyStage) {
         config["interpolation_method"] = "drizzle";
         config["drizzle_scale"] = QString::number(m_drizzleScaleSpin->value()).toStdString();
         config["drop_shrink"] = QString::number(m_drizzleDropSizeSpin->value()).toStdString();
+        config["cfa_drizzle"] = m_cfaDrizzleChk->isChecked() ? "true" : "false";
+        config["bayer_pattern"] = m_bayerPatternCombo->currentText().toStdString();
     } else {
         config["interpolation_method"] = m_interpolationMethodCombo->currentData().toString().toStdString();
         config["drizzle_scale"] = QString::number(m_drizzleScaleSpin->value()).toStdString();
         config["drop_shrink"] = "1.0";
+        config["cfa_drizzle"] = "false";
     }
     config["align_ref_mode"] = m_alignRefModeCombo->currentData().toString().toStdString();
     config["align_mutually"] = m_alignMutuallyChk->isChecked() ? "true" : "false";

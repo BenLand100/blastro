@@ -89,6 +89,8 @@ All algorithm dialogs follow these sizing rules:
   - **Portable Packs**: `.blpresets.json` files imported/exported via the top-level **Presets** menu (**Import Presets…**, **Export Presets…**, **Manage Presets…**).
 - `PresetBar` also includes **Copy as Workflow Step JSON** to export configured tool/preset settings directly into `WorkflowRunner` pipelines.
 
+- **Local Histogram (CLAHE) Rendering**: `ImageView::ensureLocalHistComputed()` computes the pre-stretched (`1e-6` MTF clamp) tile-normalized CLAHE buffers synchronously for both `drawBackground()` and offscreen/workflow `renderLocalHistImage(level)` exports, preventing empty-buffer fallbacks when no paint event has fired.
+
 ---
 
 ## 6. Undo/Redo Checkpointing & Hardening

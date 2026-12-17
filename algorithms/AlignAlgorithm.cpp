@@ -77,13 +77,21 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
     }
     bool evictCache = config.at("evict_cache") == "true";
     std::string interpolation = config.count("interpolation_method") ? config.at("interpolation_method") : "drizzle";
+    bool cfaDrizzle = (config.count("cfa_drizzle") && config.at("cfa_drizzle") == "true") || (interpolation == "cfa_drizzle");
+    if (interpolation == "cfa_drizzle") {
+        interpolation = "drizzle";
+    }
+    std::string configBayerPattern = config.count("bayer_pattern") ? config.at("bayer_pattern") : "";
 
     if (interpolation == "drizzle") {
         double dropShrink = config.count("drop_shrink") ? std::stod(config.at("drop_shrink")) : 1.0;
-        Logger::header("Align", QString("Starting execution. Input batch: %1, output batch: %2, drizzle scale: %3, drop size: %4, threads: %5")
+        Logger::header("Align", QString("Starting execution. Input batch: %1, output batch: %2, drizzle scale: %3, drop size: %4, cfa_drizzle: %5%6, threads: %7")
                        .arg(QString::fromStdString(inputName))
                        .arg(QString::fromStdString(outputName))
-                       .arg(drizzleScale).arg(dropShrink).arg(threads));
+                       .arg(drizzleScale).arg(dropShrink)
+                       .arg(cfaDrizzle ? "true" : "false")
+                       .arg(cfaDrizzle ? QString(" (%1)").arg(QString::fromStdString(configBayerPattern.empty() ? "auto" : Warping::normalizeBayerPattern(configBayerPattern))) : QString())
+                       .arg(threads));
     } else {
         Logger::header("Align", QString("Starting execution. Input batch: %1, output batch: %2, interpolation: %3, upscale: %4x, threads: %5")
                        .arg(QString::fromStdString(inputName))
@@ -193,6 +201,7 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
 
     // 2. Warp each frame in parallel and write to disk
     std::atomic<int> completedFrames(0);
+    std::atomic<bool> warnedRgbCfa(false);
     bool cancelled = false;
 
     #pragma omp parallel for num_threads(threads) schedule(dynamic) shared(cancelled)
@@ -261,7 +270,68 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
             // Perform warping (backward-mapping interpolation, applying drizzle)
             if (std::holds_alternative<GrayscaleImagePtr>(frame)) {
                 auto gray = std::get<GrayscaleImagePtr>(frame);
-                if (interpolation == "drizzle") {
+                if (interpolation == "drizzle" && cfaDrizzle) {
+                    double dropShrink = config.count("drop_shrink") ? std::stod(config.at("drop_shrink")) : 1.0;
+                    std::string pat = configBayerPattern;
+                    if (pat.empty()) {
+                        auto itPat = gray->metadata().fitsKeywords.find("BAYERPAT");
+                        if (itPat != gray->metadata().fitsKeywords.end()) {
+                            pat = itPat->second;
+                        }
+                    }
+                    pat = Warping::normalizeBayerPattern(pat);
+
+                    auto cfaResult = Warping::warpDrizzleCFA(gray, targetTransform, pat, drizzleScale, dropShrink);
+                    if (cfaResult.rData && cfaResult.gData && cfaResult.bData) {
+                        ImageMetadata outMeta = gray->metadata();
+                        outMeta.fitsKeywords.erase("BAYERPAT");
+                        cfaResult.rData->setMetadata(outMeta);
+
+                        std::string origPath = batch->frameFilepath(i);
+                        std::string outFilename = TempDirectory::getIntermediateFileName(origPath, "_aligned", i);
+                        std::string fullOutPath = tempDir + "/" + outFilename;
+
+                        FitsIO writer;
+                        if (!writer.writeDrizzleRGBImage(fullOutPath,
+                                cfaResult.rData, cfaResult.rWeight,
+                                cfaResult.gData, cfaResult.gWeight,
+                                cfaResult.bData, cfaResult.bWeight)) {
+                            throw std::runtime_error("Failed to write temporary aligned CFA drizzle frame to " + fullOutPath);
+                        }
+
+                        names[i] = batch->frameName(i) + "_aligned";
+                        filepaths[i] = fullOutPath;
+
+                        FrameMetadata finalMeta = meta;
+                        finalMeta.dx = targetDx;
+                        finalMeta.dy = targetDy;
+                        finalMeta.theta = targetTheta;
+                        finalMeta.transform = targetTransform;
+                        finalMeta.sourceWidth = srcWidth;
+                        finalMeta.sourceHeight = srcHeight;
+                        finalMeta.baseMetadata.fitsKeywords["DRIZZLED"] = "1";
+                        finalMeta.baseMetadata.fitsKeywords.erase("BAYERPAT");
+                        finalMetadata[i] = finalMeta;
+
+                        if (evictCache) {
+                            batch->clearCache(i);
+                        }
+
+                        int localCompleted = ++completedFrames;
+                        Logger::info("Align", QString("[%1/%2] Aligned frame '%3' (CFA sparse drizzle %4 %5x): dx=%6, dy=%7, theta=%8 deg in %9 ms")
+                                     .arg(localCompleted).arg(count)
+                                     .arg(QString::fromStdString(batch->frameName(i)))
+                                     .arg(QString::fromStdString(pat))
+                                     .arg(drizzleScale)
+                                     .arg(targetDx, 0, 'f', 2).arg(targetDy, 0, 'f', 2).arg(targetTheta * 180.0 / M_PI, 0, 'f', 3)
+                                     .arg(frameTimer.elapsed()));
+
+                        if (progress) {
+                            progress(static_cast<int>(100.0 * localCompleted / count));
+                        }
+                        continue;
+                    }
+                } else if (interpolation == "drizzle") {
                     double dropShrink = config.count("drop_shrink") ? std::stod(config.at("drop_shrink")) : 1.0;
                     auto drizzleResult = Warping::warpDrizzleGrayscale(gray, targetTransform, drizzleScale, dropShrink);
                     auto dataImg = drizzleResult.first;
@@ -317,6 +387,9 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
             } else if (std::holds_alternative<RGBImagePtr>(frame)) {
                 auto rgb = std::get<RGBImagePtr>(frame);
                 if (interpolation == "drizzle") {
+                    if (cfaDrizzle && !warnedRgbCfa.exchange(true)) {
+                        Logger::warning("Align", "CFA Sparse Drizzle was requested, but input frames are already RGB (debayered). Falling back to standard RGB drizzle.");
+                    }
                     double dropShrink = config.count("drop_shrink") ? std::stod(config.at("drop_shrink")) : 1.0;
                     
                     auto rResult = Warping::warpDrizzleGrayscale(rgb->r(), targetTransform, drizzleScale, dropShrink);

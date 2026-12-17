@@ -164,6 +164,7 @@ private:
     QComboBox* m_alignRefModeCombo;
     QDoubleSpinBox* m_drizzleScaleSpin;
     QDoubleSpinBox* m_drizzleDropSizeSpin;
+    QCheckBox* m_cfaDrizzleChk;
     QCheckBox* m_alignMutuallyChk;
     QComboBox* m_interpolationMethodCombo;
 

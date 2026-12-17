@@ -339,6 +339,10 @@ QWidget* PreprocessingWizardDialog::createControlTab() {
         m_drizzleDropSizeSpin->setDecimals(2);
         form->addRow("Drizzle Drop Size:", m_drizzleDropSizeSpin);
 
+        m_cfaDrizzleChk->setChecked(false);
+        m_cfaDrizzleChk->setToolTip("Skip pre-registration demosaicing and drizzle raw Bayer CFA photosites directly into R, G, and B channels using the Bayer Pattern from Grouping.");
+        form->addRow("", m_cfaDrizzleChk);
+
         m_alignRefModeCombo->addItem("Find Centermost Frame", "average_center");
         m_alignRefModeCombo->addItem("Use Registration Reference", "registration");
         form->addRow("Reference Mode:", m_alignRefModeCombo);
@@ -689,6 +693,7 @@ QJsonObject PreprocessingWizardDialog::serializeControlState() const {
     obj["align_ref_mode"] = m_alignRefModeCombo->currentData().toString();
     obj["drizzle_scale"] = m_drizzleScaleSpin->value();
     obj["drizzle_drop_size"] = m_drizzleDropSizeSpin->value();
+    obj["cfa_drizzle"] = m_cfaDrizzleChk->isChecked();
     obj["align_mutually"] = m_alignMutuallyChk->isChecked();
     obj["interpolation_method"] = m_interpolationMethodCombo->currentData().toString();
     // Light Stacking
@@ -773,6 +778,7 @@ void PreprocessingWizardDialog::restoreControlState(const QJsonObject& obj) {
     if (obj.contains("align_ref_mode")) setCombo(m_alignRefModeCombo, obj["align_ref_mode"].toString());
     if (obj.contains("drizzle_scale")) m_drizzleScaleSpin->setValue(obj["drizzle_scale"].toDouble());
     if (obj.contains("drizzle_drop_size")) m_drizzleDropSizeSpin->setValue(obj["drizzle_drop_size"].toDouble());
+    if (obj.contains("cfa_drizzle")) m_cfaDrizzleChk->setChecked(obj["cfa_drizzle"].toBool());
     if (obj.contains("align_mutually")) m_alignMutuallyChk->setChecked(obj["align_mutually"].toBool());
     if (obj.contains("interpolation_method")) setCombo(m_interpolationMethodCombo, obj["interpolation_method"].toString());
     onAlignMethodChanged(m_alignMethodCombo->currentIndex());
@@ -810,15 +816,11 @@ void PreprocessingWizardDialog::restoreControlState(const QJsonObject& obj) {
 void PreprocessingWizardDialog::onAlignMethodChanged(int index) {
     Q_UNUSED(index);
     QString method = m_alignMethodCombo->currentData().toString();
-    if (method == "drizzle") {
-        m_interpolationMethodCombo->setEnabled(false);
-        m_drizzleScaleSpin->setEnabled(true);
-        m_drizzleDropSizeSpin->setEnabled(true);
-    } else {
-        m_interpolationMethodCombo->setEnabled(true);
-        m_drizzleScaleSpin->setEnabled(true);
-        m_drizzleDropSizeSpin->setEnabled(false);
-    }
+    bool isDrizzle = (method == "drizzle");
+    m_interpolationMethodCombo->setEnabled(!isDrizzle);
+    m_drizzleScaleSpin->setEnabled(true);
+    m_drizzleDropSizeSpin->setEnabled(isDrizzle);
+    m_cfaDrizzleChk->setEnabled(isDrizzle);
 }
 
 

@@ -673,9 +673,9 @@ static void computeChannelAutoStretch(const std::vector<float>& samples,
 
     size_t medIdx = sorted.size() / 2;
     double origMed = sorted[medIdx];
-    double med = std::clamp((origMed - bp) / (wp - bp), 0.001, 0.999);
+    double med = std::clamp((origMed - bp) / (wp - bp), 1e-6, 1.0 - 1e-6);
     double mp = (med * (targetMedian - 1.0)) / (2.0 * med * targetMedian - targetMedian - med);
-    mp = std::clamp(mp, 0.001, 0.999);
+    mp = std::clamp(mp, 1e-6, 1.0 - 1e-6);
 
     outBp = bp;
     outWp = wp;

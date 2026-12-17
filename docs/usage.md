@@ -143,7 +143,7 @@ Open **Automation -> Preprocessing Wizard** to automate calibration, star detect
   - **Keep Intermediate Files**: Moves calibrated flats, calibrated/debayered lights, and aligned lights into structured subfolders (`flat_calib`, `light_calib`, `light_align`) inside your output directory.
 
 > [!TIP]
-> **OSC CFA Drizzle**: For sharper OSC stacks without standard debayer interpolation, set **Debayer Method** to `sparse`, choose **Drizzle** as the **Alignment Mode**, and configure **Drizzle Scale** and **Drizzle Drop Size**. Output is a 6-plane FITS master containing RGB channels plus coverage weight maps.
+> **OSC CFA Sparse Drizzle**: For sharper OSC stacks without prior demosaicing interpolation, enable **CFA Sparse Drizzle (Un-debayered OSC)** in **Alignment Settings** (PPW or **Image Alignment & Drizzle** dialog) with **Alignment Mode = Drizzle** and your sensor's **Bayer Pattern** (`RGGB`, `BGGR`, `GBRG`, `GRBG`). In PPW, enabling this before Stage 1 skips debayering, performs star detection on an in-memory Green channel, runs per-phase CFA background normalization, and drizzles raw Bayer photosites directly into 6-plane RGB data+weight FITS files before stacking. In workflow JSONs, set `"cfa_drizzle": true` under `"ppw"`.
 
 ---
 

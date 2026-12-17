@@ -114,6 +114,24 @@ AlignDialog::AlignDialog(WorkspaceRegistry& workspace, QWidget* parent)
     m_drizzleDropSizeSpin->setDecimals(2);
     formLayout->addRow("Drizzle Drop Size:", m_drizzleDropSizeSpin);
 
+    // 6b. CFA Sparse Drizzle Checkbox & Bayer Pattern
+    m_cfaDrizzleChk = new QCheckBox("CFA Sparse Drizzle (Un-debayered OSC)", this);
+    m_cfaDrizzleChk->setChecked(false);
+    m_cfaDrizzleChk->setToolTip("Drizzle raw un-debayered Bayer CFA photosites directly into R, G, and B channels without prior demosaicing.");
+    formLayout->addRow("", m_cfaDrizzleChk);
+
+    m_bayerPatternCombo = new QComboBox(this);
+    m_bayerPatternCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_bayerPatternCombo->addItem("RGGB", "RGGB");
+    m_bayerPatternCombo->addItem("BGGR", "BGGR");
+    m_bayerPatternCombo->addItem("GBRG", "GBRG");
+    m_bayerPatternCombo->addItem("GRBG", "GRBG");
+    formLayout->addRow("CFA Bayer Pattern:", m_bayerPatternCombo);
+
+    connect(m_cfaDrizzleChk, &QCheckBox::toggled, this, [this](bool) {
+        onMethodChanged(m_alignMethodCombo->currentIndex());
+    });
+
     // 7. Alignment Reference Mode ComboBox
     m_refModeCombo = new QComboBox(this);
     m_refModeCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -213,10 +231,13 @@ std::map<std::string, std::string> AlignDialog::getConfig() const {
         config["interpolation_method"] = "drizzle";
         config["drizzle_scale"] = std::to_string(m_drizzleCombo->currentData().toDouble());
         config["drop_shrink"] = std::to_string(m_drizzleDropSizeSpin->value());
+        config["cfa_drizzle"] = m_cfaDrizzleChk->isChecked() ? "true" : "false";
+        config["bayer_pattern"] = m_bayerPatternCombo->currentData().toString().toStdString();
     } else {
         config["interpolation_method"] = m_interpolationCombo->currentData().toString().toStdString();
         config["drizzle_scale"] = std::to_string(m_drizzleCombo->currentData().toDouble());
         config["drop_shrink"] = "1.0";
+        config["cfa_drizzle"] = "false";
     }
     return config;
 }
@@ -256,6 +277,8 @@ QJsonObject AlignDialog::serializeState() const {
     obj["reference_mode"] = m_refModeCombo->currentData().toString();
     obj["interpolation_method"] = m_interpolationCombo->currentData().toString();
     obj["drop_shrink"] = m_drizzleDropSizeSpin->value();
+    obj["cfa_drizzle"] = m_cfaDrizzleChk->isChecked();
+    obj["bayer_pattern"] = m_bayerPatternCombo->currentData().toString();
 
     obj["threads"] = m_threads;
     obj["evict_cache"] = m_evictCache;
@@ -287,6 +310,13 @@ void AlignDialog::restoreState(const QJsonObject& obj) {
     if (obj.contains("drop_shrink")) {
         m_drizzleDropSizeSpin->setValue(obj["drop_shrink"].toDouble());
     }
+    if (obj.contains("cfa_drizzle")) {
+        m_cfaDrizzleChk->setChecked(obj["cfa_drizzle"].toBool());
+    }
+    if (obj.contains("bayer_pattern")) {
+        int idx = m_bayerPatternCombo->findData(obj["bayer_pattern"].toString());
+        if (idx >= 0) m_bayerPatternCombo->setCurrentIndex(idx);
+    }
 
     if (obj.contains("threads"))
         m_threads = obj["threads"].toInt();
@@ -299,15 +329,12 @@ void AlignDialog::restoreState(const QJsonObject& obj) {
 void AlignDialog::onMethodChanged(int index) {
     Q_UNUSED(index);
     QString method = m_alignMethodCombo->currentData().toString();
-    if (method == "drizzle") {
-        m_interpolationCombo->setEnabled(false);
-        m_drizzleCombo->setEnabled(true);
-        m_drizzleDropSizeSpin->setEnabled(true);
-    } else {
-        m_interpolationCombo->setEnabled(true);
-        m_drizzleCombo->setEnabled(true);
-        m_drizzleDropSizeSpin->setEnabled(false);
-    }
+    bool isDrizzle = (method == "drizzle");
+    m_interpolationCombo->setEnabled(!isDrizzle);
+    m_drizzleCombo->setEnabled(true);
+    m_drizzleDropSizeSpin->setEnabled(isDrizzle);
+    m_cfaDrizzleChk->setEnabled(isDrizzle);
+    m_bayerPatternCombo->setEnabled(isDrizzle && m_cfaDrizzleChk->isChecked());
 }
 
 } // namespace blastro

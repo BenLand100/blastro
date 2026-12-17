@@ -21,7 +21,9 @@
 #include <valarray>
 #include <stdexcept>
 #include <algorithm>
+#include <cmath>
 #include <iostream>
+#include <limits>
 #include <QFileInfo>
 
 namespace blastro {
@@ -236,57 +238,55 @@ ImageVariant FitsIO::readImage(const std::string& filepath) {
             }
 
             if (drizzled) {
+                const float nanVal = std::numeric_limits<float>::quiet_NaN();
                 if (depth == 2) {
-                    std::valarray<float> contents;
-                    std::vector<long> fp = { 1, 1, 1 };
-                    std::vector<long> lp = { width, height, 1 };
+                    std::valarray<float> dataPlane;
+                    std::valarray<float> weightPlane;
                     std::vector<long> stride = { 1, 1, 1 };
-                    image.read(contents, fp, lp, stride);
+                    image.read(dataPlane, { 1, 1, 1 }, { width, height, 1 }, stride);
+                    image.read(weightPlane, { 1, 1, 2 }, { width, height, 2 }, stride);
 
                     auto grayImg = std::make_shared<GrayscaleImage>(width, height);
                     populateMetadata(pInfile.get(), grayImg->metadata());
-                    auto buffer = grayImg->buffer();
-                    float scale = determineScaleFactor(image.bitpix(), contents);
-                    for (int y = 0; y < height; ++y) {
-                        for (int x = 0; x < width; ++x) {
-                            buffer->setPixel(x, y, contents[y * width + x] / scale);
-                        }
+                    float* dst = grayImg->buffer()->data();
+                    float scale = determineScaleFactor(image.bitpix(), dataPlane);
+                    const long total = width * height;
+                    for (long idx = 0; idx < total; ++idx) {
+                        float w = weightPlane[idx];
+                        float v = dataPlane[idx];
+                        dst[idx] = (w > 0.0f && !std::isnan(v)) ? ((v / w) / scale) : nanVal;
                     }
                     return grayImg;
                 } else if (depth == 6) {
-                    std::valarray<float> rPlane;
-                    std::vector<long> r_fp = { 1, 1, 1 };
-                    std::vector<long> r_lp = { width, height, 1 };
+                    std::valarray<float> rPlane, rWeight;
+                    std::valarray<float> gPlane, gWeight;
+                    std::valarray<float> bPlane, bWeight;
                     std::vector<long> stride = { 1, 1, 1 };
-                    image.read(rPlane, r_fp, r_lp, stride);
-
-                    std::valarray<float> gPlane;
-                    std::vector<long> g_fp = { 1, 1, 3 };
-                    std::vector<long> g_lp = { width, height, 3 };
-                    image.read(gPlane, g_fp, g_lp, stride);
-
-                    std::valarray<float> bPlane;
-                    std::vector<long> b_fp = { 1, 1, 5 };
-                    std::vector<long> b_lp = { width, height, 5 };
-                    image.read(bPlane, b_fp, b_lp, stride);
+                    image.read(rPlane,  { 1, 1, 1 }, { width, height, 1 }, stride);
+                    image.read(rWeight, { 1, 1, 2 }, { width, height, 2 }, stride);
+                    image.read(gPlane,  { 1, 1, 3 }, { width, height, 3 }, stride);
+                    image.read(gWeight, { 1, 1, 4 }, { width, height, 4 }, stride);
+                    image.read(bPlane,  { 1, 1, 5 }, { width, height, 5 }, stride);
+                    image.read(bWeight, { 1, 1, 6 }, { width, height, 6 }, stride);
 
                     auto rgbImg = std::make_shared<RGBImage>(width, height);
                     populateMetadata(pInfile.get(), rgbImg->metadata());
-                    auto bufR = rgbImg->r()->buffer();
-                    auto bufG = rgbImg->g()->buffer();
-                    auto bufB = rgbImg->b()->buffer();
+                    float* dstR = rgbImg->r()->buffer()->data();
+                    float* dstG = rgbImg->g()->buffer()->data();
+                    float* dstB = rgbImg->b()->buffer()->data();
 
                     float scaleR = determineScaleFactor(image.bitpix(), rPlane);
                     float scaleG = determineScaleFactor(image.bitpix(), gPlane);
                     float scaleB = determineScaleFactor(image.bitpix(), bPlane);
 
-                    for (int y = 0; y < height; ++y) {
-                        for (int x = 0; x < width; ++x) {
-                            long idx = y * width + x;
-                            bufR->setPixel(x, y, rPlane[idx] / scaleR);
-                            bufG->setPixel(x, y, gPlane[idx] / scaleG);
-                            bufB->setPixel(x, y, bPlane[idx] / scaleB);
-                        }
+                    const long total = width * height;
+                    for (long idx = 0; idx < total; ++idx) {
+                        float wr = rWeight[idx];
+                        float wg = gWeight[idx];
+                        float wb = bWeight[idx];
+                        dstR[idx] = (wr > 0.0f && !std::isnan(rPlane[idx])) ? ((rPlane[idx] / wr) / scaleR) : nanVal;
+                        dstG[idx] = (wg > 0.0f && !std::isnan(gPlane[idx])) ? ((gPlane[idx] / wg) / scaleG) : nanVal;
+                        dstB[idx] = (wb > 0.0f && !std::isnan(bPlane[idx])) ? ((bPlane[idx] / wb) / scaleB) : nanVal;
                     }
                     return rgbImg;
                 } else {

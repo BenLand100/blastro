@@ -4,7 +4,7 @@ title: Astronomical Processing Algorithms and Mathematics
 description: Star detection grid optimization, stacking NaN propagation, alignment warping, astrometry WCS preservation, and PixelMath expression parsing.
 tags: [algorithms, star-finder, stacking, alignment, astrometry, pixelmath]
 resource: algorithms/
-timestamp: 2026-08-03T08:57:33Z
+timestamp: 2026-12-17T04:52:00Z
 ---
 
 # Astronomical Algorithms & Mathematics
@@ -40,7 +40,11 @@ To process large astronomical frames with thousands of stars quickly, `StarFinde
 
 - **Affine Transformation Solving**: RANSAC constellation matching fits a 6-element affine matrix mapping target coordinates to reference coordinates.
 - **Matrix Composition**: Sub-pixel relative alignments multiply target transformation matrices by the inverse of reference transformation matrices ($T_{\text{target}} \times T_{\text{ref}}^{-1}$).
-- **Advanced Interpolators**: Supports Bilinear, Bicubic, Lanczos-3, Lanczos-4, and mathematically rigorous Drizzle (mapping source pixel droplets to target grids tracking intensity and coverage weight maps).
+- **Advanced Interpolators**: Supports Bilinear, Bicubic, Lanczos-3, Lanczos-4, standard Drizzle (mapping source pixel droplets to target grids tracking intensity and coverage weight maps), and **CFA Sparse Drizzle** (`Warping::warpDrizzleCFA`), which forward-maps raw un-debayered Bayer CFA photosites (`RGGB`, `BGGR`, `GBRG`, `GRBG`) directly into their native R, G, and B `(data, weight)` planes in a single OpenMP pass without prior demosaicing.
+- **CFA-Aware Upstream Helpers**:
+  - `Warping::extractCFAGreenChannel()` extracts an artifact-free full-resolution Green channel in memory for `StarFindingAlgorithm` and BGE reference-grid placement on raw Bayer frames.
+  - `BackgroundExtractionAlgorithm` splits raw CFA frames (when `bayer_pattern` is specified) into 4 independent half-resolution Bayer phase sub-planes (`(0,0), (1,0), (0,1), (1,1)`) so each color channel's sky gradient is modeled and removed without cross-channel bleeding or demosaicing.
+  - `FitsIO::readImage()` normalizes drizzled `DRIZZLED=1` FITS cubes by dividing each data plane by its weight plane (mapping `weight <= 0` holes to `NaN`), and `MathUtils::estimateImageStats()` uses an odd stride with a sparse fallback so 2x2 Bayer sparse frames compute accurate per-channel normalization statistics.
 
 ---
 
@@ -105,7 +109,7 @@ For Gaia DR3 queries (`ColorCalibrationAlgorithm::fetchCatalogStars`), `SirilCat
   - All 11 built-in algorithms expose typed `ParameterDef` metadata (type, default value, numeric bounds or enum choices, description, and `presettable` flag to strip transient workspace I/O bindings like `input_name`/`output_name`/`target`).
   - `Algorithm::createByName()` and `Algorithm::validateConfig()` provide a single canonical dispatch and validation path shared by `AlgorithmWorker`, `PresetRegistry`, and `WorkflowRunner`.
 - **Headless Automated Helpers**:
-  - `StretchingAlgorithm::computeAutoStretchParams()` / `computeAutoStretchParamsRGB()` power `StretchingAlgorithmWrapper` (`mode=autostretch`, `level=0|1|2`, `linked=true|false`) headlessly without requiring `ImageView` or `StretchingDialog`.
+  - `StretchingAlgorithm::computeAutoStretchParams()` / `computeAutoStretchParamsRGB()` power `StretchingAlgorithmWrapper` (`mode=autostretch`, `level=0|1|2`, `linked=true|false`) headlessly without requiring `ImageView` or `StretchingDialog`, using `1e-6` MTF `med`/`mp` clamps so deep linear stacks accurately reach their target sky median (`0.0625`, `0.125`, `0.25`).
   - `ColorCalibrationAlgorithm::execute()` supports `mode=automatic|auto|photometric|pcc|spectral|spcc|manual` and accepts `input_name` as an alias for `target`.
 
 

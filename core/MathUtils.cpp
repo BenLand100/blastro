@@ -225,11 +225,25 @@ void estimateImageStats(const float* data, int numPixels, double& median, double
     sample.reserve(maxSamples > 0 ? maxSamples : numPixels);
     if (maxSamples > 0 && numPixels > maxSamples) {
         int step = numPixels / maxSamples;
+        // Use an odd stride so 2x2 Bayer/sparse grids cannot alias onto a single parity
+        if (step > 1 && (step % 2 == 0)) {
+            --step;
+        }
         for (int i = 0; i < numPixels; i += step) {
             if (!std::isnan(data[i])) {
                 sample.push_back(data[i]);
             }
             if (sample.size() >= static_cast<size_t>(maxSamples)) break;
+        }
+        // Fallback for very sparse frames (e.g., CFA sparse drizzle with small drop_shrink)
+        if (sample.size() < static_cast<size_t>(std::min(64, maxSamples))) {
+            sample.clear();
+            for (int i = 0; i < numPixels; ++i) {
+                if (!std::isnan(data[i])) {
+                    sample.push_back(data[i]);
+                    if (sample.size() >= static_cast<size_t>(maxSamples)) break;
+                }
+            }
         }
     } else {
         for (int i = 0; i < numPixels; ++i) {

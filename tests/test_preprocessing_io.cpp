@@ -26,6 +26,7 @@
 #include "algorithms/RegisterAlgorithm.h"
 #include "algorithms/StarFindingAlgorithm.h"
 #include "algorithms/AlignAlgorithm.h"
+#include "core/MathUtils.h"
 #include "algorithms/BackgroundExtractionAlgorithm.h"
 #include "algorithms/StretchingAlgorithm.h"
 #include "algorithms/PreprocessingPipeline.h"
@@ -1025,6 +1026,171 @@ void testStageCacheAndWorkdirExpansion() {
     std::cout << "[+] Stage Cache & Workdir Expansion Test PASSED." << std::endl << std::endl;
 }
 
+void testCFASparseDrizzlePipeline() {
+    std::cout << "Running CFA Sparse Drizzle Pipeline End-to-End Test..." << std::endl;
+
+    QString tmpRoot = QDir::temp().filePath("blastro_test_cfa_drizzle_" + QString::number(QCoreApplication::applicationPid()));
+    QDir(tmpRoot).removeRecursively();
+    QDir().mkpath(tmpRoot);
+    std::string dir = tmpRoot.toStdString();
+    std::string outDir = dir + "/process";
+
+    const int w = 128, h = 128;
+    // 14 well-separated stars for reliable constellation matching
+    struct SyntheticStar { double x, y, peak; };
+    const std::vector<SyntheticStar> stars = {
+        {24.0, 22.0, 0.55}, {62.0, 20.0, 0.60}, {102.0, 26.0, 0.50},
+        {30.0, 48.0, 0.58}, {76.0, 44.0, 0.65}, {108.0, 54.0, 0.52},
+        {22.0, 76.0, 0.62}, {56.0, 72.0, 0.70}, {94.0, 78.0, 0.56},
+        {34.0, 102.0, 0.54}, {70.0, 100.0, 0.64}, {104.0, 104.0, 0.58},
+        {44.0, 32.0, 0.48}, {86.0, 60.0, 0.52}
+    };
+
+    // 8 dithered offsets covering all Bayer phases + sub-pixel shifts
+    const std::vector<std::pair<double, double>> dithers = {
+        {0.0, 0.0}, {1.0, 0.0}, {0.0, 1.0}, {1.0, 1.0},
+        {0.5, 0.5}, {1.5, 0.5}, {0.5, 1.5}, {1.5, 1.5}
+    };
+
+    const double bgR = 0.10, bgG = 0.20, bgB = 0.05;
+    FitsIO fits;
+    std::string lightPathsJoined;
+
+    for (size_t f = 0; f < dithers.size(); ++f) {
+        auto img = std::make_shared<GrayscaleImage>(w, h);
+        float* data = img->buffer()->data();
+        const double dx = dithers[f].first;
+        const double dy = dithers[f].second;
+
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                int px = x & 1, py = y & 1;
+                // RGGB pattern: (0,0)=R, (1,0)=G, (0,1)=G, (1,1)=B
+                double base = (px == 0 && py == 0) ? bgR : ((px == 1 && py == 1) ? bgB : bgG);
+                // Add slight linear sky gradient to exercise CFA-aware BGE
+                double grad = 0.02 * (static_cast<double>(x) / w - 0.5) + 0.015 * (static_cast<double>(y) / h - 0.5);
+                double val = base + grad;
+
+                // Evaluate stars in frame coordinates (shifted by -dx, -dy so transform is +dx, +dy)
+                for (const auto& s : stars) {
+                    double sx = s.x - dx;
+                    double sy = s.y - dy;
+                    double r2 = (x - sx) * (x - sx) + (y - sy) * (y - sy);
+                    if (r2 < 64.0) {
+                        double cScale = (px == 0 && py == 0) ? 0.9 : ((px == 1 && py == 1) ? 0.6 : 1.0);
+                        val += s.peak * cScale * std::exp(-r2 / (2.0 * 1.6 * 1.6));
+                    }
+                }
+                data[y * w + x] = static_cast<float>(val);
+            }
+        }
+        img->metadata().exposureTime = 60.0;
+        img->metadata().filter = "OSC";
+        img->metadata().fitsKeywords["IMAGETYP"] = "Light";
+        img->metadata().fitsKeywords["BAYERPAT"] = "RGGB";
+
+        std::string path = dir + "/cfa_light_" + std::to_string(f) + ".fits";
+        assert(fits.writeImage(path, img));
+        if (!lightPathsJoined.empty()) lightPathsJoined += ";";
+        lightPathsJoined += path;
+    }
+
+    // Verify planned steps skip Debayer when cfa_drizzle=true
+    std::map<std::string, std::string> cfg1 = {
+        {"stage", "calibrate_register"},
+        {"light_files", lightPathsJoined},
+        {"out_dir", outDir},
+        {"out_prefix", "cfa_test"},
+        {"use_cache", "false"},
+        {"debayer", "true"},
+        {"cfa_drizzle", "true"},
+        {"bayer_pattern", "RGGB"},
+        {"star_min_snr", "4.0"},
+        {"star_min_fwhm", "1.0"},
+        {"star_detection_method", "adaptive"},
+        {"transformation_model", "rigid"}
+    };
+    auto planned = PreprocessingPipeline::getPlannedSteps(cfg1);
+    for (const auto& step : planned) {
+        assert(step.find("Debayer Lights") == std::string::npos && "CFA Sparse Drizzle must skip Debayer step");
+    }
+
+    // Run Stage 1
+    WorkspaceRegistry ws;
+    PreprocessingPipeline pipe;
+    pipe.execute(ws, cfg1);
+
+    std::string regBatchName = "cfa_test_preprocessed_lights_OSC";
+    assert(ws.contains(regBatchName));
+    auto regBatch = std::get<ImageBatchPtr>(ws.getElement(regBatchName));
+    assert(regBatch && regBatch->count() == static_cast<int>(dithers.size()));
+
+    // Verify frames remained un-debayered Grayscale and all registered cleanly
+    ImageVariant firstFrame = regBatch->getImage(0);
+    assert(std::holds_alternative<GrayscaleImagePtr>(firstFrame) && "CFA Sparse Drizzle Stage 1 must keep raw Grayscale frames");
+    int registeredCount = 0;
+    for (int i = 0; i < regBatch->count(); ++i) {
+        if (regBatch->frameMetadata(i).registered) ++registeredCount;
+    }
+    assert(registeredCount == static_cast<int>(dithers.size()) && "Expected all dithered raw CFA frames to register");
+
+    // Run Stage 2 (CFA-aware BGE + CFA Sparse Drizzle + Drizzle-weighted Stacking + Autocrop)
+    std::map<std::string, std::string> cfg2 = {
+        {"stage", "align_stack"},
+        {"registered_light_batch_name", regBatchName},
+        {"out_dir", outDir},
+        {"out_prefix", "cfa_test"},
+        {"use_cache", "false"},
+        {"interpolation_method", "drizzle"},
+        {"cfa_drizzle", "true"},
+        {"bayer_pattern", "RGGB"},
+        {"drizzle_scale", "1.0"},
+        {"drop_shrink", "0.9"},
+        {"run_bge", "true"},
+        {"bge_poly_order", "1"},
+        {"bge_grid_cols", "6"},
+        {"bge_grid_rows", "6"},
+        {"light_stack_method", "average"},
+        {"light_rejection", "none"},
+        {"scale_additive", "true"},
+        {"scale_multiplicative", "true"},
+        {"autocrop", "true"}
+    };
+    pipe.execute(ws, cfg2);
+
+    std::string masterName = "cfa_test_preprocessed_lights_OSC_stacked";
+    assert(ws.contains(masterName));
+    WorkspaceElement masterElem = ws.getElement(masterName);
+    assert(std::holds_alternative<RGBImagePtr>(masterElem) && "CFA Sparse Drizzle output master must be RGB");
+    auto master = std::get<RGBImagePtr>(masterElem);
+    assert(master->width() > 80 && master->height() > 80);
+    assert(master->metadata().fitsKeywords.count("BAYERPAT") == 0 && "RGB master must not retain BAYERPAT");
+
+    // Verify no NaNs in autocropped interior and accurate channel-isolated sky backgrounds
+    int nanCount = 0;
+    const int mw = master->width(), mh = master->height();
+    for (int i = 0; i < mw * mh; ++i) {
+        if (std::isnan(master->r()->buffer()->data()[i]) ||
+            std::isnan(master->g()->buffer()->data()[i]) ||
+            std::isnan(master->b()->buffer()->data()[i])) {
+            ++nanCount;
+        }
+    }
+    assert(nanCount == 0 && "Expected zero NaNs in autocropped 8-frame dithered CFA sparse drizzle master");
+
+    double medR = 0, snR = 0, medG = 0, snG = 0, medB = 0, snB = 0;
+    MathUtils::estimateImageStats(master->r()->buffer()->data(), mw * mh, medR, snR, 2000);
+    MathUtils::estimateImageStats(master->g()->buffer()->data(), mw * mh, medG, snG, 2000);
+    MathUtils::estimateImageStats(master->b()->buffer()->data(), mw * mh, medB, snB, 2000);
+    std::cout << "  CFA Sparse Drizzle Master medians: R=" << medR << ", G=" << medG << ", B=" << medB << std::endl;
+    assert(std::abs(medR - bgR) < 0.015 && "R channel median drifted or bled from G/B");
+    assert(std::abs(medG - bgG) < 0.015 && "G channel median drifted or bled from R/B");
+    assert(std::abs(medB - bgB) < 0.015 && "B channel median drifted or bled from R/G");
+
+    QDir(tmpRoot).removeRecursively();
+    std::cout << "[+] CFA Sparse Drizzle Pipeline End-to-End Test PASSED." << std::endl << std::endl;
+}
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -1040,6 +1206,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testAutocropPostprocessing);
     RUN_TEST(testXisfReaderAndMasterDarkPPW);
     RUN_TEST(testStageCacheAndWorkdirExpansion);
+    RUN_TEST(testCFASparseDrizzlePipeline);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Preprocessing & I/O Tests PASSED!" << std::endl;

@@ -132,10 +132,12 @@ ParameterSchema Algorithm::schemaForName(const std::string& name) {
         return ParameterSchema("Align", "Warps registered batch frames onto a common grid via interpolation or drizzle.", {
             P::makeWorkspaceRef("input_name", "Input", true, "Registered input batch name."),
             P::makeWorkspaceRef("output_name", "Output", true, "Aligned output batch name."),
-            P::makeEnum("interpolation_method", "Interpolation", "drizzle", {"drizzle", "bilinear", "bicubic", "lanczos"}, "Resampling kernel."),
+            P::makeEnum("interpolation_method", "Interpolation", "drizzle", {"drizzle", "cfa_drizzle", "bilinear", "bicubic", "lanczos", "lanczos3", "lanczos4"}, "Resampling kernel."),
             P::makeDouble("drizzle_scale", "Drizzle Scale", 1.0, true, 0.5, true, 4.0, "Output grid scale factor for drizzle."),
             P::makeDouble("drop_shrink", "Drop Shrink", 1.0, true, 0.1, true, 1.0, "Drizzle drop shrink factor (pixfrac)."),
-            P::makeEnum("reference_mode", "Reference Mode", "first", {"first", "best", "custom"}, "Canvas reference frame mode."),
+            P::makeBool("cfa_drizzle", "CFA Sparse Drizzle", false, "Drizzle raw un-debayered Bayer CFA frames directly into native R, G, and B channels."),
+            P::makeEnum("bayer_pattern", "Bayer Pattern", "RGGB", {"RGGB", "BGGR", "GRBG", "GBRG"}, "CFA Bayer matrix pattern for CFA Sparse Drizzle."),
+            P::makeEnum("reference_mode", "Reference Mode", "average_center", {"average_center", "registration", "first", "best", "custom"}, "Canvas reference frame mode."),
             P::makeBool("evict_cache", "Evict Cache", false, "Evict frame buffers from RAM immediately after warping."),
             P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
         });

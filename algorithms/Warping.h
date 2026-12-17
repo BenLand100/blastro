@@ -47,6 +47,33 @@ public:
         const std::array<double, 6>& transform,
         double drizzleScale = 1.0,
         double dropShrink = 1.0);
+
+    struct DrizzleRGBResult {
+        GrayscaleImagePtr rData;
+        GrayscaleImagePtr rWeight;
+        GrayscaleImagePtr gData;
+        GrayscaleImagePtr gWeight;
+        GrayscaleImagePtr bData;
+        GrayscaleImagePtr bWeight;
+    };
+
+    // Normalizes a Bayer pattern string (trims whitespace/quotes, uppercases; defaults to "RGGB").
+    static std::string normalizeBayerPattern(const std::string& pattern);
+
+    // Extracts a full-resolution bilinear-interpolated Green channel from a raw CFA image
+    // for artifact-free star detection and background grid placement without full demosaicing.
+    static GrayscaleImagePtr extractCFAGreenChannel(GrayscaleImagePtr src,
+                                                    const std::string& bayerPattern = "RGGB");
+
+    // True un-debayered Bayer/CFA sparse drizzle forward-mapping.
+    // Maps each raw Bayer photosite directly into its native R, G, or B data/weight plane
+    // in a single pass without prior demosaicing.
+    static DrizzleRGBResult warpDrizzleCFA(
+        GrayscaleImagePtr src,
+        const std::array<double, 6>& transform,
+        const std::string& bayerPattern = "RGGB",
+        double drizzleScale = 1.0,
+        double dropShrink = 1.0);
 };
 
 } // namespace blastro

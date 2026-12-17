@@ -26,6 +26,8 @@
 #include "algorithms/RegisterAlgorithm.h"
 #include "algorithms/StarFindingAlgorithm.h"
 #include "algorithms/AlignAlgorithm.h"
+#include "algorithms/Warping.h"
+#include "core/MathUtils.h"
 #include "algorithms/BackgroundExtractionAlgorithm.h"
 #include "algorithms/StretchingAlgorithm.h"
 #include "algorithms/PreprocessingPipeline.h"
@@ -982,6 +984,90 @@ void testDrizzleReadWrite() {
     QDir(QString::fromStdString(tempDir)).removeRecursively();
 }
 
+void testCFASparseDrizzleWarping() {
+    std::cout << "Running CFA Sparse Drizzle Warping & Stats Test..." << std::endl;
+    const int w = 32, h = 32;
+    const std::vector<std::string> patterns = {"RGGB", "BGGR", "GBRG", "GRBG"};
+
+    auto makeCfaImage = [&](const std::string& pat, float rVal, float gVal, float bVal) {
+        auto img = std::make_shared<GrayscaleImage>(w, h);
+        float* d = img->buffer()->data();
+        int chanMap[2][2] = {{0, 1}, {1, 2}};
+        if (pat == "BGGR") { chanMap[0][0] = 2; chanMap[0][1] = 1; chanMap[1][0] = 1; chanMap[1][1] = 0; }
+        else if (pat == "GBRG") { chanMap[0][0] = 1; chanMap[0][1] = 2; chanMap[1][0] = 0; chanMap[1][1] = 1; }
+        else if (pat == "GRBG") { chanMap[0][0] = 1; chanMap[0][1] = 0; chanMap[1][0] = 2; chanMap[1][1] = 1; }
+        const float vals[3] = {rVal, gVal, bVal};
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                d[y * w + x] = vals[chanMap[y & 1][x & 1]];
+            }
+        }
+        return img;
+    };
+
+    for (const auto& pat : patterns) {
+        auto cfa = makeCfaImage(pat, 0.8f, 0.4f, 0.2f);
+
+        // 1. Fast bilinear G extraction should yield uniform 0.4 with no R/B contamination
+        auto gOnly = Warping::extractCFAGreenChannel(cfa, pat);
+        assert(gOnly && gOnly->width() == w && gOnly->height() == h);
+        const float* gPtr = gOnly->buffer()->data();
+        for (int i = 0; i < w * h; ++i) {
+            assert(approxEqual(gPtr[i], 0.4f, 1e-5) && "extractCFAGreenChannel contaminated by R/B");
+        }
+
+        // 2. CFA sparse drizzle with pixel-center shift (+0.5, +0.5) and dropShrink=0.7
+        //    preserves exact channel separation and leaves true zero-weight sparse holes
+        const std::array<double, 6> centerShift = {1.0, 0.0, 0.5, 0.0, 1.0, 0.5};
+        auto res = Warping::warpDrizzleCFA(cfa, centerShift, pat, 1.0, 0.7);
+        assert(res.rData && res.rWeight && res.gData && res.gWeight && res.bData && res.bWeight);
+
+        int rHit = 0, gHit = 0, bHit = 0;
+        const float* rd = res.rData->buffer()->data();
+        const float* rw = res.rWeight->buffer()->data();
+        const float* gd = res.gData->buffer()->data();
+        const float* gw = res.gWeight->buffer()->data();
+        const float* bd = res.bData->buffer()->data();
+        const float* bw = res.bWeight->buffer()->data();
+        for (int i = 0; i < w * h; ++i) {
+            if (rw[i] > 0.0f) { assert(approxEqual(rd[i] / rw[i], 0.8f, 1e-4)); ++rHit; }
+            if (gw[i] > 0.0f) { assert(approxEqual(gd[i] / gw[i], 0.4f, 1e-4)); ++gHit; }
+            if (bw[i] > 0.0f) { assert(approxEqual(bd[i] / bw[i], 0.2f, 1e-4)); ++bHit; }
+        }
+        assert(rHit == (w * h) / 4 && bHit == (w * h) / 4 && gHit == (w * h) / 2);
+    }
+
+    // 3. Verify drizzled FITS readImage divides by weight, sets zero-weight to NaN, and stats recover exact medians
+    std::string tempDir = TempDirectory::createTempDir("cfa_drizzle_rw");
+    std::string fitsPath = tempDir + "/cfa_sparse.fits";
+    auto cfa = makeCfaImage("RGGB", 0.8f, 0.4f, 0.2f);
+    const std::array<double, 6> centerShift = {1.0, 0.0, 0.5, 0.0, 1.0, 0.5};
+    auto res = Warping::warpDrizzleCFA(cfa, centerShift, "RGGB", 1.0, 0.7);
+    FitsIO fits;
+    assert(fits.writeDrizzleRGBImage(fitsPath, res.rData, res.rWeight, res.gData, res.gWeight, res.bData, res.bWeight));
+
+    ImageVariant loaded = fits.readImage(fitsPath);
+    assert(std::holds_alternative<RGBImagePtr>(loaded));
+    auto rgb = std::get<RGBImagePtr>(loaded);
+
+    int nanCountR = 0;
+    for (int i = 0; i < w * h; ++i) {
+        if (std::isnan(rgb->r()->buffer()->data()[i])) ++nanCountR;
+    }
+    assert(nanCountR > 0 && "Zero-weight sparse drizzled pixels must read back as NaN");
+
+    double medR = 0, snR = 0, medG = 0, snG = 0, medB = 0, snB = 0;
+    MathUtils::estimateImageStats(rgb->r()->buffer()->data(), w * h, medR, snR, 500);
+    MathUtils::estimateImageStats(rgb->g()->buffer()->data(), w * h, medG, snG, 500);
+    MathUtils::estimateImageStats(rgb->b()->buffer()->data(), w * h, medB, snB, 500);
+    assert(approxEqual(medR, 0.8, 1e-3) && "Sparse R median mismatch");
+    assert(approxEqual(medG, 0.4, 1e-3) && "Sparse G median mismatch");
+    assert(approxEqual(medB, 0.2, 1e-3) && "Sparse B median mismatch");
+
+    QDir(QString::fromStdString(tempDir)).removeRecursively();
+    std::cout << "[+] CFA Sparse Drizzle Warping & Stats Test PASSED." << std::endl << std::endl;
+}
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -996,6 +1082,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testLightFramePipeline);
     RUN_TEST(testMutualStackAlignment);
     RUN_TEST(testDrizzleReadWrite);
+    RUN_TEST(testCFASparseDrizzleWarping);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Registration & Alignment Tests PASSED!" << std::endl;
