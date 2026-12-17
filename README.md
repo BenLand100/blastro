@@ -1,6 +1,6 @@
 # BLastro
 
-![BLastro Logo](ui/icons/bl_spacey_icon.png)
+![BLastro Logo](ui/icons/blastro_icon_256.png)
 
 **BLastro** is an open-source astronomical image processing toolkit built with C++17, Qt6, and OpenMP. It supports end-to-end processing of both OSC (One-Shot Color) and Monochrome astrophotography data, from raw calibration frames to final stretched images.
 

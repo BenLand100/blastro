@@ -51,6 +51,7 @@ install_manifest.txt
 *.jpg
 *.jpeg
 *.png
+!ui/icons/*.png
 *.bmp
 
 # Thirdparty dependencies

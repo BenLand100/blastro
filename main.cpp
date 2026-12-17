@@ -73,7 +73,11 @@ int main(int argc, char* argv[]) {
 #else
     app.setApplicationVersion("0.4.0");
 #endif
-    app.setWindowIcon(QIcon(":/icons/bl_spacey_icon.png"));
+    QIcon appIcon;
+    for (int sz : {16, 32, 48, 64, 128, 256, 512}) {
+        appIcon.addFile(QString(":/icons/blastro_icon_%1.png").arg(sz), QSize(sz, sz));
+    }
+    app.setWindowIcon(appIcon);
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QString("BLastro - Astronomical Image Processing Software (v%1)").arg(app.applicationVersion()));

@@ -1,6 +1,12 @@
 <!DOCTYPE RCC><RCC version="1.0">
 <qresource>
-    <file>icons/bl_spacey_icon.png</file>
+    <file>icons/blastro_icon_16.png</file>
+    <file>icons/blastro_icon_32.png</file>
+    <file>icons/blastro_icon_48.png</file>
+    <file>icons/blastro_icon_64.png</file>
+    <file>icons/blastro_icon_128.png</file>
+    <file>icons/blastro_icon_256.png</file>
+    <file>icons/blastro_icon_512.png</file>
     <file>icons/bl_symbol_icon.png</file>
 </qresource>
 </RCC>
