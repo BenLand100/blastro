@@ -18,6 +18,7 @@
 
 #include "algorithms/ColorCalibrationAlgorithm.h"
 #include "algorithms/SirilCatalogReader.h"
+#include "algorithms/SirilSpccDatabase.h"
 #include "algorithms/StarFinder.h"
 #include "core/MathUtils.h"
 #include "core/WorkspaceRegistry.h"
@@ -977,67 +978,9 @@ bool ColorCalibrationAlgorithm::computePhotometricCalibration(RGBImagePtr src,
 // computeSpectralCalibration (SPCC)
 // ─────────────────────────────────────────────────────────────────────────────
 
-static double getSensorQEProfile(const std::string& sensor, double lambdaNm) {
-    if (sensor == "imx294") {
-        double mu = 535.0, sig = 85.0;
-        return 0.82 * std::exp(-0.5 * std::pow((lambdaNm - mu)/sig, 2));
-    } else if (sensor == "kaf8300") {
-        double mu = 550.0, sig = 70.0;
-        return 0.58 * std::exp(-0.5 * std::pow((lambdaNm - mu)/sig, 2));
-    } else if (sensor == "flat") {
-        return 1.0;
-    }
-    // Default: imx571 (BSI CMOS)
-    double mu = 530.0, sig = 95.0;
-    return 0.90 * std::exp(-0.5 * std::pow((lambdaNm - mu)/sig, 2));
-}
-
-static double getFilterTransmissionProfile(const std::string& filter, int channel, double lambdaNm) {
-    if (filter == "astrodon_lrgb") {
-        if (channel == 0) return (lambdaNm >= 595.0 && lambdaNm <= 710.0) ? 0.96 : 0.0;
-        if (channel == 1) return (lambdaNm >= 495.0 && lambdaNm <= 575.0) ? 0.95 : 0.0;
-        if (channel == 2) return (lambdaNm >= 390.0 && lambdaNm <= 510.0) ? 0.95 : 0.0;
-    } else if (filter == "optolong_lrgb") {
-        if (channel == 0) return (lambdaNm >= 605.0 && lambdaNm <= 700.0) ? 0.92 : 0.0;
-        if (channel == 1) return (lambdaNm >= 500.0 && lambdaNm <= 570.0) ? 0.93 : 0.0;
-        if (channel == 2) return (lambdaNm >= 400.0 && lambdaNm <= 500.0) ? 0.93 : 0.0;
-    } else if (filter == "zwo_lrgb") {
-        if (channel == 0) return (lambdaNm >= 600.0 && lambdaNm <= 700.0) ? 0.90 : 0.0;
-        if (channel == 1) return (lambdaNm >= 500.0 && lambdaNm <= 580.0) ? 0.90 : 0.0;
-        if (channel == 2) return (lambdaNm >= 400.0 && lambdaNm <= 510.0) ? 0.90 : 0.0;
-    } else if (filter == "antlia_lrgb") {
-        if (channel == 0) return (lambdaNm >= 600.0 && lambdaNm <= 710.0) ? 0.95 : 0.0;
-        if (channel == 1) return (lambdaNm >= 500.0 && lambdaNm <= 580.0) ? 0.95 : 0.0;
-        if (channel == 2) return (lambdaNm >= 400.0 && lambdaNm <= 505.0) ? 0.95 : 0.0;
-    } else if (filter == "boxcar") {
-        if (channel == 0) return (lambdaNm >= 600.0 && lambdaNm <= 700.0) ? 1.0 : 0.0;
-        if (channel == 1) return (lambdaNm >= 500.0 && lambdaNm <= 600.0) ? 1.0 : 0.0;
-        if (channel == 2) return (lambdaNm >= 400.0 && lambdaNm <= 500.0) ? 1.0 : 0.0;
-    }
-    // Default: baader_lrgb
-    if (channel == 0) return (lambdaNm >= 590.0 && lambdaNm <= 690.0) ? 0.95 : 0.0;
-    if (channel == 1) return (lambdaNm >= 490.0 && lambdaNm <= 580.0) ? 0.95 : 0.0;
-    if (channel == 2) return (lambdaNm >= 400.0 && lambdaNm <= 510.0) ? 0.95 : 0.0;
-    return 0.0;
-}
-
-static double getWhiteReferenceSedProfile(const std::string& whiteRef, double lambdaNm) {
-    if (whiteRef == "g2v") {
-        double T = 5778.0;
-        double lamM = lambdaNm * 1e-9;
-        return 1.0 / (std::pow(lamM, 5) * (std::exp(1.438777e-2 / (lamM * T)) - 1.0));
-    } else if (whiteRef == "equal_energy") {
-        return 1.0;
-    }
-    // Default: avg_spiral
-    double T = 5500.0;
-    double lamM = lambdaNm * 1e-9;
-    return 1.0 / (std::pow(lamM, 5) * (std::exp(1.438777e-2 / (lamM * T)) - 1.0));
-}
-
 static double planckSedProfile(double lambdaNm, double tempK) {
     double lamM = lambdaNm * 1e-9;
-    return 1.0 / (std::pow(lamM, 5) * (std::exp(1.438777e-2 / (lamM * tempK)) - 1.0));
+    return 1.0 / (std::pow(lamM, 5.0) * (std::exp(1.438777e-2 / (lamM * tempK)) - 1.0));
 }
 
 bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
@@ -1054,6 +997,28 @@ bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
                                                             const std::string& filterProfile,
                                                             const std::string& whiteRefProfile,
                                                             std::vector<PCCStarMatch>* starMatches) {
+    SpccParameters params;
+    params.catalog           = catalog;
+    params.spccMode          = "auto";
+    params.sensorProfile     = sensorProfile;
+    params.filterProfile     = filterProfile;
+    params.whiteRefProfile   = whiteRefProfile;
+    params.matchRadiusArcsec = matchRadiusArcsec;
+    params.maxCatalogStars   = maxCatalogStars;
+    params.maxImgStars       = maxImgStars;
+    params.minMag            = minMag;
+    params.maxMag            = maxMag;
+    return computeSpectralCalibration(src, rShift, gShift, bShift, rScale, gScale, bScale,
+                                      infoMsg, params, starMatches, nullptr);
+}
+
+bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
+                                                            double& rShift, double& gShift, double& bShift,
+                                                            double& rScale, double& gScale, double& bScale,
+                                                            std::string& infoMsg,
+                                                            const SpccParameters& params,
+                                                            std::vector<PCCStarMatch>* starMatches,
+                                                            SpccDiagnostics* diagnostics) {
     if (!src) {
         infoMsg = "Invalid RGB image.";
         return false;
@@ -1088,7 +1053,7 @@ bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
         lumProc = downsample2x(lum);
     }
 
-    std::vector<Star> imgStars = StarFinder::findStars(lumProc, maxImgStars, 5.0, "adaptive", 8, 1.5, 0.85, maxImgStars / 2);
+    std::vector<Star> imgStars = StarFinder::findStars(lumProc, params.maxImgStars, 5.0, "adaptive", 8, 1.5, 0.85, params.maxImgStars / 2);
     if (imgStars.empty()) {
         infoMsg = "No stars detected in target image.";
         return false;
@@ -1108,47 +1073,200 @@ bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
     double radiusDeg = (std::max(w, h) * (meta.wcsPixelScale > 0 ? meta.wcsPixelScale : 1.0)) / 3600.0 * 0.7;
     if (radiusDeg < 0.1) radiusDeg = 0.5;
 
-    std::vector<CatalogStar> catStars = fetchCatalogStars(centerRa, centerDec, radiusDeg, catalog, "", infoMsg, maxCatalogStars, minMag, maxMag);
+    std::vector<CatalogStar> catStars = fetchCatalogStars(
+        centerRa, centerDec, radiusDeg, params.catalog, "", infoMsg,
+        params.maxCatalogStars, params.minMag, params.maxMag);
     if (catStars.empty()) {
         return false;
     }
 
-    // Integrate White Reference SED across response curves
-    double whiteIntR = 0.0, whiteIntG = 0.0, whiteIntB = 0.0;
-    for (double lam = 380.0; lam <= 750.0; lam += 2.0) {
-        double qe = getSensorQEProfile(sensorProfile, lam);
-        double wSed = getWhiteReferenceSedProfile(whiteRefProfile, lam);
-        double tR = getFilterTransmissionProfile(filterProfile, 0, lam);
-        double tG = getFilterTransmissionProfile(filterProfile, 1, lam);
-        double tB = getFilterTransmissionProfile(filterProfile, 2, lam);
-        whiteIntR += wSed * qe * tR;
-        whiteIntG += wSed * qe * tG;
-        whiteIntB += wSed * qe * tB;
+    // ── Resolve equipment spectral response curves from Siril SPCC database ──
+    SirilSpccDatabase db = SirilSpccDatabase::load(params.spccDbFolder);
+    SpccEquipmentMatch autoMatch = db.matchFromMetadata(meta);
+
+    std::string mode = params.spccMode;
+    std::transform(mode.begin(), mode.end(), mode.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (mode != "osc" && mode != "mono") {
+        // Infer mode: explicit mono R/G/B filter overrides or mono filter set -> mono; else FITS match
+        if (!params.monoRFilter.empty() || !params.monoGFilter.empty() || !params.monoBFilter.empty()) {
+            mode = "mono";
+        } else if (!params.filterProfile.empty() && db.findOscFilter(params.filterProfile)) {
+            mode = "osc";
+        } else if (!params.filterProfile.empty() && db.findMonoFilterSet(params.filterProfile)) {
+            // If FITS strongly says OSC (e.g. legacy caller passed default "baader_lrgb" on an OSC image),
+            // prefer OSC when the database has an OSC sensor match unless mode was explicitly "mono".
+            mode = (autoMatch.mode == "osc" && params.filterProfile == "baader_lrgb" && db.hasSirilData())
+                 ? "osc"
+                 : "mono";
+        } else {
+            mode = autoMatch.mode;
+        }
     }
-    if (whiteIntG <= 1e-12) whiteIntG = 1.0;
-    if (whiteIntR <= 1e-12) whiteIntR = 1.0;
-    if (whiteIntB <= 1e-12) whiteIntB = 1.0;
+
+    bool usedDbCurves = false;
+    std::string resolvedSensorName;
+    std::string resolvedFilterDesc;
+    std::string resolvedWhiteRefName;
+
+    constexpr int N_GRID = SirilCatalogReader::XP_NUM_SAMPLES; // 343 samples: 336..1020 nm, step 2 nm
+    std::vector<double> gridLambda(N_GRID);
+    std::vector<double> respR(N_GRID, 0.0);
+    std::vector<double> respG(N_GRID, 0.0);
+    std::vector<double> respB(N_GRID, 0.0);
+    for (int k = 0; k < N_GRID; ++k) {
+        gridLambda[k] = SirilCatalogReader::XP_LAMBDA_START_NM + k * SirilCatalogReader::XP_LAMBDA_STEP_NM;
+    }
+
+    if (mode == "osc") {
+        std::string reqSensor = !params.sensorProfile.empty() ? params.sensorProfile : autoMatch.sensorId;
+        const OscSensorProfile* oscSensor = db.findOscSensor(reqSensor);
+        SpectralCurve cR, cG, cB;
+        if (oscSensor) {
+            cR = oscSensor->red;
+            cG = oscSensor->green;
+            cB = oscSensor->blue;
+            resolvedSensorName = oscSensor->displayName() + " (Siril DB)";
+            usedDbCurves = true;
+        } else {
+            std::string fallbackId = reqSensor.empty() ? "imx571" : reqSensor;
+            cR = SirilSpccDatabase::makeAnalyticOscSensorChannel(fallbackId, 0);
+            cG = SirilSpccDatabase::makeAnalyticOscSensorChannel(fallbackId, 1);
+            cB = SirilSpccDatabase::makeAnalyticOscSensorChannel(fallbackId, 2);
+            resolvedSensorName = fallbackId + " (analytic OSC fallback)";
+        }
+
+        // Optional OSC filter (UV/IR cut, LP filter, duoband, etc.)
+        std::string reqFilter = params.filterProfile;
+        if (reqFilter.empty() || reqFilter == "baader_lrgb") {
+            reqFilter = autoMatch.oscFilterId;
+        }
+        const OscFilterProfile* oscFilter = db.findOscFilter(reqFilter);
+        SpectralCurve fCurve = oscFilter ? oscFilter->transmission : SirilSpccDatabase::makeFlatCurve(1.0);
+        if (oscFilter) {
+            resolvedFilterDesc = oscFilter->displayName();
+            usedDbCurves = true;
+        } else {
+            resolvedFilterDesc = "No filter";
+        }
+
+        // Optional OSC LPF (DSLR built-in UV/IR blocking filter)
+        std::string reqLpf = !params.oscLpfProfile.empty() ? params.oscLpfProfile : autoMatch.oscLpfId;
+        const OscFilterProfile* oscLpf = db.findOscLpf(reqLpf);
+        SpectralCurve lpfCurve = oscLpf ? oscLpf->transmission : SirilSpccDatabase::makeFlatCurve(1.0);
+        if (oscLpf) {
+            resolvedFilterDesc += " + " + oscLpf->displayName();
+            usedDbCurves = true;
+        }
+
+        for (int k = 0; k < N_GRID; ++k) {
+            double lam = gridLambda[k];
+            double t = fCurve.evaluate(lam) * lpfCurve.evaluate(lam);
+            respR[k] = cR.evaluate(lam) * t;
+            respG[k] = cG.evaluate(lam) * t;
+            respB[k] = cB.evaluate(lam) * t;
+        }
+    } else {
+        // Mono mode: Mono Sensor QE * per-channel R/G/B filter transmission
+        std::string reqSensor = !params.sensorProfile.empty() ? params.sensorProfile : autoMatch.sensorId;
+        const MonoSensorProfile* monoSensor = db.findMonoSensor(reqSensor);
+        SpectralCurve qeCurve;
+        if (monoSensor) {
+            qeCurve = monoSensor->qe;
+            resolvedSensorName = monoSensor->displayName() + " (Siril DB)";
+            usedDbCurves = true;
+        } else {
+            std::string fallbackId = reqSensor.empty() ? "imx571" : reqSensor;
+            qeCurve = SirilSpccDatabase::makeAnalyticMonoSensor(fallbackId);
+            resolvedSensorName = fallbackId + " (analytic mono fallback)";
+        }
+
+        std::string reqSet = !params.filterProfile.empty() ? params.filterProfile : autoMatch.monoFilterSetModel;
+        const MonoFilterSet* fSet = db.findMonoFilterSet(reqSet);
+
+        std::string rId = !params.monoRFilter.empty() ? params.monoRFilter : (fSet ? fSet->redFilterId : "");
+        std::string gId = !params.monoGFilter.empty() ? params.monoGFilter : (fSet ? fSet->greenFilterId : "");
+        std::string bId = !params.monoBFilter.empty() ? params.monoBFilter : (fSet ? fSet->blueFilterId : "");
+
+        const MonoFilterProfile* fR = db.findMonoFilter(rId, "RED");
+        const MonoFilterProfile* fG = db.findMonoFilter(gId, "GREEN");
+        const MonoFilterProfile* fB = db.findMonoFilter(bId, "BLUE");
+
+        std::string fallbackFilter = reqSet.empty() ? "baader_lrgb" : reqSet;
+        SpectralCurve cFR = fR ? fR->transmission : SirilSpccDatabase::makeAnalyticMonoFilter(fallbackFilter, 0);
+        SpectralCurve cFG = fG ? fG->transmission : SirilSpccDatabase::makeAnalyticMonoFilter(fallbackFilter, 1);
+        SpectralCurve cFB = fB ? fB->transmission : SirilSpccDatabase::makeAnalyticMonoFilter(fallbackFilter, 2);
+
+        if (fR && fG && fB) {
+            usedDbCurves = true;
+            if (fSet && params.monoRFilter.empty() && params.monoGFilter.empty() && params.monoBFilter.empty()) {
+                resolvedFilterDesc = fSet->model + " (Siril DB)";
+            } else {
+                resolvedFilterDesc = fR->displayName() + " / " + fG->displayName() + " / " + fB->displayName();
+            }
+        } else {
+            resolvedFilterDesc = fallbackFilter + " (analytic fallback)";
+        }
+
+        for (int k = 0; k < N_GRID; ++k) {
+            double lam = gridLambda[k];
+            double qe = qeCurve.evaluate(lam);
+            respR[k] = qe * cFR.evaluate(lam);
+            respG[k] = qe * cFG.evaluate(lam);
+            respB[k] = qe * cFB.evaluate(lam);
+        }
+    }
+
+    // White Reference SED
+    const WhiteRefProfile* wbRef = db.findWhiteRef(params.whiteRefProfile);
+    SpectralCurve wbCurve;
+    if (wbRef) {
+        wbCurve = wbRef->sed;
+        resolvedWhiteRefName = wbRef->displayName() + " (Siril DB)";
+        usedDbCurves = true;
+    } else {
+        wbCurve = SirilSpccDatabase::makeAnalyticWhiteRef(params.whiteRefProfile);
+        resolvedWhiteRefName = params.whiteRefProfile + " (analytic fallback)";
+    }
+
+    // ── Photon-flux trapezoidal integration of White Reference SED ───────────
+    // CMOS/CCD sensors count photons: N_C = ∫ λ * F_λ(λ) * R_C(λ) dλ
+    // (constant factor 1/(hc) and Δλ=2nm cancel out in all channel ratios)
+    double whiteIntR = 0.0, whiteIntG = 0.0, whiteIntB = 0.0;
+    for (int k = 0; k < N_GRID; ++k) {
+        double trapW = (k == 0 || k == N_GRID - 1) ? 0.5 : 1.0;
+        double lam = gridLambda[k];
+        double photonFlux = trapW * lam * wbCurve.evaluate(lam);
+        whiteIntR += photonFlux * respR[k];
+        whiteIntG += photonFlux * respG[k];
+        whiteIntB += photonFlux * respB[k];
+    }
+    if (whiteIntR <= 1e-30 || whiteIntG <= 1e-30 || whiteIntB <= 1e-30) {
+        infoMsg = "White reference SED has zero overlap with selected sensor/filter passbands.";
+        return false;
+    }
 
     double whiteNormR = whiteIntR / whiteIntG;
     double whiteNormB = whiteIntB / whiteIntG;
 
-    // Cross-match image stars with catalog stars & calculate synthetic SED integrals
-    struct SpccMatch {
-        double obsR = 0.0;
-        double obsG = 0.0;
-        double obsB = 0.0;
-        double synR = 0.0;
-        double synG = 0.0;
-        double synB = 0.0;
-        double catGMag = 0.0;
+    // ── Cross-match image stars with catalog stars & integrate stellar SEDs ──
+    struct SpccEntry {
+        double obsRG    = 0.0; // Observed R/G flux ratio
+        double obsBG    = 0.0; // Observed B/G flux ratio
+        double targetRG = 0.0; // Expected white-balanced R/G ratio
+        double targetBG = 0.0; // Expected white-balanced B/G ratio
+        double weight   = 1.0; // SNR² weight = observed G flux
+        double catGMag  = 0.0;
+        bool   active   = true;
     };
 
-    std::vector<SpccMatch> matches;
+    std::vector<SpccEntry> entries;
     float rShiftF = static_cast<float>(rShift);
     float gShiftF = static_cast<float>(gShift);
     float bShiftF = static_cast<float>(bShift);
 
-    double matchRadiusDeg = std::max(45.0, matchRadiusArcsec) / 3600.0;
+    double matchRadiusDeg = std::max(45.0, params.matchRadiusArcsec) / 3600.0;
+    bool anyXpUsed = false;
 
     for (const auto& st : imgStars) {
         double starRa = 0.0, starDec = 0.0;
@@ -1167,129 +1285,212 @@ bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
             }
         }
 
-        if (bestCat) {
-            int cx = static_cast<int>(std::round(st.x));
-            int cy = static_cast<int>(std::round(st.y));
-            int rad = std::max(2, static_cast<int>(std::ceil(st.fwhm * 1.5)));
+        if (!bestCat) continue;
 
-            if (cx - rad < 0 || cx + rad >= w || cy - rad < 0 || cy + rad >= h) continue;
+        int cx = static_cast<int>(std::round(st.x));
+        int cy = static_cast<int>(std::round(st.y));
+        int rad = std::max(2, static_cast<int>(std::ceil(st.fwhm * 1.5)));
+        if (cx - rad < 0 || cx + rad >= w || cy - rad < 0 || cy + rad >= h) continue;
 
-            double sumR = 0.0, sumG = 0.0, sumB = 0.0;
-            bool saturated = false;
+        double sumR = 0.0, sumG = 0.0, sumB = 0.0;
+        bool saturated = false;
 
-            for (int dy = -rad; dy <= rad; ++dy) {
-                for (int dx = -rad; dx <= rad; ++dx) {
-                    if (dx * dx + dy * dy > rad * rad) continue;
-                    size_t idx = static_cast<size_t>(cy + dy) * w + (cx + dx);
+        for (int dy = -rad; dy <= rad; ++dy) {
+            for (int dx = -rad; dx <= rad; ++dx) {
+                if (dx * dx + dy * dy > rad * rad) continue;
+                size_t idx = static_cast<size_t>(cy + dy) * w + (cx + dx);
 
-                    float pR = rData[idx];
-                    float pG = gData[idx];
-                    float pB = bData[idx];
+                float pR = rData[idx];
+                float pG = gData[idx];
+                float pB = bData[idx];
 
-                    if (pR > 0.95f || pG > 0.95f || pB > 0.95f) {
-                        saturated = true;
-                        break;
-                    }
-
-                    sumR += std::max(0.0f, pR - rShiftF);
-                    sumG += std::max(0.0f, pG - gShiftF);
-                    sumB += std::max(0.0f, pB - bShiftF);
+                if (pR > 0.95f || pG > 0.95f || pB > 0.95f) {
+                    saturated = true;
+                    break;
                 }
-                if (saturated) break;
+
+                sumR += std::max(0.0f, pR - rShiftF);
+                sumG += std::max(0.0f, pG - gShiftF);
+                sumB += std::max(0.0f, pB - bShiftF);
             }
-
-            if (saturated || sumG < 1e-5 || sumR < 1e-5 || sumB < 1e-5) continue;
-
-            // Compute synthetic flux for star using sensor QE + filter transmission.
-            // Prefer real Gaia DR3 XP sampled spectrum when available (from Siril local/remote catalog);
-            // fall back to Ballesteros/Planck blackbody SED for legacy VizieR broadband magnitudes.
-            double synIntR = 0.0, synIntG = 0.0, synIntB = 0.0;
-            if (bestCat->hasXpSpectrum()) {
-                for (double lam = 380.0; lam <= 750.0; lam += 2.0) {
-                    int idx = static_cast<int>(std::round((lam - SirilCatalogReader::XP_LAMBDA_START_NM) /
-                                                          SirilCatalogReader::XP_LAMBDA_STEP_NM));
-                    if (idx < 0 || idx >= SirilCatalogReader::XP_NUM_SAMPLES) continue;
-                    double qe = getSensorQEProfile(sensorProfile, lam);
-                    double sSed = static_cast<double>(bestCat->xpSpectrum[static_cast<size_t>(idx)]);
-                    synIntR += sSed * qe * getFilterTransmissionProfile(filterProfile, 0, lam);
-                    synIntG += sSed * qe * getFilterTransmissionProfile(filterProfile, 1, lam);
-                    synIntB += sSed * qe * getFilterTransmissionProfile(filterProfile, 2, lam);
-                }
-            } else {
-                double colorIdx = bestCat->bpMag - bestCat->rpMag;
-                double teff = 4600.0 / (0.92 * colorIdx + 1.70) + 3000.0;
-                teff = std::clamp(teff, 2500.0, 30000.0);
-                for (double lam = 380.0; lam <= 750.0; lam += 2.0) {
-                    double qe = getSensorQEProfile(sensorProfile, lam);
-                    double sSed = planckSedProfile(lam, teff);
-                    synIntR += sSed * qe * getFilterTransmissionProfile(filterProfile, 0, lam);
-                    synIntG += sSed * qe * getFilterTransmissionProfile(filterProfile, 1, lam);
-                    synIntB += sSed * qe * getFilterTransmissionProfile(filterProfile, 2, lam);
-                }
-            }
-            // Real Gaia DR3 XP spectra are in physical W/m^2/nm (~1e-19 to 1e-13),
-            // so only reject truly zero/non-positive integrals before taking ratios.
-            if (synIntG <= 1e-35 || synIntR <= 1e-35 || synIntB <= 1e-35) continue;
-
-            SpccMatch m;
-            m.obsR = sumR;
-            m.obsG = sumG;
-            m.obsB = sumB;
-            m.synR = (synIntR / synIntG) / whiteNormR;
-            m.synB = (synIntB / synIntG) / whiteNormB;
-            m.synG = 1.0;
-            m.catGMag = bestCat->gMag;
-            matches.push_back(m);
+            if (saturated) break;
         }
+
+        if (saturated || sumG < 1e-5 || sumR < 1e-5 || sumB < 1e-5) continue;
+
+        // Photon-flux trapezoidal integration across full 336-1020 nm Gaia XP grid
+        double synIntR = 0.0, synIntG = 0.0, synIntB = 0.0;
+        if (bestCat->hasXpSpectrum()) {
+            anyXpUsed = true;
+            for (int k = 0; k < N_GRID; ++k) {
+                double trapW = (k == 0 || k == N_GRID - 1) ? 0.5 : 1.0;
+                double lam = gridLambda[k];
+                double sSed = std::max(0.0, static_cast<double>(bestCat->xpSpectrum[static_cast<size_t>(k)]));
+                double photonFlux = trapW * lam * sSed;
+                synIntR += photonFlux * respR[k];
+                synIntG += photonFlux * respG[k];
+                synIntB += photonFlux * respB[k];
+            }
+        } else {
+            double colorIdx = bestCat->bpMag - bestCat->rpMag;
+            double teff = std::clamp(4600.0 / (0.92 * colorIdx + 1.70) + 3000.0, 2500.0, 30000.0);
+            for (int k = 0; k < N_GRID; ++k) {
+                double trapW = (k == 0 || k == N_GRID - 1) ? 0.5 : 1.0;
+                double lam = gridLambda[k];
+                double photonFlux = trapW * lam * planckSedProfile(lam, teff);
+                synIntR += photonFlux * respR[k];
+                synIntG += photonFlux * respG[k];
+                synIntB += photonFlux * respB[k];
+            }
+        }
+
+        if (synIntG <= 1e-35 || synIntR <= 1e-35 || synIntB <= 1e-35) continue;
+
+        SpccEntry e;
+        e.obsRG    = sumR / sumG;
+        e.obsBG    = sumB / sumG;
+        e.targetRG = (synIntR / synIntG) / whiteNormR;
+        e.targetBG = (synIntB / synIntG) / whiteNormB;
+        e.weight   = sumG;
+        e.catGMag  = bestCat->gMag;
+        e.active   = true;
+        entries.push_back(e);
     }
 
-    if (matches.size() < 3) {
-        infoMsg = "Insufficient matching unsaturated stars found for Spectral calibration (" + std::to_string(matches.size()) + " matched).";
+    if (entries.size() < 3) {
+        infoMsg = "Insufficient matching unsaturated stars found for Spectral calibration (" + std::to_string(entries.size()) + " matched).";
         return false;
     }
 
-    // Compute channel scale factors via robust median ratios
-    std::vector<double> rScaleRatios, bScaleRatios;
-    rScaleRatios.reserve(matches.size());
-    bScaleRatios.reserve(matches.size());
+    // ── SNR-weighted, iteratively sigma-clipped 1-parameter regression ───────
+    // Fits: obsRatio_i = k * targetRatio_i  ->  scale = 1 / k
+    auto fitChannel = [&](auto getTarget, auto getObs, double& kOut, double& rmsOut, size_t& activeOut) -> bool {
+        for (auto& e : entries) e.active = true;
 
-    for (const auto& m : matches) {
-        double obsRatioR = m.obsR / m.obsG;
-        double obsRatioB = m.obsB / m.obsG;
-        if (m.synR > 1e-6 && obsRatioR > 1e-6) {
-            rScaleRatios.push_back(m.synR / obsRatioR);
-        }
-        if (m.synB > 1e-6 && obsRatioB > 1e-6) {
-            bScaleRatios.push_back(m.synB / obsRatioB);
-        }
-    }
+        auto solveK = [&]() -> bool {
+            double num = 0.0, den = 0.0;
+            for (const auto& e : entries) {
+                if (!e.active) continue;
+                double x = getTarget(e);
+                double y = getObs(e);
+                num += e.weight * x * y;
+                den += e.weight * x * x;
+            }
+            if (den <= 1e-20 || num <= 1e-20) return false;
+            kOut = num / den;
+            return true;
+        };
 
-    if (rScaleRatios.empty() || bScaleRatios.empty()) {
-        infoMsg = "Failed to calculate Spectral calibration channel gains.";
+        auto computeRms = [&]() -> double {
+            double sumW = 0.0, sumWR2 = 0.0;
+            for (const auto& e : entries) {
+                if (!e.active) continue;
+                double r = getObs(e) - kOut * getTarget(e);
+                sumW   += e.weight;
+                sumWR2 += e.weight * r * r;
+            }
+            return (sumW > 1e-12) ? std::sqrt(sumWR2 / sumW) : 0.0;
+        };
+
+        if (!solveK()) return false;
+        rmsOut = computeRms();
+
+        const int maxIter = 5;
+        const double sigmaThresh = 2.5;
+        for (int iter = 0; iter < maxIter; ++iter) {
+            if (rmsOut < 1e-12) break;
+            int rejected = 0;
+            for (auto& e : entries) {
+                if (!e.active) continue;
+                double r = std::abs(getObs(e) - kOut * getTarget(e));
+                if (r > sigmaThresh * rmsOut) {
+                    e.active = false;
+                    ++rejected;
+                }
+            }
+            if (rejected == 0) break;
+
+            size_t survivors = static_cast<size_t>(std::count_if(entries.begin(), entries.end(),
+                                                                 [](const SpccEntry& e) { return e.active; }));
+            if (survivors < 3) {
+                for (auto& e : entries) e.active = true;
+                solveK();
+                rmsOut = computeRms();
+                break;
+            }
+            if (!solveK()) {
+                for (auto& e : entries) e.active = true;
+                solveK();
+                rmsOut = computeRms();
+                break;
+            }
+            rmsOut = computeRms();
+        }
+
+        activeOut = static_cast<size_t>(std::count_if(entries.begin(), entries.end(),
+                                                      [](const SpccEntry& e) { return e.active; }));
+        return true;
+    };
+
+    double kR = 1.0, kB = 1.0;
+    double rmsR = 0.0, rmsB = 0.0;
+    size_t activeR = 0, activeB = 0;
+
+    bool okR = fitChannel([](const SpccEntry& e) { return e.targetRG; },
+                          [](const SpccEntry& e) { return e.obsRG; },
+                          kR, rmsR, activeR);
+    bool okB = fitChannel([](const SpccEntry& e) { return e.targetBG; },
+                          [](const SpccEntry& e) { return e.obsBG; },
+                          kB, rmsB, activeB);
+
+    if (!okR || !okB || kR <= 1e-6 || kB <= 1e-6) {
+        infoMsg = "Failed to solve Spectral calibration channel gains.";
         return false;
     }
 
-    std::sort(rScaleRatios.begin(), rScaleRatios.end());
-    std::sort(bScaleRatios.begin(), bScaleRatios.end());
-
-    rScale = rScaleRatios[rScaleRatios.size() / 2];
+    rScale = 1.0 / kR;
     gScale = 1.0;
-    bScale = bScaleRatios[bScaleRatios.size() / 2];
+    bScale = 1.0 / kB;
 
     if (starMatches) {
         starMatches->clear();
-        for (const auto& m : matches) {
+        starMatches->reserve(entries.size());
+        for (const auto& e : entries) {
             PCCStarMatch sm;
-            sm.obsRG = m.obsR / m.obsG;
-            sm.obsBG = m.obsB / m.obsG;
-            sm.catRG = m.synR;
-            sm.catBG = m.synB;
-            sm.catGMag = m.catGMag;
+            sm.obsRG   = e.obsRG;
+            sm.obsBG   = e.obsBG;
+            sm.catRG   = e.targetRG * kR;
+            sm.catBG   = e.targetBG * kB;
+            sm.catGMag = e.catGMag;
             starMatches->push_back(sm);
         }
     }
 
-    infoMsg = "Spectral calibration solved: " + std::to_string(matches.size()) + " stars matched using Sensor: " + sensorProfile + ", Filter: " + filterProfile + ", WhiteRef: " + whiteRefProfile + ".";
+    if (diagnostics) {
+        diagnostics->usedSirilEquipmentDb  = usedDbCurves;
+        diagnostics->usedGaiaXpSpectra     = anyXpUsed;
+        diagnostics->resolvedMode          = mode;
+        diagnostics->resolvedSensor        = resolvedSensorName;
+        diagnostics->resolvedFilterSummary = resolvedFilterDesc;
+        diagnostics->resolvedWhiteRef      = resolvedWhiteRefName;
+        diagnostics->matchedStars          = entries.size();
+        diagnostics->activeStarsR          = activeR;
+        diagnostics->activeStarsB          = activeB;
+        diagnostics->rmsR                  = rmsR;
+        diagnostics->rmsB                  = rmsB;
+        diagnostics->wavelengthsNm         = std::move(gridLambda);
+        diagnostics->responseR             = std::move(respR);
+        diagnostics->responseG             = std::move(respG);
+        diagnostics->responseB             = std::move(respB);
+    }
+
+    std::string modeTag = (mode == "osc") ? "OSC" : "Mono";
+    infoMsg = "SPCC (" + modeTag + ") solved: " + std::to_string(entries.size())
+            + " stars matched (" + std::to_string(activeR) + "/" + std::to_string(activeB)
+            + " survived R/B 2.5σ clip). Sensor: " + resolvedSensorName
+            + ", Filter: " + resolvedFilterDesc
+            + ", WhiteRef: " + resolvedWhiteRefName
+            + (anyXpUsed ? " [Gaia DR3 XP]." : " [Planck SED fallback].");
     return true;
 }
 
@@ -1367,17 +1568,24 @@ void ColorCalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
             throw std::runtime_error("Photometric Color Calibration failed: " + infoMsg);
         }
     } else if (mode == "spectral") {
-        std::string catalog     = getString("catalog", "gaia_dr3");
-        double matchRadius      = getDouble("match_radius", 5.0);
-        int maxCatStars         = getInt("max_catalog_stars", 2000);
-        int maxImgStars         = getInt("max_img_stars", 2000);
-        double minMag           = getDouble("min_mag", 8.0);
-        double maxMag           = getDouble("max_mag", 16.0);
-        std::string sensor      = getString("sensor_profile", "imx571");
-        std::string filter      = getString("filter_profile", "baader_lrgb");
-        std::string whiteRef    = getString("white_ref_profile", "avg_spiral");
+        SpccParameters spcc;
+        spcc.catalog           = getString("catalog", "gaia_dr3");
+        spcc.spccMode          = getString("spcc_mode", "auto");
+        spcc.matchRadiusArcsec = getDouble("match_radius", 5.0);
+        spcc.maxCatalogStars   = getInt("max_catalog_stars", 2000);
+        spcc.maxImgStars       = getInt("max_img_stars", 2000);
+        spcc.minMag            = getDouble("min_mag", 8.0);
+        spcc.maxMag            = getDouble("max_mag", 16.0);
+        spcc.sensorProfile     = getString("sensor_profile", "");
+        spcc.filterProfile     = getString("filter_profile", "");
+        spcc.oscLpfProfile     = getString("osc_lpf_profile", "");
+        spcc.monoRFilter       = getString("mono_r_filter", "");
+        spcc.monoGFilter       = getString("mono_g_filter", "");
+        spcc.monoBFilter       = getString("mono_b_filter", "");
+        spcc.whiteRefProfile   = getString("white_ref_profile", "avg_spiral");
+        spcc.spccDbFolder      = getString("spcc_db_folder", "");
         std::string infoMsg;
-        if (!computeSpectralCalibration(src, rShift, gShift, bShift, rScale, gScale, bScale, infoMsg, catalog, matchRadius, maxCatStars, maxImgStars, minMag, maxMag, sensor, filter, whiteRef)) {
+        if (!computeSpectralCalibration(src, rShift, gShift, bShift, rScale, gScale, bScale, infoMsg, spcc)) {
             throw std::runtime_error("Spectral Color Calibration failed: " + infoMsg);
         }
     } else if (mode == "manual") {

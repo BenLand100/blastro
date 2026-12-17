@@ -220,6 +220,118 @@ void PCCScatterPlot::paintEvent(QPaintEvent*) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// SPCCResponsePlot
+// ─────────────────────────────────────────────────────────────────────────────
+
+SPCCResponsePlot::SPCCResponsePlot(QWidget* parent)
+    : QWidget(parent)
+{
+    setMinimumHeight(130);
+    setMaximumHeight(165);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    setStyleSheet("background-color: #1a1a2e;");
+}
+
+void SPCCResponsePlot::setCurves(const std::vector<double>& wavelengthsNm,
+                                 const std::vector<double>& respR,
+                                 const std::vector<double>& respG,
+                                 const std::vector<double>& respB,
+                                 const std::string& subtitle) {
+    m_wl = wavelengthsNm;
+    m_r  = respR;
+    m_g  = respG;
+    m_b  = respB;
+    m_subtitle = subtitle;
+    update();
+}
+
+void SPCCResponsePlot::paintEvent(QPaintEvent*) {
+    QPainter p(this);
+    p.setRenderHint(QPainter::Antialiasing);
+
+    p.fillRect(rect(), QColor(26, 26, 46));
+
+    const int mL = 48, mR = 14, mT = 24, mB = 28;
+    QRectF area(mL, mT, width() - mL - mR, height() - mT - mB);
+    if (area.width() < 20 || area.height() < 20 || m_wl.size() < 2) return;
+
+    p.fillRect(area, QColor(20, 20, 38));
+    p.setPen(QPen(QColor(50, 55, 80), 0.5));
+    p.drawRect(area);
+
+    double xMin = 350.0, xMax = 1000.0;
+    double yMax = 0.01;
+    for (size_t i = 0; i < m_wl.size(); ++i) {
+        if (i < m_r.size()) yMax = std::max(yMax, m_r[i]);
+        if (i < m_g.size()) yMax = std::max(yMax, m_g[i]);
+        if (i < m_b.size()) yMax = std::max(yMax, m_b[i]);
+    }
+    yMax *= 1.08;
+
+    auto toPt = [&](double lam, double val) {
+        double px = area.left() + (lam - xMin) / (xMax - xMin) * area.width();
+        double py = area.bottom() - std::clamp(val / yMax, 0.0, 1.0) * area.height();
+        return QPointF(px, py);
+    };
+
+    // Vertical wavelength grid lines (400..900 nm)
+    QFont font = p.font();
+    font.setPointSizeF(8.0);
+    p.setFont(font);
+    QFontMetrics fm(font);
+    for (int wl = 400; wl <= 900; wl += 100) {
+        QPointF p0 = toPt(wl, 0.0);
+        QPointF p1 = toPt(wl, yMax);
+        p.setPen(QPen(QColor(50, 55, 80), 0.5, Qt::DashLine));
+        p.drawLine(p0, p1);
+        p.setPen(QColor(140, 150, 180));
+        QString lbl = QString::number(wl) + "nm";
+        int tw = fm.horizontalAdvance(lbl);
+        p.drawText(QRectF(p0.x() - tw / 2.0, area.bottom() + 4, tw + 4, 14), lbl);
+    }
+
+    auto drawCurve = [&](const std::vector<double>& vals, const QColor& col) {
+        if (vals.size() != m_wl.size()) return;
+        QPainterPath path;
+        bool started = false;
+        for (size_t i = 0; i < m_wl.size(); ++i) {
+            if (m_wl[i] < xMin || m_wl[i] > xMax) continue;
+            QPointF pt = toPt(m_wl[i], vals[i]);
+            if (!started) {
+                path.moveTo(pt);
+                started = true;
+            } else {
+                path.lineTo(pt);
+            }
+        }
+        p.setPen(QPen(col, 1.8));
+        p.setBrush(Qt::NoBrush);
+        p.drawPath(path);
+    };
+
+    drawCurve(m_r, QColor(235, 85, 80));
+    drawCurve(m_g, QColor(80, 210, 110));
+    drawCurve(m_b, QColor(80, 155, 240));
+
+    // Title
+    QFont titleFont = font;
+    titleFont.setBold(true);
+    p.setFont(titleFont);
+    p.setPen(QColor(190, 200, 220));
+    QString title = "System Spectral Response  QE(\u03BB) \u00D7 Filter(\u03BB)";
+    if (!m_subtitle.empty()) {
+        title += "  \u2014  " + QString::fromStdString(m_subtitle);
+    }
+    p.drawText(QRect(mL, 3, width() - mL - mR, mT - 3), Qt::AlignLeft | Qt::AlignVCenter, title);
+
+    // Y peak label
+    p.setFont(font);
+    p.setPen(QColor(140, 150, 180));
+    p.drawText(QRect(4, mT - 4, mL - 8, 14), Qt::AlignRight, QString::number(yMax / 1.08, 'f', 2));
+    p.drawText(QRect(4, static_cast<int>(area.bottom()) - 10, mL - 8, 14), Qt::AlignRight, "0.00");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // PCCResultsWindow
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -264,6 +376,11 @@ PCCResultsWindow::PCCResultsWindow(QWidget* parent)
     plotRow->addWidget(m_bgPlot, 1);
     root->addLayout(plotRow, 1);
 
+    // Optional SPCC spectral response plot (hidden for PCC)
+    m_responsePlot = new SPCCResponsePlot(this);
+    m_responsePlot->setVisible(false);
+    root->addWidget(m_responsePlot, 0);
+
     // Statistics panel
     m_statsLabel = new QLabel("No results yet.", this);
     m_statsLabel->setObjectName("stats");
@@ -272,7 +389,7 @@ PCCResultsWindow::PCCResultsWindow(QWidget* parent)
     m_statsLabel->setMinimumHeight(110);
     root->addWidget(m_statsLabel, 0);
 
-    resize(700, 560);
+    resize(740, 620);
 }
 
 void PCCResultsWindow::setResults(const std::vector<PCCStarMatch>& matches,
@@ -280,19 +397,34 @@ void PCCResultsWindow::setResults(const std::vector<PCCStarMatch>& matches,
                                    double rScale, double gScale, double bScale,
                                    const std::string& catalogName,
                                    const std::string& targetImageName,
-                                   bool isSpectral) {
+                                   bool isSpectral,
+                                   const SpccDiagnostics* spccDiag) {
     if (m_headerLabel) {
-        m_headerLabel->setText(isSpectral ? "Spectral Color Calibration Results" : "Photometric Color Calibration Results");
+        m_headerLabel->setText(isSpectral ? "Spectrophotometric Color Calibration (SPCC) Results"
+                                          : "Photometric Color Calibration (PCC) Results");
     }
-    setWindowTitle(isSpectral ? "Spectral Calibration Results" : "Photometric Calibration Results");
+    setWindowTitle(isSpectral ? "SPCC Results" : "PCC Results");
 
     m_rgPlot->setData(matches);
     m_bgPlot->setData(matches);
 
+    if (m_responsePlot) {
+        if (isSpectral && spccDiag && !spccDiag->wavelengthsNm.empty()) {
+            std::string sub = spccDiag->resolvedSensor + " | " + spccDiag->resolvedFilterSummary;
+            m_responsePlot->setCurves(spccDiag->wavelengthsNm,
+                                      spccDiag->responseR,
+                                      spccDiag->responseG,
+                                      spccDiag->responseB,
+                                      sub);
+            m_responsePlot->setVisible(true);
+        } else {
+            m_responsePlot->setVisible(false);
+        }
+    }
+
     // Build statistics text
     int n = static_cast<int>(matches.size());
 
-    // Compute R/G and B/G transform slopes (obs/cat — the color transform coefficient)
     double sumSqRG  = 0.0, sumSqBG  = 0.0;
     double sumObs2RG = 0.0, sumObsCatRG = 0.0;
     double sumObs2BG = 0.0, sumObsCatBG = 0.0;
@@ -308,25 +440,41 @@ void PCCResultsWindow::setResults(const std::vector<PCCStarMatch>& matches,
     }
     double rmseRG  = n > 0 ? std::sqrt(sumSqRG / n) : 0.0;
     double rmseBG  = n > 0 ? std::sqrt(sumSqBG / n) : 0.0;
-    double slopeRG = (sumObs2RG > 1e-12) ? (sumObsCatRG / sumObs2RG) : 1.0; // cat/obs
+    double slopeRG = (sumObs2RG > 1e-12) ? (sumObsCatRG / sumObs2RG) : 1.0;
     double slopeBG = (sumObs2BG > 1e-12) ? (sumObsCatBG / sumObs2BG) : 1.0;
 
     QString cat    = QString::fromStdString(catalogName);
     QString target = QString::fromStdString(targetImageName);
 
-    // Determine catalog filter description for tooltip
     QString filterNote;
     if (isSpectral) {
-        filterNote = "Method: Spectral Calibration (Sensor QE + Filter Transmission + White Ref SED)\n"
-                     "Synthetic star flux ratios are computed by integrating blackbody SEDs B(T_eff)\n"
-                     "across the selected sensor QE and filter bandpass profiles.";
+        if (spccDiag) {
+            QString modeStr = (spccDiag->resolvedMode == "osc") ? "OSC" : "Mono";
+            filterNote = QString(
+                "Method: SPCC (%1) \u2014 Photon-Flux Integration (336\u20131020 nm, 2.5\u03C3 SNR-weighted fit)\n"
+                "Equipment:  Sensor = %2\n"
+                "            Filter = %3\n"
+                "            White Ref = %4\n"
+                "Spectra:    %5   |   Survivors (R/B): %6 / %7\n"
+                "Data Credit: Siril FOSS datasets (https://siril.org, GPLv3) & ESA Gaia DR3 open data."
+            )
+            .arg(modeStr)
+            .arg(QString::fromStdString(spccDiag->resolvedSensor))
+            .arg(QString::fromStdString(spccDiag->resolvedFilterSummary))
+            .arg(QString::fromStdString(spccDiag->resolvedWhiteRef))
+            .arg(spccDiag->usedGaiaXpSpectra ? "Gaia DR3 XP 343-pt spectra" : "Planck blackbody fallback")
+            .arg(spccDiag->activeStarsR)
+            .arg(spccDiag->activeStarsB);
+        } else {
+            filterNote = "Method: Spectrophotometric Color Calibration (SPCC)\n"
+                         "Data Credit: Siril FOSS datasets (https://siril.org, GPLv3) & ESA Gaia DR3 open data.";
+        }
     } else {
         bool isGaia = (catalogName.find("Gaia") != std::string::npos ||
                        catalogName.find("gaia") != std::string::npos);
         filterNote = isGaia
             ? "Method: Photometric Calibration (Gaia DR3 G/BP/RP)\n"
-              "The obs/cat ratio slope corrects for passband mismatches between Gaia's filter system\n"
-              "and your camera's Bayer response."
+              "Data Credit: Siril Gaia DR3 HEALPix catalogs (https://siril.org, GPLv3) & ESA Gaia DR3."
             : "Method: Photometric Calibration (APASS DR9 Johnson B/V/r')\n"
               "APASS uses Johnson/Sloan passbands. Residual scatter reflects stellar color diversity\n"
               "and sensor QE differences.";
@@ -342,7 +490,7 @@ void PCCResultsWindow::setResults(const std::vector<PCCStarMatch>& matches,
         "Color Transform (model/observed ratio):\n"
         "   R/G slope = %10       B/G slope = %11\n"
         "\n"
-        "Fit Residuals (obs − model): R/G RMS = %12    B/G RMS = %13\n"
+        "Fit Residuals (obs \u2212 model): R/G RMS = %12    B/G RMS = %13\n"
         "\n"
         "%14"
     )

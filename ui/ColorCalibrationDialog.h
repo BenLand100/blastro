@@ -69,10 +69,14 @@ private slots:
     void onCalculateSpectralClicked();
     void onPlatesolveClicked();
     void onSampleBackgroundClicked();
+    void onAutoDetectSpccEquipmentClicked();
+    void onSpectralModeChanged();
     void updatePreview();
     void onActiveSubWindowChanged(QMdiSubWindow* window);
 
 private:
+    void populateSpccEquipmentCombos();
+    void updateSpccModeVisibility();
     void syncUiFromValues();
     void updateWcsStatus();
     void updateApplyButtonState();
@@ -116,9 +120,20 @@ private:
     QSpinBox* m_spectralMaxImgStarsSpin;
     QDoubleSpinBox* m_spectralMinMagSpin;
     QDoubleSpinBox* m_spectralMaxMagSpin;
-    QComboBox* m_spectralSensorCombo;
-    QComboBox* m_spectralFilterCombo;
+    QComboBox* m_spectralModeCombo;
+    QPushButton* m_spectralAutoDetectBtn;
+    QComboBox* m_spectralSensorCombo;       // OSC sensor
+    QComboBox* m_spectralOscFilterCombo;    // OSC filter (UV/IR cut, LP, duoband)
+    QComboBox* m_spectralOscLpfCombo;       // OSC LPF (DSLR blocking filter)
+    QComboBox* m_spectralMonoSensorCombo;   // Mono sensor
+    QComboBox* m_spectralFilterCombo;       // Mono filter set
+    QComboBox* m_spectralMonoRCombo;        // Mono R filter
+    QComboBox* m_spectralMonoGCombo;        // Mono G filter
+    QComboBox* m_spectralMonoBCombo;        // Mono B filter
+    QWidget* m_oscEquipGroup;
+    QWidget* m_monoEquipGroup;
     QComboBox* m_spectralWhiteRefCombo;
+    QLabel* m_spectralDbCreditLabel;
     QPushButton* m_calcSpectralBtn;
     QLabel* m_spectralStatusLabel;
 
@@ -188,8 +203,9 @@ private:
     std::string m_calcSpectralFilter;
     std::string m_calcSpectralWhiteRef;
 
-    // PCC match data for the results window scatter plots
+    // PCC/SPCC match data & diagnostics for the results window scatter/response plots
     std::vector<PCCStarMatch> m_pccStarMatches;
+    SpccDiagnostics m_spccDiagnostics;
     QPointer<QMdiSubWindow> m_pccResultsSub;  // tracks the (optional) MDI results window
 
     QPointer<QMdiSubWindow> m_currentTrackedSub;

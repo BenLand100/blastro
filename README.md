@@ -55,7 +55,7 @@ Run `./build/blastro --help` for the full list of CLI flags (including batch aut
 
 ### Local Star Catalogs & SPCC Data (Optional)
 
-BLastro supports configuring local open-source **Siril Gaia DR3** HEALPix catalogs (GPLv3 packaging / ESA Gaia DR3 open data) and the **Siril SPCC sensor/filter database** for offline astrometry and spectrophotometric color calibration:
+BLastro's local astrometry, Gaia DR3 XP spectrophotometric catalogs, and SPCC equipment curves leverage the open-source FOSS datasets produced and maintained by the **Siril team** ([siril.org](https://siril.org), GPLv3) — specifically [`free-astro/siril-spcc-database`](https://gitlab.com/free-astro/siril-spcc-database) and the Siril Gaia DR3 HEALPix catalogs (built on ESA Gaia DR3 open data):
 
 ```bash
 # Inspect download sizes without downloading
@@ -67,6 +67,11 @@ BLastro supports configuring local open-source **Siril Gaia DR3** HEALPix catalo
 ```
 
 You can also view or edit the local catalog paths under **File -> Preferences -> Catalogs**. See [`docs/usage.md`](docs/usage.md) and [`docs/tools.md`](docs/tools.md) for manual Zenodo/GitLab download links and component options.
+
+## Acknowledgments
+
+- **Siril Team ([siril.org](https://siril.org))**: Thank you to the Siril developers and community contributors for producing, curating, and openly sharing the GPLv3 Gaia DR3 HEALPix catalogs and `siril-spcc-database` sensor/filter/white-reference curves.
+- **ESA Gaia Mission**: Gaia DR3 open astronomical data.
 
 ## Documentation
 

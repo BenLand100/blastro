@@ -88,7 +88,10 @@ Open **Algorithms -> Color Calibration** to neutralize sky background offsets an
   - Cross-matches detected stars to catalog stars and fits linear channel gains ($R_{\text{scale}}, G_{\text{scale}}, B_{\text{scale}}$).
   - Includes a **Platesolve Image...** shortcut if the image lacks a WCS solution.
 - **Spectral Tab (SPCC)**:
-  - Integrates synthetic blackbody stellar spectra derived from catalog color indices against selectable sensor quantum efficiency profiles (e.g., Sony IMX571/455, IMX294/071, KAF-8300, Ideal Flat), filter curves (Baader, Astrodon, Optolong, ZWO, Antlia, Boxcar), and white reference SEDs (Average Spiral Galaxy, G2V Star, Equal Energy).
+  - Uses real 343-point **Gaia DR3 XP** stellar spectra (from the Siril HEALPix catalog) and measured sensor QE, filter transmission, DSLR LPF, and empirical white-reference SED curves from the **Siril SPCC equipment database** (`Preferences/SirilSpccDatabaseFolder`), performing full 336–1020 nm photon-flux integration and SNR-weighted $2.5\sigma$-clipped fitting.
+  - Supports both **OSC** (Bayer sensor + optional OSC filter + optional Camera LPF) and **Mono** (mono sensor + RGB filter set or individual R/G/B filters), plus **Auto-Detect FITS** to match camera mode, sensor, and filter from FITS headers (`INSTRUME`, `FILTER`, `BAYERPAT`, `XPIXSZ`).
+  - Displays both R/G & B/G scatter plots and the combined system spectral response curve ($\text{QE}(\lambda) \times \text{Filter}(\lambda)$) in the **SPCC Results** window.
+  - *Dataset Attribution:* The open-source Gaia DR3 HEALPix catalogs and `siril-spcc-database` equipment curves are produced and maintained by the **Siril team** ([siril.org](https://siril.org), GPLv3), built on ESA Gaia DR3 open data.
 - **Manual Tab**:
   - Direct sliders and spinboxes for per-channel shifts and scale gains, with **Sample Background Neutralization** and **Reset Gains to 1.0** shortcuts.
 - **Live Preview**: Toggle **Live Preview** to inspect calibration adjustments in the viewport before applying.

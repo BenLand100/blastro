@@ -23,6 +23,7 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QGroupBox>
+#include <QLabel>
 #include <QPushButton>
 #include <QFileDialog>
 #include <QMessageBox>
@@ -274,6 +275,14 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     m_sirilRemoteBackupEdit = new QLineEdit(this);
     m_sirilRemoteBackupEdit->setPlaceholderText("https://huggingface.co/datasets/siril-spcc/gaia/resolve/main/siril_cat1_healpix8_xpsamp_{chunk}.dat");
     sirilForm->addRow("Remote Range Backup URL:", m_sirilRemoteBackupEdit);
+
+    QLabel* sirilCredit = new QLabel(
+        "Acknowledgments: These open-source Gaia DR3 HEALPix catalogs and SPCC sensor/filter/white-reference "
+        "curves (GPLv3) are produced and maintained by the Siril team (https://siril.org, "
+        "gitlab.com/free-astro/siril-spcc-database), built on ESA Gaia DR3 open data.", this);
+    sirilCredit->setWordWrap(true);
+    sirilCredit->setStyleSheet("color: #88a0b8; font-size: 8.5pt;");
+    sirilForm->addRow(sirilCredit);
 
     catalogsLayout->addWidget(sirilGroup);
     catalogsLayout->addStretch(1);

@@ -33,6 +33,7 @@
 #include "algorithms/PixelMathAlgorithm.h"
 #include "algorithms/ColorCalibrationAlgorithm.h"
 #include "algorithms/SirilCatalogReader.h"
+#include "algorithms/SirilSpccDatabase.h"
 #include "core/WorkspaceRegistry.h"
 #include "core/ImageBatch.h"
 #include "core/GrayscaleImage.h"
@@ -796,6 +797,116 @@ void testSirilCatalogReader() {
     std::cout << "[+] Siril HEALPix Catalog Reader Test PASSED." << std::endl << std::endl;
 }
 
+void testSirilSpccDatabase() {
+    std::cout << "Running Siril SPCC Equipment Database Test..." << std::endl;
+
+    std::string tmpDir = TempDirectory::createTempDir("siril_spcc_db_test");
+    QDir root(QString::fromStdString(tmpDir));
+    root.mkpath("osc_sensors");
+    root.mkpath("mono_sensors");
+    root.mkpath("osc_filters");
+    root.mkpath("mono_filters");
+    root.mkpath("wb_refs");
+
+    auto writeText = [&](const std::string& relPath, const std::string& content) {
+        std::ofstream f(tmpDir + "/" + relPath);
+        assert(f.good());
+        f << content;
+    };
+
+    // 1. OSC sensor (3 channels in nm, range=1)
+    writeText("osc_sensors/Test_IMX571.json", R"([
+      {"model":"Sony IMX571","name":"Sony IMX571 Red","type":"OSC_SENSOR","channel":"RED","manufacturer":"Sony","dataQualityMarker":2,"dataSource":"test","version":1,
+       "wavelength":{"value":[550,610,700],"units":"nm"},"values":{"value":[0.05,0.85,0.20],"range":1}},
+      {"model":"Sony IMX571","name":"Sony IMX571 Green","type":"OSC_SENSOR","channel":"GREEN","manufacturer":"Sony","dataQualityMarker":2,"dataSource":"test","version":1,
+       "wavelength":{"value":[470,530,610],"units":"nm"},"values":{"value":[0.10,0.90,0.10],"range":1}},
+      {"model":"Sony IMX571","name":"Sony IMX571 Blue","type":"OSC_SENSOR","channel":"BLUE","manufacturer":"Sony","dataQualityMarker":2,"dataSource":"test","version":1,
+       "wavelength":{"value":[400,460,530],"units":"nm"},"values":{"value":[0.20,0.80,0.05],"range":1}}
+    ])");
+
+    // 2. Mono sensor (nm, range=100)
+    writeText("mono_sensors/Test_Mono.json", R"([
+      {"model":"Sony IMX","name":"Sony IMX411/455/461/533/571","type":"MONO_SENSOR","manufacturer":"Sony","dataQualityMarker":2,"dataSource":"test","version":1,
+       "wavelength":{"value":[400,530,700],"units":"nm"},"values":{"value":[70,91,50],"range":100}}
+    ])");
+
+    // 3. OSC filter in Angstroms with range=100 + OSC_LPF in Angstroms
+    writeText("osc_filters/UV_IR.json", R"([
+      {"model":"UV/IR-Cut","name":"UV/IR-Cut","type":"OSC_FILTER","manufacturer":"Generic","dataQualityMarker":3,"dataSource":"test","version":1,
+       "wavelength":{"value":[3800,4000,6800,7000],"units":"angstrom"},"values":{"value":[0,98,98,0],"range":100}}
+    ])");
+    writeText("osc_filters/Canon_LPF.json", R"([
+      {"model":"Canon LPF","name":"Canon Blocking Filter","type":"OSC_LPF","manufacturer":"Canon","dataQualityMarker":2,"dataSource":"test","version":1,
+       "wavelength":{"value":[3800,4200,6600,7000],"units":"angstrom"},"values":{"value":[0.01,0.95,0.85,0.02],"range":1}}
+    ])");
+
+    // 4. Mono RGB filter set
+    writeText("mono_filters/Baader_LRGB.json", R"([
+      {"model":"Baader LRGB Filters","name":"Baader R","type":"MONO_FILTER","channel":"RED","manufacturer":"Baader","dataQualityMarker":3,"dataSource":"test","version":1,
+       "wavelength":{"value":[580,600,680,700],"units":"nm"},"values":{"value":[0,0.95,0.95,0],"range":1}},
+      {"model":"Baader LRGB Filters","name":"Baader G","type":"MONO_FILTER","channel":"GREEN","manufacturer":"Baader","dataQualityMarker":3,"dataSource":"test","version":1,
+       "wavelength":{"value":[480,500,570,590],"units":"nm"},"values":{"value":[0,0.95,0.95,0],"range":1}},
+      {"model":"Baader LRGB Filters","name":"Baader B","type":"MONO_FILTER","channel":"BLUE","manufacturer":"Baader","dataQualityMarker":3,"dataSource":"test","version":1,
+       "wavelength":{"value":[390,410,500,520],"units":"nm"},"values":{"value":[0,0.95,0.95,0],"range":1}}
+    ])");
+
+    // 5. White Reference SED in Angstroms
+    writeText("wb_refs/Average_spiral_galaxy.json", R"([
+      {"model":"avgspiral","name":"Average Spiral Galaxy","type":"WB_REF","manufacturer":"SWIRE","dataQualityMarker":3,"dataSource":"test","version":1,
+       "wavelength":{"value":[3000,5500,10500],"units":"angstrom"},"values":{"value":[0.5,1.0,0.8],"range":1}}
+    ])");
+
+    SirilSpccDatabase db = SirilSpccDatabase::load(tmpDir, true);
+    assert(db.hasSirilData());
+    assert(db.oscSensors().size() == 1);
+    assert(db.monoSensors().size() == 1);
+    assert(db.oscFilters().size() == 1);
+    assert(db.oscLpfs().size() == 1);
+    assert(db.monoFilters().size() == 3);
+    assert(db.monoFilterSets().size() == 1);
+    assert(db.whiteRefs().size() == 1);
+
+    // Check unit conversion (Angstrom -> nm) & range normalization (100 -> 1.0)
+    const auto* uv = db.findOscFilter("UV/IR");
+    assert(uv != nullptr);
+    assert(std::abs(uv->transmission.evaluate(540.0) - 0.98) < 1e-6);
+    assert(std::abs(uv->transmission.evaluate(350.0)) < 1e-6);
+
+    const auto* monoS = db.findMonoSensor("imx571");
+    assert(monoS != nullptr);
+    assert(std::abs(monoS->qe.evaluate(530.0) - 0.91) < 1e-6);
+
+    // Check OSC sensor & effective wavelength
+    const auto* oscS = db.findOscSensor("imx571");
+    assert(oscS != nullptr && oscS->isValid());
+    assert(oscS->red.effectiveWavelengthNm() > oscS->green.effectiveWavelengthNm());
+    assert(oscS->green.effectiveWavelengthNm() > oscS->blue.effectiveWavelengthNm());
+
+    // Check White Ref lookup by legacy alias
+    const auto* wb = db.findWhiteRef("avg_spiral");
+    assert(wb != nullptr);
+    assert(std::abs(wb->sed.evaluate(550.0) - 1.0) < 1e-6);
+
+    // Check FITS metadata auto-matching (OSC & Mono)
+    ImageMetadata oscMeta;
+    oscMeta.fitsKeywords["INSTRUME"] = "ZWO ASI2600MC Pro";
+    oscMeta.fitsKeywords["BAYERPAT"] = "RGGB";
+    SpccEquipmentMatch oscMatch = db.matchFromMetadata(oscMeta);
+    assert(oscMatch.mode == "osc");
+    assert(oscMatch.sensorId == "Sony IMX571");
+
+    ImageMetadata monoMeta;
+    monoMeta.fitsKeywords["INSTRUME"] = "ZWO ASI2600MM Pro";
+    monoMeta.fitsKeywords["FILTER"]   = "Baader";
+    SpccEquipmentMatch monoMatch = db.matchFromMetadata(monoMeta);
+    assert(monoMatch.mode == "mono");
+    assert(monoMatch.monoFilterSetModel == "Baader LRGB Filters");
+    assert(monoMatch.monoRFilterId == "Baader R");
+
+    QDir(QString::fromStdString(tmpDir)).removeRecursively();
+    std::cout << "[+] Siril SPCC Equipment Database Test PASSED." << std::endl << std::endl;
+}
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -815,6 +926,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testPixelMathPrecedence);
     RUN_TEST(testColorCalibration);
     RUN_TEST(testSirilCatalogReader);
+    RUN_TEST(testSirilSpccDatabase);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Processing Algorithm Tests PASSED!" << std::endl;

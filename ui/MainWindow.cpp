@@ -503,7 +503,15 @@ void MainWindow::createMenus() {
             "<p>Astronomical Image Processing Software</p>"
             "<p>Copyright &copy; 2026 Benjamin Land</p>"
             "<p>Built with C++17, Qt6, CCfits, cfitsio, and OpenMP.</p>"
-            "<p>Licensed under GNU General Public License v3.0.</p>");
+            "<p>Licensed under GNU General Public License v3.0.</p>"
+            "<hr/>"
+            "<p><b>FOSS Dataset Acknowledgments:</b><br/>"
+            "BLastro's local astrometry catalogs, Gaia DR3 XP spectrophotometric catalogs, "
+            "and SPCC sensor/filter/white-reference curves use open-source datasets produced "
+            "and maintained by the <b>Siril team</b> "
+            "(<a href='https://siril.org'>siril.org</a>, GPLv3): "
+            "<code>free-astro/siril-spcc-database</code> and the Siril Gaia DR3 HEALPix catalogs "
+            "(derived from ESA Gaia DR3 open data).</p>");
     });
 }
 

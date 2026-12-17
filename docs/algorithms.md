@@ -78,14 +78,15 @@ $$\text{Pixel}_{\text{out}}(C) = \max\left(0, \left(\text{Pixel}_{\text{in}}(C) 
    - Submits ADQL REST queries to primary or backup VizieR TAP endpoints for Gaia DR3 (`I/355/gaiadr3`) or APASS DR9 (`II/336/apass9`) star catalog magnitudes in the field of view.
    - Cross-matches detected image stars with catalog stars within a configurable angular radius.
    - Fits linear least-squares regression between observed star fluxes and catalog passband fluxes to solve optimal channel gains.
-4. **Spectral Mode (Spectral calibration)**:
-   - When stars are loaded from a **Siril Gaia DR3 XP catalog** (local `.dat` or remote HTTP `Range` request), integrates the **real 343-point Gaia DR3 `xp_sampled` spectrum** (336–1020 nm at 2 nm intervals) directly over sensor Quantum Efficiency ($S(\lambda)$) and filter transmission ($T_C(\lambda)$) curves across 380–750 nm.
-   - When falling back to legacy VizieR broadband magnitudes, estimates $T_{\text{eff}}$ from $BP - RP$ (or $B - V$) and integrates a synthetic Planck blackbody SED $B(\lambda, T_{\text{eff}})$.
-   - Normalizes synthetic flux integrals against a target White Reference SED ($I_{\text{ref}}(\lambda)$):
-     $$F_C^{\text{synth}} = \int_{380}^{750} I_{\star}(\lambda) \cdot S(\lambda) \cdot T_C(\lambda) \, d\lambda$$
-   - Supported Sensor Profiles: Sony IMX571/455, Sony IMX294/071, KAF-8300, Ideal Flat.
-   - Supported Filter Profiles: Baader LRGB, Astrodon LRGB, Optolong LRGB, ZWO LRGB, Antlia LRGB, Boxcar.
-   - Supported White Reference SEDs: Average Spiral Galaxy, G2V Solar Star, Equal Energy.
+4. **Spectral Mode (SPCC — Spectrophotometric Color Calibration)**:
+   - **Siril Equipment Database (`SirilSpccDatabase`)**: Loads and caches measured sensor QE, OSC Bayer CFA, OSC filter/LPF, Mono RGB filter, and empirical white-reference SED curves from `Preferences/SirilSpccDatabaseFolder` (`free-astro/siril-spcc-database`, produced by the **Siril team**, GPLv3). Converts wavelength units (`nm`, `angstrom`, `micrometer`, `m`) to `nm`, normalizes by `values.range`, groups `OSC_SENSOR` R/G/B curves and `MONO_FILTER` sets by `model`, and supports FITS metadata auto-matching (`INSTRUME`, `FILTER`, `BAYERPAT`, `XPIXSZ`). Falls back cleanly to built-in analytic curves if the local database is not configured.
+   - **System Spectral Response $R_C(\lambda)$**:
+     - **OSC Mode**: $R_C(\lambda) = \text{QE}_{\text{OSC},C}(\lambda) \cdot T_{\text{OSC\_filter}}(\lambda) \cdot T_{\text{OSC\_LPF}}(\lambda)$
+     - **Mono Mode**: $R_C(\lambda) = \text{QE}_{\text{mono}}(\lambda) \cdot T_{\text{filter},C}(\lambda)$
+   - **Photon-Flux Integration (336–1020 nm)**: Integrates the **real 343-point Gaia DR3 `xp_sampled` spectrum** (2 nm step, from Siril local/remote HEALPix catalogs) — or a Planck blackbody fallback if using VizieR broadband magnitudes — using trapezoidal photon-counting integration (weighting energy flux density $F_\lambda$ by $\lambda$):
+     $$N_C(\star) = \int_{336}^{1020} \lambda \cdot F_{\lambda,\star}(\lambda) \cdot R_C(\lambda) \, d\lambda, \qquad N_C(\text{ref}) = \int_{336}^{1020} \lambda \cdot I_{\text{ref}}(\lambda) \cdot R_C(\lambda) \, d\lambda$$
+   - **Target Ratios & SNR-Weighted Fit**: Normalizes each star's expected channel ratios against the white reference ($\text{target}_{C/G} = (N_C(\star)/N_G(\star)) / (N_C(\text{ref})/N_G(\text{ref}))$) and solves channel gains via SNR-weighted ($w_i = I_{G,i}^{\text{obs}}$), iteratively $2.5\sigma$-clipped linear regression through the origin.
+   - **FOSS Dataset Attribution**: Both the Gaia DR3 HEALPix XP catalogs and the `siril-spcc-database` equipment curves are produced and maintained by the **Siril team** (`https://siril.org`, GPLv3), derived from ESA Gaia DR3 open data and community/OEM measurements.
 
 ### Catalog Lookup Priority & Fallback Chain
 For Gaia DR3 queries (`ColorCalibrationAlgorithm::fetchCatalogStars`), `SirilCatalogReader` executes a 3-tier lookup:

@@ -40,13 +40,52 @@ struct CatalogStar {
     bool hasXpSpectrum() const { return xpSpectrum.size() == 343; }
 };
 
-// Per-star match data for PCC scatter plot diagnostics
+// Per-star match data for PCC/SPCC scatter plot diagnostics
 struct PCCStarMatch {
     double obsRG = 0.0;    // Observed R/G flux ratio
     double obsBG = 0.0;    // Observed B/G flux ratio
-    double catRG = 0.0;    // Catalog RP/G flux ratio
-    double catBG = 0.0;    // Catalog BP/G flux ratio
+    double catRG = 0.0;    // Catalog / synthetic model R/G flux ratio
+    double catBG = 0.0;    // Catalog / synthetic model B/G flux ratio
     double catGMag = 0.0;  // Catalog G magnitude (for reference)
+};
+
+// Full configuration for Spectrophotometric Color Calibration (SPCC)
+struct SpccParameters {
+    std::string catalog = "gaia_dr3";
+    std::string spccMode = "auto";      // "auto", "osc", or "mono"
+    std::string sensorProfile = "";     // Siril DB sensor ID/name or legacy ID (empty = auto-detect)
+    std::string filterProfile = "";     // OSC filter ID/name OR Mono filter set model
+    std::string oscLpfProfile = "";     // Optional OSC_LPF (DSLR built-in UV/IR blocking filter)
+    std::string monoRFilter = "";       // Optional per-channel Mono R filter override
+    std::string monoGFilter = "";       // Optional per-channel Mono G filter override
+    std::string monoBFilter = "";       // Optional per-channel Mono B filter override
+    std::string whiteRefProfile = "avg_spiral";
+    std::string spccDbFolder = "";      // Empty = use Preferences::getSirilSpccDatabaseFolder()
+    double matchRadiusArcsec = 5.0;
+    int maxCatalogStars = 2000;
+    int maxImgStars = 2000;
+    double minMag = 8.0;
+    double maxMag = 16.0;
+};
+
+// Detailed SPCC diagnostics including resolved equipment & effective system response curves
+struct SpccDiagnostics {
+    bool usedSirilEquipmentDb = false;
+    bool usedGaiaXpSpectra = false;
+    std::string resolvedMode;           // "osc" or "mono"
+    std::string resolvedSensor;
+    std::string resolvedFilterSummary;
+    std::string resolvedWhiteRef;
+    size_t matchedStars = 0;
+    size_t activeStarsR = 0;
+    size_t activeStarsB = 0;
+    double rmsR = 0.0;
+    double rmsB = 0.0;
+    // Sampled total system response curves on the 343-point Gaia XP grid (336..1020 nm, 2 nm step)
+    std::vector<double> wavelengthsNm;
+    std::vector<double> responseR;
+    std::vector<double> responseG;
+    std::vector<double> responseB;
 };
 
 class ColorCalibrationAlgorithm : public Algorithm {
@@ -90,7 +129,16 @@ public:
                                                double maxMag = 16.0,
                                                std::vector<PCCStarMatch>* starMatches = nullptr);
 
-    // Compute spectrophotometric color calibration (Spectral calibration) using sensor QE + filter transmission profiles + white reference SED
+    // Compute spectrophotometric color calibration (SPCC) using Siril equipment DB + Gaia DR3 XP spectra
+    static bool computeSpectralCalibration(RGBImagePtr src,
+                                            double& rShift, double& gShift, double& bShift,
+                                            double& rScale, double& gScale, double& bScale,
+                                            std::string& infoMsg,
+                                            const SpccParameters& params,
+                                            std::vector<PCCStarMatch>* starMatches = nullptr,
+                                            SpccDiagnostics* diagnostics = nullptr);
+
+    // Convenience overload preserving legacy parameter signature
     static bool computeSpectralCalibration(RGBImagePtr src,
                                             double& rShift, double& gShift, double& bShift,
                                             double& rScale, double& gScale, double& bScale,

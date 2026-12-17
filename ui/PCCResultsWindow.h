@@ -56,6 +56,32 @@ private:
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
+// SPCC System Spectral Response Curve Plot (R, G, B effective QE * Filter)
+// ─────────────────────────────────────────────────────────────────────────────
+class SPCCResponsePlot : public QWidget {
+    Q_OBJECT
+public:
+    explicit SPCCResponsePlot(QWidget* parent = nullptr);
+    ~SPCCResponsePlot() override = default;
+
+    void setCurves(const std::vector<double>& wavelengthsNm,
+                   const std::vector<double>& respR,
+                   const std::vector<double>& respG,
+                   const std::vector<double>& respB,
+                   const std::string& subtitle = "");
+
+protected:
+    void paintEvent(QPaintEvent*) override;
+
+private:
+    std::vector<double> m_wl;
+    std::vector<double> m_r;
+    std::vector<double> m_g;
+    std::vector<double> m_b;
+    std::string m_subtitle;
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Top-level results MDI widget
 // ─────────────────────────────────────────────────────────────────────────────
 class PCCResultsWindow : public QWidget {
@@ -70,12 +96,14 @@ public:
                     double rScale, double gScale, double bScale,
                     const std::string& catalogName,
                     const std::string& targetImageName,
-                    bool isSpectral = false);
+                    bool isSpectral = false,
+                    const SpccDiagnostics* spccDiag = nullptr);
 
 private:
     QLabel* m_headerLabel;
     PCCScatterPlot* m_rgPlot;
     PCCScatterPlot* m_bgPlot;
+    SPCCResponsePlot* m_responsePlot;
     QLabel*         m_statsLabel;
 };
 

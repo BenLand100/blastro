@@ -140,13 +140,41 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    std::cout << "\n[2/3] Testing Spectral calibration (SPCC) with Gaia DR3 XP spectra..." << std::endl;
+    std::cout << "\n[2/3] Testing Spectral calibration (SPCC) with Gaia DR3 XP spectra + Siril Equipment DB..." << std::endl;
+    SpccParameters spccParams;
+    spccParams.catalog           = "gaia_dr3";
+    spccParams.spccMode          = "auto";
+    spccParams.matchRadiusArcsec = 5.0;
+    spccParams.maxCatalogStars   = 500;
+    spccParams.maxImgStars       = 500;
+    spccParams.minMag            = 7.0;
+    spccParams.maxMag            = 16.0;
+    spccParams.whiteRefProfile   = "avg_spiral";
+
+    SpccDiagnostics spccDiag;
     bool okSpcc = ColorCalibrationAlgorithm::computeSpectralCalibration(
         img, rShift, gShift, bShift, rScale, gScale, bScale, infoMsg,
-        "gaia_dr3", 5.0, 500, 500, 7.0, 16.0, "imx571", "baader_lrgb", "avg_spiral");
+        spccParams, nullptr, &spccDiag);
     std::cout << "Result: " << (okSpcc ? "SUCCESS" : "FAILED") << " (" << infoMsg << ")" << std::endl;
     if (!okSpcc) {
         std::cerr << "Spectral calibration failed!" << std::endl;
+        return 1;
+    }
+    std::cout << "  SPCC Gains: R=" << rScale << " G=" << gScale << " B=" << bScale
+              << " | Mode=" << spccDiag.resolvedMode
+              << " | SirilDB=" << (spccDiag.usedSirilEquipmentDb ? "YES" : "NO")
+              << " | GaiaXP=" << (spccDiag.usedGaiaXpSpectra ? "YES" : "NO")
+              << " | ResponsePts=" << spccDiag.wavelengthsNm.size() << std::endl;
+
+    std::string spccDbFolder = Preferences::instance().getSirilSpccDatabaseFolder();
+    bool hasLocalSpccDb = !spccDbFolder.empty() && QDir(QString::fromStdString(spccDbFolder)).exists();
+    if (hasLocalSpccDb && !spccDiag.usedSirilEquipmentDb) {
+        std::cerr << "Error: Local Siril SPCC DB exists (" << spccDbFolder
+                  << ") but SPCC did not use it!" << std::endl;
+        return 1;
+    }
+    if (spccDiag.wavelengthsNm.size() != 343 || rScale <= 0.0 || bScale <= 0.0) {
+        std::cerr << "Error: Invalid SPCC diagnostics or gains." << std::endl;
         return 1;
     }
 

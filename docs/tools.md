@@ -87,3 +87,20 @@ Inspects Siril HEALpixel binary catalog files (`.dat`) — printing header metad
 ```bash
 ./tools/siril_catalog_inspect.py /mnt/raid/media/astro/SirilData/spcc_catalog/siril_cat1_healpix8_xpsamp_0.dat --samples 5
 ```
+
+---
+
+## `tools/siril_spcc_inspect.py`
+
+Inspects a local **Siril SPCC equipment database** (`free-astro/siril-spcc-database`, produced by the Siril team, GPLv3) — summarizing available OSC/Mono sensors, filters, LPFs, and white-reference SEDs, listing curves by category, or searching by model/manufacturer with wavelength coverage, effective wavelength, peak value, quality marker, and data source.
+
+### Usage
+
+```bash
+# Category summary
+./tools/siril_spcc_inspect.py /mnt/raid/media/astro/SirilData/spcc_database --summary
+
+# List all OSC sensors or search for a specific chip/filter
+./tools/siril_spcc_inspect.py /mnt/raid/media/astro/SirilData/spcc_database --list osc_sensors
+./tools/siril_spcc_inspect.py /mnt/raid/media/astro/SirilData/spcc_database --search IMX571
+```
