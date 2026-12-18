@@ -58,3 +58,15 @@ for (int i = 0; i < numPixels; ++i) {
 
 ### Viewport Safety During Background Mutating Loops
 `ImageBuffer` does not contain internal locks. Mutating buffer data on a background thread while the UI is actively rendering causes race conditions or visual artifacts. Always call `setUpdatesSuspended(true)` on the target view during execution to display a processing overlay.
+
+---
+
+## 3. Operation History & FITS Persistence
+
+- **`OperationRecord` & `OperationHistory`** (`core/OperationHistory.h/.cpp`):
+  - Records every image-mutating operation (`algorithm`, `pcl`, `image_op`, or non-replayable `unknown` fallback) with its canonical, target-agnostic `params` map (filtered via `ParameterSchema::filterPresettable`), optional structured `state` JSON (e.g. full 6-channel `StretchingDialog` state), UTC timestamp, and human-readable label.
+  - Maintains a linear timeline (`entries` + active `cursor`) synced with `WorkspaceImageWindow` Undo/Redo, plus `toWorkflowJson(WorkflowExportOptions)` to compile recorded steps into composable `WorkflowRunner` JSON pipelines (`SingleWorkspace`, `MultiWorkspace`, `WorkspaceBatch`, or `DiskFiles`).
+- **`ImageMetadata` & FITS Serialization** (`core/ImageMetadata.h`, `io/FitsIO.cpp`):
+  - `ImageMetadata` stores both upstream `fitsHistory` cards and the structured `operationHistory` applied to an image so cloning, derived outputs, and disk I/O propagate lineage automatically.
+  - `FitsIO::writeImage()` preserves upstream FITS `HISTORY` cards, emits concise human-readable `HISTORY BLastro: <label>` cards in the Primary HDU, and appends a lossless 1D byte-array extension HDU (`EXTNAME = 'BLASTRO_HISTORY'`, `BLHISTV = 1`, `ENCODING = 'UTF-8/JSON'`) containing the exact applied `OperationHistory` JSON.
+  - `FitsIO::readImage()` restores both upstream `HISTORY` cards and the `BLASTRO_HISTORY` extension HDU when present.

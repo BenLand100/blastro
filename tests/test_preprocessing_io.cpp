@@ -30,6 +30,8 @@
 #include "algorithms/BackgroundExtractionAlgorithm.h"
 #include "algorithms/StretchingAlgorithm.h"
 #include "algorithms/PreprocessingPipeline.h"
+#include "algorithms/StretchingAlgorithmWrapper.h"
+#include "core/OperationHistory.h"
 #include "algorithms/PlatesolveAlgorithm.h"
 #include "algorithms/PixelMathAlgorithm.h"
 #include "algorithms/ColorCalibrationAlgorithm.h"
@@ -1191,6 +1193,136 @@ void testCFASparseDrizzlePipeline() {
     std::cout << "[+] CFA Sparse Drizzle Pipeline End-to-End Test PASSED." << std::endl << std::endl;
 }
 
+void testOperationHistoryFitsAndWorkflow() {
+    std::cout << "Running OperationHistory, FITS Serialization & Workflow Compilation Test..." << std::endl;
+
+    // 1. OperationHistory timeline: push, undo, redo, branch truncation, rollback
+    OperationHistory hist;
+    assert(hist.empty() && !hist.canUndo() && !hist.canRedo());
+
+    hist.push(OperationRecord::makeImageOp("flip_vertical"));
+    hist.push(OperationRecord::makeAlgorithm("BackgroundExtraction", {
+        {"method", "RBF"}, {"rbf_smoothing", "0.10"}, {"grid_size", "12"}
+    }));
+    QJsonObject stretchState;
+    stretchState["mode"] = 1; // GHS
+    stretchState["sp_point"] = QJsonArray{0.15, 0.5, 0.5, 0.5, 0.5, 0.5};
+    stretchState["stretch_factor"] = QJsonArray{2.5, 0.0, 0.0, 0.0, 0.0, 0.0};
+    stretchState["shadow_protect"] = QJsonArray{0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+    stretchState["highlight_protect"] = QJsonArray{1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+    hist.push(OperationRecord::makeAlgorithm("Stretching", {{"mode", "ghs"}}, stretchState));
+
+    assert(hist.size() == 3 && hist.cursor() == 3);
+    hist.stepUndo();
+    assert(hist.cursor() == 2 && hist.canRedo());
+    assert(hist.lastApplied()->name == "BackgroundExtraction");
+    assert(hist.nextRedo()->name == "Stretching");
+
+    // Pushing after undo truncates redo tail
+    hist.push(OperationRecord::makeImageOp("crop", {{"x", "4"}, {"y", "4"}, {"width", "24"}, {"height", "24"}}));
+    assert(hist.size() == 3 && hist.cursor() == 3 && !hist.canRedo());
+
+    // Rollback removes last pushed op
+    hist.push(OperationRecord::makeImageOp("rotate_180"));
+    assert(hist.size() == 4);
+    hist.rollbackLast();
+    assert(hist.size() == 3 && hist.cursor() == 3);
+
+    // Put the Stretching op back so we test structured state round-trip in FITS
+    hist.push(OperationRecord::makeAlgorithm("Stretching", {{"mode", "ghs"}}, stretchState));
+    assert(hist.cursor() == 4);
+
+    // 2. FITS write/read round-trip (Primary HDU HISTORY cards + BLASTR0_HISTORY extension HDU)
+    QString tmpDir = QDir::temp().filePath("blastro_hist_fits_test_" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    QDir().mkpath(tmpDir);
+
+    auto img = std::make_shared<RGBImage>(32, 32);
+    for (int i = 0; i < 32 * 32; ++i) {
+        img->r()->buffer()->data()[i] = 0.1f + 0.0005f * static_cast<float>(i);
+        img->g()->buffer()->data()[i] = 0.15f + 0.0004f * static_cast<float>(i);
+        img->b()->buffer()->data()[i] = 0.2f + 0.0003f * static_cast<float>(i);
+    }
+    img->metadata().fitsHistory.push_back("Upstream tool calibration step");
+    img->metadata().operationHistory = hist.appliedClone();
+
+    FitsIO fits;
+    std::string fitsPath1 = QDir(tmpDir).filePath("with_history_1.fits").toStdString();
+    assert(fits.writeImage(fitsPath1, img));
+
+    ImageVariant loadedVar = fits.readImage(fitsPath1);
+    assert(std::holds_alternative<RGBImagePtr>(loadedVar));
+    auto loaded = std::get<RGBImagePtr>(loadedVar);
+
+    // Verify upstream HISTORY preserved without duplicating BLastro lines
+    assert(loaded->metadata().fitsHistory.size() == 1);
+    assert(loaded->metadata().fitsHistory[0] == "Upstream tool calibration step");
+
+    // Verify lossless BLASTR0_HISTORY extension restored exact records, params, and stretch state
+    const OperationHistory& loadedHist = loaded->metadata().operationHistory;
+    assert(loadedHist.cursor() == 4 && loadedHist.size() == 4);
+    assert(loadedHist.entries()[0].kind == "image_op" && loadedHist.entries()[0].name == "flip_vertical");
+    assert(loadedHist.entries()[1].kind == "algorithm" && loadedHist.entries()[1].name == "BackgroundExtraction");
+    assert(loadedHist.entries()[1].params.at("method") == "RBF");
+    assert(loadedHist.entries()[1].params.at("rbf_smoothing") == "0.10");
+    assert(loadedHist.entries()[2].name == "crop" && loadedHist.entries()[2].params.at("width") == "24");
+    assert(loadedHist.entries()[3].name == "Stretching");
+    assert(!loadedHist.entries()[3].state.isEmpty());
+    assert(loadedHist.entries()[3].state["mode"].toInt() == 1);
+
+    // Re-save and re-read to ensure upstream HISTORY does not duplicate
+    std::string fitsPath2 = QDir(tmpDir).filePath("with_history_2.fits").toStdString();
+    assert(fits.writeImage(fitsPath2, loaded));
+    auto loaded2 = std::get<RGBImagePtr>(fits.readImage(fitsPath2));
+    assert(loaded2->metadata().fitsHistory.size() == 1);
+    assert(loaded2->metadata().operationHistory.cursor() == 4);
+
+    // 3. StretchingAlgorithmWrapper replay of stretch_state JSON
+    WorkspaceRegistry ws;
+    ws.registerElement("in_rgb", img, false);
+    StretchingAlgorithmWrapper stretchAlgo;
+    QJsonObject stretchStep = loadedHist.entries()[3].toWorkflowStep("in_rgb");
+    assert(stretchStep["type"].toString() == "algorithm");
+    assert(stretchStep["name"].toString() == "Stretching");
+    std::map<std::string, std::string> stretchCfg;
+    stretchCfg["input_name"] = "in_rgb";
+    stretchCfg["output_name"] = "out_rgb";
+    QJsonObject spObj = stretchStep["params"].toObject();
+    for (auto it = spObj.begin(); it != spObj.end(); ++it) {
+        stretchCfg[it.key().toStdString()] = it.value().toString().toStdString();
+    }
+    assert(stretchCfg.count("stretch_state") == 1);
+    stretchAlgo.execute(ws, stretchCfg);
+    assert(ws.contains("out_rgb"));
+    auto stretched = std::get<RGBImagePtr>(ws.getElement("out_rgb"));
+    // GHS D=2.5 around SP=0.15 should brighten pixels above SP relative to original
+    assert(stretched->r()->buffer()->data()[500] > img->r()->buffer()->data()[500]);
+
+    // 4. Workflow JSON compilation across target modes
+    WorkflowExportOptions optsMulti;
+    optsMulti.workflowName = "Multi Test";
+    optsMulti.targetMode = WorkflowExportOptions::TargetMode::MultiWorkspace;
+    optsMulti.workspaceTargets = {"imgA", "imgB"};
+    optsMulti.inPlace = false;
+    optsMulti.outputSuffix = "_wf";
+    QJsonObject wfMulti = loadedHist.toWorkflowJson(optsMulti);
+    assert(wfMulti["mode"].toString() == "steps");
+    assert(wfMulti["steps"].toArray().size() == 1);
+    assert(wfMulti["steps"].toArray()[0].toObject()["type"].toString() == "foreach");
+    assert(wfMulti["steps"].toArray()[0].toObject()["steps"].toArray().size() == 5); // clone + 4 ops
+
+    WorkflowExportOptions optsDisk;
+    optsDisk.targetMode = WorkflowExportOptions::TargetMode::DiskFiles;
+    optsDisk.diskInputFiles = {QString::fromStdString(fitsPath1)};
+    optsDisk.outputDir = tmpDir;
+    optsDisk.outputSuffix = "_diskproc";
+    optsDisk.outputFormat = "fits";
+    QJsonObject wfDisk = loadedHist.toWorkflowJson(optsDisk);
+    assert(wfDisk["steps"].toArray().size() == 7); // load + 4 ops + save + unload
+
+    QDir(tmpDir).removeRecursively();
+    std::cout << "[+] OperationHistory, FITS Serialization & Workflow Compilation Test PASSED." << std::endl << std::endl;
+}
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -1207,6 +1339,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testXisfReaderAndMasterDarkPPW);
     RUN_TEST(testStageCacheAndWorkdirExpansion);
     RUN_TEST(testCFASparseDrizzlePipeline);
+    RUN_TEST(testOperationHistoryFitsAndWorkflow);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Preprocessing & I/O Tests PASSED!" << std::endl;

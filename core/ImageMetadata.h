@@ -17,8 +17,10 @@
  */
 
 #pragma once
+#include "core/OperationHistory.h"
 #include <string>
 #include <map>
+#include <vector>
 
 namespace blastro {
 
@@ -34,6 +36,8 @@ struct ImageMetadata {
     std::string filter = "None";
 
     std::map<std::string, std::string> fitsKeywords;
+    std::vector<std::string> fitsHistory;  // Pre-existing FITS HISTORY cards (non-BLastro or upstream)
+    OperationHistory operationHistory;     // Structured BLastro operation history
 };
 
 } // namespace blastro

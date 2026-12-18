@@ -50,6 +50,8 @@
 #include "ui/AlgorithmDialog.h"
 #include "ui/PlatesolveDialog.h"
 #include "ui/ColorCalibrationDialog.h"
+#include "ui/HistoryDialog.h"
+#include "ui/WorkflowDialog.h"
 #include "ui/PresetBar.h"
 #include "core/PresetRegistry.h"
 #include <QBoxLayout>
@@ -209,6 +211,7 @@ MainWindow::MainWindow(QWidget* parent)
             for (auto* dlg : findChildren<AlgorithmDialog*>()) {
                 dlg->refreshWorkspaceElements();
             }
+            if (m_workflowDlg) m_workflowDlg->refreshWorkspaceElements();
             updateImageMenuState();
         }, Qt::QueuedConnection);
     });
@@ -222,6 +225,7 @@ MainWindow::MainWindow(QWidget* parent)
             for (auto* dlg : findChildren<AlgorithmDialog*>()) {
                 dlg->refreshWorkspaceElements();
             }
+            if (m_workflowDlg) m_workflowDlg->refreshWorkspaceElements();
             updateImageMenuState();
         }, Qt::QueuedConnection);
     });
@@ -236,6 +240,8 @@ MainWindow::MainWindow(QWidget* parent)
             for (auto* dlg : findChildren<AlgorithmDialog*>()) {
                 dlg->refreshWorkspaceElements();
             }
+            if (m_workflowDlg) m_workflowDlg->refreshWorkspaceElements();
+            if (m_historyDlg) m_historyDlg->refresh();
             updateImageMenuState();
         }, Qt::QueuedConnection);
     });
@@ -278,6 +284,57 @@ MainWindow::MainWindow(QWidget* parent)
     m_ppwDlg         = new PreprocessingWizardDialog(m_workspace, this);
     m_platesolveDlg  = new PlatesolveDialog(m_workspace, this);
     m_colorCalibDlg  = new ColorCalibrationDialog(m_workspace, this);
+    m_historyDlg     = new HistoryDialog(this);
+    m_workflowDlg    = new WorkflowDialog(m_workspace, this);
+
+    m_historySub = m_workspaceArea->addSubWindow(m_historyDlg);
+    m_historySub->setWindowTitle("Operation History");
+    m_historySub->setAttribute(Qt::WA_DeleteOnClose, false);
+    m_historySub->hide();
+
+    m_workflowSub = m_workspaceArea->addSubWindow(m_workflowDlg);
+    m_workflowSub->setWindowTitle("Workflow Builder & Runner");
+    m_workflowSub->setAttribute(Qt::WA_DeleteOnClose, false);
+    m_workflowSub->hide();
+
+    connect(m_historyDlg, &HistoryDialog::undoRequested, this, [this]() {
+        if (auto* win = m_historyDlg->targetWindow()) {
+            if (win->canUndo()) {
+                win->undo();
+                m_workspace.registerElement(win->name().toStdString(), win->element());
+                for (auto* dlg : findChildren<AlgorithmDialog*>()) dlg->refreshWorkspaceElements();
+                updateImageMenuState();
+            }
+        }
+    });
+    connect(m_historyDlg, &HistoryDialog::redoRequested, this, [this]() {
+        if (auto* win = m_historyDlg->targetWindow()) {
+            if (win->canRedo()) {
+                win->redo();
+                m_workspace.registerElement(win->name().toStdString(), win->element());
+                for (auto* dlg : findChildren<AlgorithmDialog*>()) dlg->refreshWorkspaceElements();
+                updateImageMenuState();
+            }
+        }
+    });
+    connect(m_historyDlg, &HistoryDialog::jumpToCursorRequested, this, [this](WorkspaceImageWindow* win, size_t targetCursor) {
+        if (!win) return;
+        if (win->jumpToHistoryCursor(targetCursor)) {
+            m_workspace.registerElement(win->name().toStdString(), win->element());
+            for (auto* dlg : findChildren<AlgorithmDialog*>()) dlg->refreshWorkspaceElements();
+            updateImageMenuState();
+        }
+    });
+    connect(m_historyDlg, &HistoryDialog::createWorkflowRequested, this, [this](const QString& sourceName, const std::vector<OperationRecord>& records) {
+        m_workflowDlg->setOperations(sourceName + " Workflow", records);
+        onOpenWorkflow();
+    });
+    connect(m_workflowDlg, &WorkflowDialog::runWorkflowRequested, this, &MainWindow::runInteractiveWorkflow);
+    connect(m_workflowDlg, &WorkflowDialog::cancelWorkflowRequested, this, [this]() {
+        if (m_workflowRunner && m_workflowRunner->isRunning()) {
+            m_workflowRunner->cancel();
+        }
+    });
 
     // Install compact PresetBar on all AlgorithmDialogs and PPW
     for (AlgorithmDialog* dlg : std::initializer_list<AlgorithmDialog*>{
@@ -425,6 +482,11 @@ void MainWindow::createMenus() {
     connect(m_redoAct, &QAction::triggered, this, &MainWindow::onRedo);
     m_imageMenu->addAction(m_redoAct);
 
+    QAction* historyAct = new QAction("&History...", this);
+    historyAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_H));
+    connect(historyAct, &QAction::triggered, this, &MainWindow::onOpenHistory);
+    m_imageMenu->addAction(historyAct);
+
     m_cloneAct = new QAction("&Clone", this);
     connect(m_cloneAct, &QAction::triggered, this, &MainWindow::onCloneImage);
     m_imageMenu->addAction(m_cloneAct);
@@ -534,6 +596,16 @@ void MainWindow::createMenus() {
     QAction* wbppAct = new QAction("&Preprocessing Wizard", this);
     connect(wbppAct, &QAction::triggered, this, &MainWindow::onOpenPpw);
     automationMenu->addAction(wbppAct);
+
+    automationMenu->addSeparator();
+
+    QAction* wfBuilderAct = new QAction("&Workflow Builder && Runner...", this);
+    connect(wfBuilderAct, &QAction::triggered, this, &MainWindow::onOpenWorkflow);
+    automationMenu->addAction(wfBuilderAct);
+
+    QAction* runWfFileAct = new QAction("&Run Workflow from File...", this);
+    connect(runWfFileAct, &QAction::triggered, this, &MainWindow::onRunWorkflowFromFile);
+    automationMenu->addAction(runWfFileAct);
 
     // Window Menu
     m_presetsMenu = menuBar()->addMenu("&Presets");
@@ -797,6 +869,12 @@ void MainWindow::onSubWindowActivated(QMdiSubWindow* window) {
         if (auto* wsWindow = qobject_cast<WorkspaceImageWindow*>(widget)) {
             m_connectedImageWindow = wsWindow;
             connect(wsWindow, &WorkspaceImageWindow::undoRedoStateChanged, this, &MainWindow::updateImageMenuState);
+            if (m_historyDlg) {
+                WorkspaceElement e = wsWindow->element();
+                if (std::holds_alternative<GrayscaleImagePtr>(e) || std::holds_alternative<RGBImagePtr>(e)) {
+                    m_historyDlg->setTargetWindow(wsWindow);
+                }
+            }
 
             m_connectedImageView = wsWindow->imageView();
             if (m_connectedImageView) {
@@ -1018,5 +1096,89 @@ QString MainWindow::defaultSessionPath() {
     return QDir(configDir).filePath("last_session.json");
 }
 
+void MainWindow::onOpenHistory() {
+    if (!m_historyDlg || !m_historySub) return;
+    if (m_connectedImageWindow) {
+        m_historyDlg->setTargetWindow(m_connectedImageWindow);
+    } else {
+        m_historyDlg->refresh();
+    }
+    m_historyDlg->show();
+    m_historySub->show();
+    m_historySub->raise();
+    m_workspaceArea->setActiveSubWindow(m_historySub);
+}
+
+void MainWindow::onOpenWorkflow() {
+    if (!m_workflowDlg || !m_workflowSub) return;
+    m_workflowDlg->refreshWorkspaceElements();
+    m_workflowDlg->show();
+    m_workflowSub->show();
+    m_workflowSub->raise();
+    m_workspaceArea->setActiveSubWindow(m_workflowSub);
+}
+
+void MainWindow::onRunWorkflowFromFile() {
+    QString path = QFileDialog::getOpenFileName(this, "Run Workflow JSON", QString(),
+                                                "BLastro Workflows (*.blworkflow.json *.json);;All Files (*)");
+    if (path.isEmpty()) return;
+
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        QMessageBox::warning(this, "Run Workflow", "Cannot open workflow file: " + path);
+        return;
+    }
+    QJsonParseError err;
+    QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        QMessageBox::warning(this, "Run Workflow", "Invalid workflow JSON: " + err.errorString());
+        return;
+    }
+    runInteractiveWorkflow(doc.object());
+}
+
+void MainWindow::runInteractiveWorkflow(const QJsonObject& workflowSpec) {
+    if (m_algorithmRunning || m_workflowRunning) {
+        QMessageBox::warning(this, "Run Workflow", "Another algorithm or workflow is currently running.");
+        return;
+    }
+
+    if (!m_workflowRunner) {
+        m_workflowRunner = new WorkflowRunner(this, this);
+    }
+    disconnect(m_workflowRunner, &WorkflowRunner::finished, this, nullptr);
+    disconnect(m_workflowRunner, &WorkflowRunner::stepProgress, this, nullptr);
+
+    m_workflowRunning = true;
+    if (m_workflowDlg) {
+        m_workflowDlg->setRunningState(true, "Running workflow...");
+    }
+
+    connect(m_workflowRunner, &WorkflowRunner::stepProgress, this, [this](int done, int remaining, const QString& desc) {
+        QString msg = QString("Running workflow: %1 (completed %2, %3 remaining)").arg(desc).arg(done).arg(remaining);
+        showStatusMessage(msg);
+        if (m_workflowDlg) {
+            m_workflowDlg->setRunningState(true, msg);
+        }
+    });
+
+    connect(m_workflowRunner, &WorkflowRunner::finished, this, [this](bool success, const QString& message) {
+        m_workflowRunning = false;
+        if (m_workflowDlg) {
+            m_workflowDlg->setRunningState(false, success ? "Completed" : "Failed / Cancelled");
+            m_workflowDlg->refreshWorkspaceElements();
+        }
+        if (m_historyDlg) {
+            m_historyDlg->refresh();
+        }
+        updateImageMenuState();
+        showStatusMessage(message, 6000);
+        if (!success && !message.contains("cancelled", Qt::CaseInsensitive)) {
+            QMessageBox::warning(this, "Workflow Error", message);
+        }
+    });
+
+    m_workflowRunner->startFromJson(workflowSpec);
+}
 
 } // namespace blastro

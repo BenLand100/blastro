@@ -209,10 +209,17 @@ Open **File -> Preferences** and go to the **Update Repositories** tab. Example 
 
 ### Composable `--run-workflow <json>` Pipelines
 In addition to the legacy `ppw` + `post_steps` workflow schema, `--run-workflow` accepts a general ordered `"steps"` array with optional `"presets_file"` and `"vars"`:
-- `load` / `save` (FITS, XISF, PNG, or `format: "screenshot"`)
+- `load` / `save` / `unload` (FITS, XISF, PNG, or `format: "screenshot"`)
 - `ppw` (with optional `"preset"` and `"outputs"` list variable binding)
-- `algorithm` (any of the 11 built-in algorithms, supporting `"preset"` lookup + inline `"params"` overrides + `${var}` substitution)
+- `algorithm` (any of the 11 built-in algorithms, supporting `"preset"` lookup + inline `"params"` overrides + `${var}` substitution; `Stretching` also accepts full 6-channel `stretch_state` JSON)
 - `pcl` (execute loaded PCL processes with optional `"preset"` / `"params"`)
+- `image_op` (`flip_vertical`, `mirror_horizontal`, `rotate_180`, `rotate_90_cw`, `rotate_90_ccw`, `crop`, `clone`)
+- `batch_apply` (iterate over selected frames of a workspace `ImageBatch`, applying inner `steps` in-place or to a new batch / output folder)
 - `foreach` (iterate over list variables, explicit arrays, or `"workspace"`)
 - `if` (branch on `is_rgb:<name>`, `is_gray:<name>`, `has_wcs:<name>`, `exists:<name>`, or `${var} == value`)
+
+### Operation History & Converting History to Workflows
+- **Operation History (`Image -> History...`, `Ctrl+H`)**: Every algorithm, PCL process, stretch, and image transform applied to an image is recorded alongside Undo/Redo with its exact parameters. Double-click any entry (within the in-memory snapshot window) to jump directly to that state, or inspect its parameters in the details pane.
+- **FITS & Project Persistence**: Saving an image to FITS writes concise human-readable `HISTORY BLastro: ...` cards to the Primary HDU (preserving upstream `HISTORY` cards) and embeds the lossless JSON history in a standard `BLASTRO_HISTORY` extension HDU. Reopening that FITS file—or reopening a saved BLastro project—restores its operation history in the History Explorer.
+- **Turn History into a Workflow**: Check the desired operations in **Operation History** and click **Create Workflow...** to open **Automation -> Workflow Builder & Runner...** (or **Export JSON...** to save a `.blworkflow.json` file). From the Workflow Builder, you can reorder steps, edit parameters, save/load `.blworkflow.json` files (compatible with `--run-workflow`), and run the pipeline on a **Single Image**, **Multiple Images**, a workspace **Image Batch**, or **Files on Disk**.
 

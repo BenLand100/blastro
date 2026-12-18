@@ -24,6 +24,7 @@ add_library(blastro_core
     StageCache.cpp
     Preferences.cpp
     PresetRegistry.cpp
+    OperationHistory.cpp
     Logger.cpp
     ProjectDataSerializer.cpp
     MathUtils.cpp

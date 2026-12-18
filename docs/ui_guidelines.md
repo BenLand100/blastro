@@ -18,7 +18,7 @@ This document specifies UI patterns, window lifecycles, dialog sizing rules, and
 BLastro distinguishes strictly between persistent and transient subwindows:
 
 ### Persistent Subwindows (`WA_DeleteOnClose = false`)
-- **Applies to**: `AlgorithmDialog` subclasses, `PreprocessingWizardDialog`, `LogWindow`, and PCL Process Interface subwindows (`createPCLPluginSubWindow`).
+- **Applies to**: `AlgorithmDialog` subclasses, `PreprocessingWizardDialog`, `HistoryDialog`, `WorkflowDialog`, `LogWindow`, and PCL Process Interface subwindows (`createPCLPluginSubWindow`).
 - **Behavior**: Created once at startup or first launch and reused across open/close cycles.
 - **PCL Window Lifetime Rationale**: PCL Process Interfaces bound to loaded `.so` modules maintain persistent internal C++ control objects. Deleting subwindow widgets on close (`WA_DeleteOnClose = true`) leaves dangling pointers in the module, triggering a segmentation fault if the interface is reopened.
 - **The Hidden-Widget Fix**: When a `QMdiSubWindow` is closed, Qt sends a `QCloseEvent` to its inner child widget, marking it hidden. To reopen the subwindow without showing an empty gray box, call `show()` on **both** the inner child widget and the subwindow wrapper:
@@ -93,9 +93,12 @@ All algorithm dialogs follow these sizing rules:
 
 ---
 
-## 6. Undo/Redo Checkpointing & Hardening
+## 6. Undo/Redo Checkpointing, History Explorer & Workflow Builder
 
-- `WorkspaceImageWindow` maintains a bounded in-memory undo/redo history (default depth 20) where `ImageOperations::cloneImageVariant()` deep-copies both pixel buffers and `ImageMetadata` (WCS, FITS keywords).
-- `MainWindow`'s `elementRegisteredCallback` compares underlying `shared_ptr` identities (`sameElement`) and tracks `m_inPlaceUndoSaved` to avoid duplicate undo pushes or wiping the redo stack during undo/redo or registry syncs.
-- Failed in-place algorithm executions and failed PCL module executions call `rollbackUndoState(true)` and re-sync `WorkspaceRegistry`, preventing partial buffer corruption or bogus undo entries.
+- `WorkspaceImageWindow` pairs a bounded in-memory pixel snapshot stack (default depth 20, deep-copied via `ImageOperations::cloneImageVariant()`) with an unbounded lightweight `OperationHistory` (`m_history`) synced into `ImageMetadata::operationHistory`.
+- If more than `m_maxUndoDepth` operations are executed, older pixel snapshots are evicted to cap RAM while their `OperationRecord` metadata remains available for inspection and workflow export (`snapshotFloorCursor()` marks the earliest jumpable state).
+- `MainWindow`'s `elementRegisteredCallback` compares underlying `shared_ptr` identities (`sameElement`) and tracks `m_inPlaceUndoSaved` to avoid duplicate undo pushes or wiping the redo stack during undo/redo or registry syncs; non-in-place algorithms inherit the source image's applied history onto the newly created output window.
+- Failed in-place algorithm executions and failed PCL module executions call `rollbackUndoState(true)` and re-sync `WorkspaceRegistry`, preventing partial buffer corruption or bogus undo/history entries.
+- **`HistoryDialog` (`Image -> History...`, `Ctrl+H`)**: Tracks the active `WorkspaceImageWindow`, supports double-click multi-step undo/redo jumping within snapshot range, displays recorded parameters, and compiles checked operations into `WorkflowDialog` or `.blworkflow.json`.
+- **`WorkflowDialog` (`Automation -> Workflow Builder & Runner...`)**: Reorders/edits recorded steps and executes them via `WorkflowRunner` across a single workspace image, multiple workspace images, a workspace `ImageBatch`, or a list/folder of files on disk. Kept enabled during `setProcessingState(true)` so users can click **Cancel**.
 

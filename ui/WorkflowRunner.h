@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include "core/ImageBatch.h"
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -46,8 +47,13 @@ public:
     /// Starts asynchronous execution from an in-memory workflow JSON object.
     bool startFromJson(const QJsonObject& spec, const QString& baseDir = QString());
 
+    /// Cancels the currently running workflow after the active step finishes.
+    void cancel();
+    bool isRunning() const { return m_active; }
+
 signals:
     void finished(bool success, const QString& message);
+    void stepProgress(int completedSteps, int remainingSteps, const QString& description);
 
 private slots:
     void onPpwStage1Finished(bool success, const QString& errorMsg);
@@ -66,6 +72,9 @@ private:
     bool executePpwStep(const QJsonObject& step);
     bool executeAlgorithmStep(const QJsonObject& step);
     bool executePclStep(const QJsonObject& step);
+    bool executeImageOpStep(const QJsonObject& step);
+    bool executeUnloadStep(const QJsonObject& step);
+    bool executeBatchApplyStep(const QJsonObject& step);
     bool executeForeachStep(const QJsonObject& step);
     bool executeIfStep(const QJsonObject& step);
     bool evaluateCondition(const QString& cond) const;
@@ -108,6 +117,17 @@ private:
     QJsonArray m_masterReports;
     QElapsedTimer m_timer;
     bool m_active = false;
+    bool m_cancelRequested = false;
+
+    // Active batch_apply state
+    ImageBatchPtr m_activeSourceBatch;
+    ImageBatchPtr m_activeOutputBatch;
+    QString m_activeBatchSourceName;
+    QString m_activeBatchOutputName;
+    QString m_activeBatchOutputDir;
+    QString m_activeBatchOutputFormat;
+    QString m_activeBatchOutputSuffix;
+    bool m_activeBatchInPlace = true;
 };
 
 } // namespace blastro

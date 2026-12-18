@@ -18,6 +18,7 @@
 
 #pragma once
 #include "core/WorkspaceRegistry.h"
+#include "core/OperationHistory.h"
 #include "ImageView.h"
 #include "HtWidget.h"
 #include <QWidget>
@@ -48,7 +49,7 @@ public:
 
     void setElement(const WorkspaceElement& element, bool preserveZoom = false);
 
-    // Undo/Redo support
+    // Undo/Redo & Operation History support
     void undo();
     void redo();
     bool canUndo() const { return !m_undoStack.empty(); }
@@ -57,9 +58,17 @@ public:
     size_t redoDepth() const { return m_redoStack.size(); }
     void setMaxUndoDepth(size_t depth) { m_maxUndoDepth = std::max<size_t>(1, depth); }
     size_t maxUndoDepth() const { return m_maxUndoDepth; }
-    void saveUndoState();
+    void saveUndoState(const OperationRecord& record = OperationRecord::makeUnknown());
     void rollbackUndoState(bool restoreImage = true);
     void clearUndoRedo();
+
+    const OperationHistory& operationHistory() const { return m_history; }
+    void setOperationHistory(const OperationHistory& history);
+    void appendHistoryRecord(const OperationRecord& record);
+    size_t snapshotFloorCursor() const;
+    bool jumpToHistoryCursor(size_t targetCursor);
+    QString undoActionLabel() const;
+    QString redoActionLabel() const;
 
     // Serialization
     QJsonObject serializeWindowState() const;
@@ -130,7 +139,10 @@ private:
     };
     std::vector<UndoState> m_undoStack;
     std::vector<UndoState> m_redoStack;
+    OperationHistory m_history;
     size_t m_maxUndoDepth = 20;
+
+    void syncHistoryToElementMetadata();
 
 protected:
     void resizeEvent(QResizeEvent* event) override;

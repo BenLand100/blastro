@@ -196,6 +196,7 @@ ParameterSchema Algorithm::schemaForName(const std::string& name) {
             P::makeDouble("shadow_protect", "Shadow Protect", 0.0, true, 0.0, true, 1.0, "GHS shadow protection (LP)."),
             P::makeDouble("highlight_protect", "Highlight Protect", 0.0, true, 0.0, true, 1.0, "GHS highlight protection (HP)."),
             P::makeInt("form", "GHS Form", 1, true, 0, true, 4, "GHS curve form."),
+            P::makeString("stretch_state", "Stretch State JSON", "", "Optional full 6-channel StretchingDialog JSON state."),
             P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
         });
     }

@@ -103,6 +103,8 @@ private:
 };
 
 class PreprocessingWizardDialog;
+class HistoryDialog;
+class WorkflowDialog;
 class WorkflowRunner;
 
 /// Options parsed from the command line and passed to MainWindow::applyStartupOptions().
@@ -179,6 +181,10 @@ private slots:
     void onOpenColorCalibration();
     void onOpenPpw();
     void onOpenGhs();
+    void onOpenHistory();
+    void onOpenWorkflow();
+    void onRunWorkflowFromFile();
+    void runInteractiveWorkflow(const QJsonObject& workflowSpec);
     void onSubWindowActivated(QMdiSubWindow* window);
     void updateStatusReadout(int x, int y, bool isRGB, const std::vector<float>& values);
     
@@ -267,6 +273,8 @@ private:
     PreprocessingWizardDialog* m_ppwDlg         = nullptr;
     PlatesolveDialog*          m_platesolveDlg  = nullptr;
     ColorCalibrationDialog*    m_colorCalibDlg  = nullptr;
+    HistoryDialog*             m_historyDlg     = nullptr;
+    WorkflowDialog*            m_workflowDlg    = nullptr;
 
     // Persistent algorithm dialog subwindows
     QMdiSubWindow*             m_stretchingSub  = nullptr;
@@ -281,6 +289,8 @@ private:
     QMdiSubWindow*             m_ppwSub         = nullptr;
     QMdiSubWindow*             m_platesolveSub  = nullptr;
     QMdiSubWindow*             m_colorCalibSub  = nullptr;
+    QMdiSubWindow*             m_historySub     = nullptr;
+    QMdiSubWindow*             m_workflowSub    = nullptr;
 
     // Menus
     QMenu* m_fileMenu;

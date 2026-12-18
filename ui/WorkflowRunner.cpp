@@ -26,7 +26,9 @@
 #include "core/Logger.h"
 #include "core/Preferences.h"
 #include "core/PresetRegistry.h"
+#include "core/OperationHistory.h"
 #include "algorithms/Algorithm.h"
+#include "algorithms/ImageOperations.h"
 #include "pcl/PCLBridge.h"
 #include "io/FitsIO.h"
 #include "io/XisfIO.h"
@@ -143,6 +145,7 @@ bool WorkflowRunner::startFromJson(const QJsonObject& spec, const QString& baseD
 
     m_timer.start();
     m_active = true;
+    m_cancelRequested = false;
     m_baseDir = baseDir;
     m_mastersQueue.clear();
     m_currentMasterIdx = 0;
@@ -166,20 +169,27 @@ bool WorkflowRunner::startFromJson(const QJsonObject& spec, const QString& baseD
     }
 
     QString rawOutDir = spec.value("output_dir").toString();
-    if (rawOutDir.isEmpty()) {
-        rawOutDir = QDir::current().filePath("workflow_output");
-    }
-    QString baseOutDir = resolvePath(rawOutDir);
-    QDir().mkpath(baseOutDir);
+    bool isStepsOnlyNoOutDir = (spec.contains("steps") && spec["steps"].isArray() && rawOutDir.isEmpty());
+    QString baseOutDir;
+    if (!isStepsOnlyNoOutDir) {
+        if (rawOutDir.isEmpty()) {
+            rawOutDir = QDir::current().filePath("workflow_output");
+        }
+        baseOutDir = resolvePath(rawOutDir);
+        QDir().mkpath(baseOutDir);
 
-    QDir::setCurrent(baseOutDir);
-    if (spec.contains("process_dir") && spec["process_dir"].isString() && !spec["process_dir"].toString().trimmed().isEmpty()) {
-        Preferences::instance().setProcessFolderName(spec["process_dir"].toString().trimmed().toStdString());
-    }
-    m_mainWindow->m_ppwDlg->updateProcessDirLabel();
+        QDir::setCurrent(baseOutDir);
+        if (spec.contains("process_dir") && spec["process_dir"].isString() && !spec["process_dir"].toString().trimmed().isEmpty()) {
+            Preferences::instance().setProcessFolderName(spec["process_dir"].toString().trimmed().toStdString());
+        }
+        m_mainWindow->m_ppwDlg->updateProcessDirLabel();
 
-    m_outputDir = QString::fromStdString(Preferences::instance().resolveProcessDir(baseOutDir.toStdString()));
-    QDir().mkpath(m_outputDir);
+        m_outputDir = QString::fromStdString(Preferences::instance().resolveProcessDir(baseOutDir.toStdString()));
+        QDir().mkpath(m_outputDir);
+    } else {
+        m_outputDir.clear();
+        baseOutDir = baseDir.isEmpty() ? QDir::currentPath() : baseDir;
+    }
 
     // Connect completion signals (unique connections so re-runs don't duplicate)
     PreprocessingWizardDialog* ppw = m_mainWindow->m_ppwDlg;
@@ -714,8 +724,22 @@ bool WorkflowRunner::evaluateCondition(const QString& rawCond) const {
     return negate ? !result : result;
 }
 
+void WorkflowRunner::cancel() {
+    if (!m_active) return;
+    m_cancelRequested = true;
+    Logger::warning("Workflow", "Cancellation requested by user.");
+    if (!m_waitingForStepAlgo && !m_waitingForColorCalib) {
+        completeWorkflow(false, "Workflow cancelled by user.");
+    }
+}
+
 void WorkflowRunner::executeNextStep() {
     if (!m_active) return;
+
+    if (m_cancelRequested) {
+        completeWorkflow(false, "Workflow cancelled by user.");
+        return;
+    }
 
     if (m_stepQueue.empty()) {
         completeWorkflow(true, QString("Composable workflow '%1' completed successfully (%2 step(s)).")
@@ -727,11 +751,116 @@ void WorkflowRunner::executeNextStep() {
     m_stepQueue.pop_front();
 
     QString type = step.value("type").toString().toLower().trimmed();
-    Logger::info("Workflow", QString("Executing pipeline step: type='%1'").arg(type));
+    if (!type.startsWith("__")) {
+        Logger::info("Workflow", QString("Executing pipeline step: type='%1'").arg(type));
+        emit stepProgress(m_stepReports.size(), static_cast<int>(m_stepQueue.size()), type);
+    }
 
     // Internal synthetic step used by `foreach` to set loop variable before running body
     if (type == "__set_var__") {
         m_vars[step.value("var").toString()] = step.value("value").toString();
+        QTimer::singleShot(0, this, &WorkflowRunner::executeNextStep);
+        return;
+    }
+    if (type == "__batch_load_frame__") {
+        int idx = step.value("frame_index").toInt(-1);
+        QString wsName = step.value("temp_name").toString();
+        if (!m_activeSourceBatch || idx < 0 || idx >= m_activeSourceBatch->count()) {
+            completeWorkflow(false, "Internal batch_apply error: invalid frame index.");
+            return;
+        }
+        ImageVariant frameImg = ImageOperations::cloneImageVariant(m_activeSourceBatch->getImage(idx));
+        WorkspaceElement elem;
+        if (std::holds_alternative<GrayscaleImagePtr>(frameImg)) {
+            elem = std::get<GrayscaleImagePtr>(frameImg);
+        } else {
+            elem = std::get<RGBImagePtr>(frameImg);
+        }
+        m_mainWindow->m_workspace.registerElement(wsName.toStdString(), elem, /*visible=*/false);
+        QTimer::singleShot(0, this, &WorkflowRunner::executeNextStep);
+        return;
+    }
+    if (type == "__batch_store_frame__") {
+        int idx = step.value("frame_index").toInt(-1);
+        QString wsName = step.value("temp_name").toString();
+        if (!m_mainWindow->m_workspace.contains(wsName.toStdString())) {
+            completeWorkflow(false, QString("batch_apply frame '%1' missing after processing.").arg(wsName));
+            return;
+        }
+        WorkspaceElement elem = m_mainWindow->m_workspace.getElement(wsName.toStdString());
+        ImageVariant processed;
+        if (std::holds_alternative<GrayscaleImagePtr>(elem)) {
+            processed = std::get<GrayscaleImagePtr>(elem);
+        } else if (std::holds_alternative<RGBImagePtr>(elem)) {
+            processed = std::get<RGBImagePtr>(elem);
+        } else {
+            completeWorkflow(false, "batch_apply produced non-image element.");
+            return;
+        }
+        std::string origName = m_activeSourceBatch->frameName(idx);
+        FrameMetadata fMeta = m_activeSourceBatch->frameMetadata(idx);
+        if (std::holds_alternative<GrayscaleImagePtr>(processed)) {
+            fMeta.baseMetadata = std::get<GrayscaleImagePtr>(processed)->metadata();
+        } else {
+            fMeta.baseMetadata = std::get<RGBImagePtr>(processed)->metadata();
+        }
+
+        // Optional disk export per frame
+        std::string savedPath;
+        if (!m_activeBatchOutputDir.isEmpty()) {
+            QDir().mkpath(m_activeBatchOutputDir);
+            QString stem = QFileInfo(QString::fromStdString(origName)).completeBaseName();
+            if (stem.isEmpty()) stem = QString("frame_%1").arg(idx);
+            QString ext = m_activeBatchOutputFormat.isEmpty() ? "fits" : m_activeBatchOutputFormat;
+            QString outPath = QDir(m_activeBatchOutputDir).filePath(
+                QString("%1%2.%3").arg(stem, m_activeBatchOutputSuffix, ext));
+            bool ok = false;
+            if (ext == "fits" || ext == "fit" || ext == "fts") {
+                FitsIO fits;
+                ok = fits.writeImage(outPath.toStdString(), processed);
+            } else if (ext == "xisf") {
+                XisfIO xisf;
+                ok = xisf.writeImage(outPath.toStdString(), processed);
+            } else {
+                QtImageIO qtio;
+                ok = qtio.writeImage(outPath.toStdString(), processed);
+            }
+            if (!ok) {
+                completeWorkflow(false, QString("batch_apply failed to write '%1'.").arg(outPath));
+                return;
+            }
+            savedPath = outPath.toStdString();
+        }
+
+        if (m_activeBatchInPlace) {
+            m_activeSourceBatch->setFrameLoader(idx, [processed]() { return processed; });
+            m_activeSourceBatch->clearCache(idx);
+            m_activeSourceBatch->setFrameMetadata(idx, fMeta);
+        } else if (m_activeOutputBatch) {
+            std::string newName = origName + m_activeBatchOutputSuffix.toStdString();
+            m_activeOutputBatch->addFrame(newName, savedPath, [processed]() { return processed; });
+            m_activeOutputBatch->setFrameMetadata(m_activeOutputBatch->count() - 1, fMeta);
+        }
+
+        m_mainWindow->m_workspace.unregisterElement(wsName.toStdString());
+        QTimer::singleShot(0, this, &WorkflowRunner::executeNextStep);
+        return;
+    }
+    if (type == "__batch_finish__") {
+        if (!m_activeBatchInPlace && m_activeOutputBatch && m_activeOutputBatch->count() > 0) {
+            m_mainWindow->m_workspace.registerElement(m_activeBatchOutputName.toStdString(), m_activeOutputBatch, true);
+        } else if (m_activeBatchInPlace && !m_activeBatchSourceName.isEmpty()) {
+            if (auto* win = m_mainWindow->m_workspaceArea->getImageWindow(m_activeBatchSourceName)) {
+                win->notifyImageUpdated();
+            }
+        }
+        m_activeSourceBatch.reset();
+        m_activeOutputBatch.reset();
+        QJsonObject rep;
+        rep["type"] = "batch_apply";
+        rep["batch"] = m_activeBatchSourceName;
+        rep["status"] = "success";
+        m_stepReports.append(rep);
         QTimer::singleShot(0, this, &WorkflowRunner::executeNextStep);
         return;
     }
@@ -741,6 +870,8 @@ void WorkflowRunner::executeNextStep() {
         if (!executeLoadStep(step)) return;
     } else if (type == "save") {
         if (!executeSaveStep(step)) return;
+    } else if (type == "unload") {
+        if (!executeUnloadStep(step)) return;
     } else if (type == "ppw") {
         if (!executePpwStep(step)) return;
         asyncStarted = true;
@@ -749,6 +880,10 @@ void WorkflowRunner::executeNextStep() {
         asyncStarted = true;
     } else if (type == "pcl") {
         if (!executePclStep(step)) return;
+    } else if (type == "image_op") {
+        if (!executeImageOpStep(step)) return;
+    } else if (type == "batch_apply") {
+        if (!executeBatchApplyStep(step)) return;
     } else if (type == "foreach") {
         if (!executeForeachStep(step)) return;
     } else if (type == "if") {
@@ -1017,11 +1152,15 @@ bool WorkflowRunner::executePclStep(const QJsonObject& rawStep) {
     }
 
     if (auto* win = m_mainWindow->m_workspaceArea->getImageWindow(target)) {
-        win->saveUndoState();
+        win->saveUndoState(OperationRecord::makePcl(procId.toStdString(), params));
     }
 
     bool ok = m_mainWindow->m_pclBridge->executeProcessWithParameters(procId, params, buffers);
     if (!ok) {
+        if (auto* win = m_mainWindow->m_workspaceArea->getImageWindow(target)) {
+            win->rollbackUndoState(true);
+            m_mainWindow->m_workspace.registerElement(target.toStdString(), win->element());
+        }
         completeWorkflow(false, QString("PCL process '%1' execution failed on '%2'.").arg(procId, target));
         return false;
     }
@@ -1035,6 +1174,208 @@ bool WorkflowRunner::executePclStep(const QJsonObject& rawStep) {
     rep["target"] = target;
     rep["status"] = "success";
     m_stepReports.append(rep);
+    return true;
+}
+
+bool WorkflowRunner::executeImageOpStep(const QJsonObject& rawStep) {
+    QJsonObject step = substituteVarsInObject(rawStep);
+    QString op = step.value("op").toString().toLower().trimmed();
+    QString target = step.value("target").toString().trimmed();
+    if (target.isEmpty()) target = step.value("input").toString().trimmed();
+
+    if (op.isEmpty() || target.isEmpty()) {
+        completeWorkflow(false, "image_op step requires 'op' and 'target' (or 'input').");
+        return false;
+    }
+    if (!m_mainWindow->m_workspace.contains(target.toStdString())) {
+        completeWorkflow(false, QString("image_op target '%1' not found in workspace.").arg(target));
+        return false;
+    }
+
+    WorkspaceElement elem = m_mainWindow->m_workspace.getElement(target.toStdString());
+    ImageVariant img;
+    if (std::holds_alternative<GrayscaleImagePtr>(elem)) {
+        img = std::get<GrayscaleImagePtr>(elem);
+    } else if (std::holds_alternative<RGBImagePtr>(elem)) {
+        img = std::get<RGBImagePtr>(elem);
+    } else {
+        completeWorkflow(false, QString("image_op target '%1' is not a single image.").arg(target));
+        return false;
+    }
+
+    std::map<std::string, std::string> params;
+    QJsonObject pObj = step.value("params").toObject();
+    for (auto it = pObj.begin(); it != pObj.end(); ++it) {
+        params[it.key().toStdString()] = it.value().toVariant().toString().toStdString();
+    }
+
+    if (op == "clone") {
+        QString outputName = step.value("output").toString().trimmed();
+        if (outputName.isEmpty()) outputName = target + "_clone";
+        ImageVariant cloned = ImageOperations::cloneImageVariant(img);
+        WorkspaceElement outElem;
+        if (std::holds_alternative<GrayscaleImagePtr>(cloned)) outElem = std::get<GrayscaleImagePtr>(cloned);
+        else outElem = std::get<RGBImagePtr>(cloned);
+        m_mainWindow->m_workspace.registerElement(outputName.toStdString(), outElem, true);
+        QJsonObject rep;
+        rep["type"] = "image_op";
+        rep["op"] = op;
+        rep["target"] = target;
+        rep["output"] = outputName;
+        rep["status"] = "success";
+        m_stepReports.append(rep);
+        return true;
+    }
+
+    WorkspaceImageWindow* win = m_mainWindow->m_workspaceArea->getImageWindow(target);
+    OperationRecord rec = OperationRecord::makeImageOp(op.toStdString(), params);
+    if (win) {
+        win->saveUndoState(rec);
+    }
+
+    auto replaceTarget = [&](const ImageVariant& outImg) {
+        WorkspaceElement outElem;
+        if (std::holds_alternative<GrayscaleImagePtr>(outImg)) {
+            auto g = std::get<GrayscaleImagePtr>(outImg);
+            if (!win) g->metadata().operationHistory.push(rec);
+            outElem = g;
+        } else {
+            auto rgb = std::get<RGBImagePtr>(outImg);
+            if (!win) rgb->metadata().operationHistory.push(rec);
+            outElem = rgb;
+        }
+        if (win) {
+            win->setElement(outElem);
+            m_mainWindow->m_inPlaceUndoSaved.insert(target.toStdString());
+        }
+        m_mainWindow->m_workspace.registerElement(target.toStdString(), outElem, win != nullptr);
+    };
+
+    if (op == "flip_vertical") {
+        ImageOperations::flipVertical(img);
+        if (win) win->notifyImageUpdated();
+        else if (std::holds_alternative<GrayscaleImagePtr>(img)) std::get<GrayscaleImagePtr>(img)->metadata().operationHistory.push(rec);
+        else std::get<RGBImagePtr>(img)->metadata().operationHistory.push(rec);
+    } else if (op == "mirror_horizontal") {
+        ImageOperations::mirrorHorizontal(img);
+        if (win) win->notifyImageUpdated();
+        else if (std::holds_alternative<GrayscaleImagePtr>(img)) std::get<GrayscaleImagePtr>(img)->metadata().operationHistory.push(rec);
+        else std::get<RGBImagePtr>(img)->metadata().operationHistory.push(rec);
+    } else if (op == "rotate_180") {
+        ImageOperations::rotate180(img);
+        if (win) win->notifyImageUpdated();
+        else if (std::holds_alternative<GrayscaleImagePtr>(img)) std::get<GrayscaleImagePtr>(img)->metadata().operationHistory.push(rec);
+        else std::get<RGBImagePtr>(img)->metadata().operationHistory.push(rec);
+    } else if (op == "rotate_90_cw") {
+        replaceTarget(ImageOperations::rotate90CW(img));
+    } else if (op == "rotate_90_ccw") {
+        replaceTarget(ImageOperations::rotate90CCW(img));
+    } else if (op == "crop") {
+        int imgW = std::holds_alternative<GrayscaleImagePtr>(img)
+                       ? std::get<GrayscaleImagePtr>(img)->width()
+                       : std::get<RGBImagePtr>(img)->width();
+        int imgH = std::holds_alternative<GrayscaleImagePtr>(img)
+                       ? std::get<GrayscaleImagePtr>(img)->height()
+                       : std::get<RGBImagePtr>(img)->height();
+        int x = params.count("x") ? std::stoi(params["x"]) : 0;
+        int y = params.count("y") ? std::stoi(params["y"]) : 0;
+        int w = params.count("width") ? std::stoi(params["width"]) : imgW;
+        int h = params.count("height") ? std::stoi(params["height"]) : imgH;
+        x = std::clamp(x, 0, std::max(0, imgW - 1));
+        y = std::clamp(y, 0, std::max(0, imgH - 1));
+        w = std::clamp(w, 1, std::max(1, imgW - x));
+        h = std::clamp(h, 1, std::max(1, imgH - y));
+        replaceTarget(ImageOperations::crop(img, QRect(x, y, w, h)));
+    } else {
+        if (win) win->rollbackUndoState(false);
+        completeWorkflow(false, QString("Unknown image_op: '%1'").arg(op));
+        return false;
+    }
+
+    m_mainWindow->updateImageMenuState();
+    QJsonObject rep;
+    rep["type"] = "image_op";
+    rep["op"] = op;
+    rep["target"] = target;
+    rep["status"] = "success";
+    m_stepReports.append(rep);
+    return true;
+}
+
+bool WorkflowRunner::executeUnloadStep(const QJsonObject& rawStep) {
+    QJsonObject step = substituteVarsInObject(rawStep);
+    QString target = step.value("target").toString().trimmed();
+    if (target.isEmpty()) target = step.value("name").toString().trimmed();
+    if (!target.isEmpty() && m_mainWindow->m_workspace.contains(target.toStdString())) {
+        m_mainWindow->m_workspace.unregisterElement(target.toStdString());
+    }
+    return true;
+}
+
+bool WorkflowRunner::executeBatchApplyStep(const QJsonObject& rawStep) {
+    QJsonObject step = substituteVarsInObject(rawStep);
+    QString batchName = step.value("batch").toString().trimmed();
+    QJsonArray body = step.value("steps").toArray();
+    if (batchName.isEmpty() || !m_mainWindow->m_workspace.contains(batchName.toStdString())) {
+        completeWorkflow(false, QString("batch_apply batch '%1' not found in workspace.").arg(batchName));
+        return false;
+    }
+    WorkspaceElement elem = m_mainWindow->m_workspace.getElement(batchName.toStdString());
+    if (!std::holds_alternative<ImageBatchPtr>(elem)) {
+        completeWorkflow(false, QString("batch_apply target '%1' is not an ImageBatch.").arg(batchName));
+        return false;
+    }
+    if (body.isEmpty()) return true;
+
+    m_activeSourceBatch = std::get<ImageBatchPtr>(elem);
+    m_activeBatchSourceName = batchName;
+    m_activeBatchInPlace = step.value("in_place").toBool(false);
+    m_activeBatchOutputSuffix = step.value("output_suffix").toString("_proc");
+    m_activeBatchOutputDir = step.contains("output_dir") ? resolvePath(step.value("output_dir").toString()) : QString();
+    m_activeBatchOutputFormat = step.value("format").toString("fits").toLower();
+    m_activeBatchOutputName = batchName + m_activeBatchOutputSuffix;
+
+    if (!m_activeBatchInPlace) {
+        m_activeOutputBatch = std::make_shared<ImageBatch>(0, nullptr);
+    } else {
+        m_activeOutputBatch.reset();
+    }
+
+    QString tempName = "__wf_batch_frame";
+
+    // Push finish step first (will execute last)
+    QJsonObject finStep;
+    finStep["type"] = "__batch_finish__";
+    m_stepQueue.push_front(finStep);
+
+    // Push frame iterations in reverse order onto front of m_stepQueue
+    for (int i = m_activeSourceBatch->count() - 1; i >= 0; --i) {
+        if (!m_activeSourceBatch->isFrameSelected(i)) continue;
+
+        QJsonObject storeStep;
+        storeStep["type"] = "__batch_store_frame__";
+        storeStep["frame_index"] = i;
+        storeStep["temp_name"] = tempName;
+        m_stepQueue.push_front(storeStep);
+
+        for (int s = body.size() - 1; s >= 0; --s) {
+            if (body[s].isObject()) {
+                m_stepQueue.push_front(body[s].toObject());
+            }
+        }
+
+        QJsonObject setVar;
+        setVar["type"] = "__set_var__";
+        setVar["var"] = "item";
+        setVar["value"] = tempName;
+        m_stepQueue.push_front(setVar);
+
+        QJsonObject loadStep;
+        loadStep["type"] = "__batch_load_frame__";
+        loadStep["frame_index"] = i;
+        loadStep["temp_name"] = tempName;
+        m_stepQueue.push_front(loadStep);
+    }
     return true;
 }
 

@@ -18,6 +18,7 @@
 
 #include "BackgroundExtractionDialog.h"
 #include <QJsonObject>
+#include "algorithms/Algorithm.h"
 #include "algorithms/BackgroundExtractor.h"
 #include "core/MathUtils.h"
 #include "core/GrayscaleImage.h"
@@ -268,8 +269,11 @@ void BackgroundExtractionDialog::onApplyClicked() {
         win->imageView() ? win->imageView()->getBgeControlPoints() : std::vector<std::pair<double,double>>();
     std::string frameName  = win->name().toStdString();
 
-    // Save undo state now (before the new image is computed)
-    win->saveUndoState();
+    // Save undo state now (before the new image is computed) with canonical BGE parameters
+    {
+        auto bgeParams = Algorithm::schemaForName("BackgroundExtraction").filterPresettable(getConfig());
+        win->saveUndoState(OperationRecord::makeAlgorithm("BackgroundExtraction", bgeParams));
+    }
 
     // Disable UI while running
     m_busy = true;

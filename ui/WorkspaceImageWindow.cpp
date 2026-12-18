@@ -54,9 +54,17 @@ WorkspaceImageWindow::WorkspaceImageWindow(const QString& name, const WorkspaceE
     if (std::holds_alternative<GrayscaleImagePtr>(element) || std::holds_alternative<RGBImagePtr>(element)) {
         ImageView* iv = new ImageView(this);
         if (std::holds_alternative<GrayscaleImagePtr>(element)) {
-            iv->setImage(std::get<GrayscaleImagePtr>(element));
+            auto g = std::get<GrayscaleImagePtr>(element);
+            iv->setImage(g);
+            if (g && !g->metadata().operationHistory.empty()) {
+                m_history = g->metadata().operationHistory.appliedClone();
+            }
         } else {
-            iv->setImage(std::get<RGBImagePtr>(element));
+            auto rgb = std::get<RGBImagePtr>(element);
+            iv->setImage(rgb);
+            if (rgb && !rgb->metadata().operationHistory.empty()) {
+                m_history = rgb->metadata().operationHistory.appliedClone();
+            }
         }
         m_imageView = iv;
         m_viewportWidget = iv;
@@ -664,14 +672,7 @@ void WorkspaceImageWindow::restoreOriginalImage() {
 void WorkspaceImageWindow::commitPreviewImage(const ImageVariant& finalImage) {
     if (hasPreviewActive()) {
         // Save undo state using the unstretched original image before mutating it!
-        UndoState state;
-        state.image = ImageOperations::cloneImageVariant(currentImage());
-        m_undoStack.push_back(state);
-        if (m_undoStack.size() > m_maxUndoDepth) {
-            m_undoStack.erase(m_undoStack.begin());
-        }
-        m_redoStack.clear();
-        emit undoRedoStateChanged();
+        saveUndoState(OperationRecord::makeUnknown("Commit Preview"));
 
         // Mutate the original image in-place
         ImageVariant origImg = currentImage();
@@ -704,6 +705,7 @@ void WorkspaceImageWindow::commitPreviewImage(const ImageVariant& finalImage) {
 
 void WorkspaceImageWindow::setElement(const WorkspaceElement& element, bool preserveZoom) {
     m_element = element;
+    syncHistoryToElementMetadata();
     if (auto iv = qobject_cast<ImageView*>(m_viewportWidget)) {
         if (std::holds_alternative<GrayscaleImagePtr>(element)) {
             iv->setImage(std::get<GrayscaleImagePtr>(element), false, preserveZoom);
@@ -714,7 +716,19 @@ void WorkspaceImageWindow::setElement(const WorkspaceElement& element, bool pres
     notifyImageUpdated();
 }
 
-void WorkspaceImageWindow::saveUndoState() {
+void WorkspaceImageWindow::syncHistoryToElementMetadata() {
+    if (std::holds_alternative<GrayscaleImagePtr>(m_element)) {
+        if (auto g = std::get<GrayscaleImagePtr>(m_element)) {
+            g->metadata().operationHistory = m_history.appliedClone();
+        }
+    } else if (std::holds_alternative<RGBImagePtr>(m_element)) {
+        if (auto rgb = std::get<RGBImagePtr>(m_element)) {
+            rgb->metadata().operationHistory = m_history.appliedClone();
+        }
+    }
+}
+
+void WorkspaceImageWindow::saveUndoState(const OperationRecord& record) {
     UndoState state;
     state.image = ImageOperations::cloneImageVariant(currentImage());
     m_undoStack.push_back(state);
@@ -722,6 +736,8 @@ void WorkspaceImageWindow::saveUndoState() {
         m_undoStack.erase(m_undoStack.begin());
     }
     m_redoStack.clear();
+    m_history.push(record);
+    syncHistoryToElementMetadata();
     emit undoRedoStateChanged();
 }
 
@@ -729,6 +745,7 @@ void WorkspaceImageWindow::rollbackUndoState(bool restoreImage) {
     if (m_undoStack.empty()) return;
     UndoState lastState = m_undoStack.back();
     m_undoStack.pop_back();
+    m_history.rollbackLast();
     if (restoreImage) {
         WorkspaceElement elem;
         if (std::holds_alternative<GrayscaleImagePtr>(lastState.image)) {
@@ -739,6 +756,8 @@ void WorkspaceImageWindow::rollbackUndoState(bool restoreImage) {
         if (std::holds_alternative<GrayscaleImagePtr>(elem) || std::holds_alternative<RGBImagePtr>(elem)) {
             setElement(elem, true);
         }
+    } else {
+        syncHistoryToElementMetadata();
     }
     emit undoRedoStateChanged();
 }
@@ -746,7 +765,58 @@ void WorkspaceImageWindow::rollbackUndoState(bool restoreImage) {
 void WorkspaceImageWindow::clearUndoRedo() {
     m_undoStack.clear();
     m_redoStack.clear();
+    m_history.clear();
+    syncHistoryToElementMetadata();
     emit undoRedoStateChanged();
+}
+
+void WorkspaceImageWindow::setOperationHistory(const OperationHistory& history) {
+    m_history = history.appliedClone();
+    syncHistoryToElementMetadata();
+    emit undoRedoStateChanged();
+}
+
+void WorkspaceImageWindow::appendHistoryRecord(const OperationRecord& record) {
+    m_history.push(record);
+    syncHistoryToElementMetadata();
+    emit undoRedoStateChanged();
+}
+
+size_t WorkspaceImageWindow::snapshotFloorCursor() const {
+    size_t cur = m_history.cursor();
+    size_t depth = m_undoStack.size();
+    return (cur > depth) ? (cur - depth) : 0;
+}
+
+bool WorkspaceImageWindow::jumpToHistoryCursor(size_t targetCursor) {
+    if (targetCursor == m_history.cursor()) return true;
+    size_t floor = snapshotFloorCursor();
+    size_t ceiling = m_history.cursor() + m_redoStack.size();
+    if (targetCursor < floor || targetCursor > ceiling) return false;
+
+    while (m_history.cursor() > targetCursor && canUndo()) {
+        undo();
+    }
+    while (m_history.cursor() < targetCursor && canRedo()) {
+        redo();
+    }
+    return m_history.cursor() == targetCursor;
+}
+
+QString WorkspaceImageWindow::undoActionLabel() const {
+    if (!canUndo()) return "&Undo";
+    if (const auto* rec = m_history.lastApplied()) {
+        return QString("&Undo %1").arg(QString::fromStdString(rec->label));
+    }
+    return "&Undo";
+}
+
+QString WorkspaceImageWindow::redoActionLabel() const {
+    if (!canRedo()) return "&Redo";
+    if (const auto* rec = m_history.nextRedo()) {
+        return QString("&Redo %1").arg(QString::fromStdString(rec->label));
+    }
+    return "&Redo";
 }
 
 void WorkspaceImageWindow::undo() {
@@ -761,6 +831,7 @@ void WorkspaceImageWindow::undo() {
 
     UndoState undoState = m_undoStack.back();
     m_undoStack.pop_back();
+    m_history.stepUndo();
 
     WorkspaceElement elem;
     if (std::holds_alternative<GrayscaleImagePtr>(undoState.image)) {
@@ -785,6 +856,7 @@ void WorkspaceImageWindow::redo() {
 
     UndoState redoState = m_redoStack.back();
     m_redoStack.pop_back();
+    m_history.stepRedo();
 
     WorkspaceElement elem;
     if (std::holds_alternative<GrayscaleImagePtr>(redoState.image)) {
@@ -803,6 +875,9 @@ QJsonObject WorkspaceImageWindow::serializeWindowState() const {
     obj["current_frame"] = m_currentFrame;
     if (m_imageView) {
         obj["view"] = m_imageView->serializeViewState();
+    }
+    if (!m_history.appliedEntries().empty()) {
+        obj["operation_history"] = m_history.toJson(/*appliedOnly=*/true);
     }
     return obj;
 }
@@ -824,6 +899,10 @@ void WorkspaceImageWindow::restoreWindowState(const QJsonObject& obj) {
         m_imageView->restoreViewState(obj["view"].toObject());
         m_linkedBtn->setChecked(m_imageView->channelsLinked());
         onStretchParamsChangedInView(m_imageView->blackpoints(), m_imageView->whitepoints(), m_imageView->midpoints());
+    }
+    // Restore operation history (if present and not already loaded from FITS)
+    if (obj.contains("operation_history") && obj["operation_history"].isObject()) {
+        setOperationHistory(OperationHistory::fromJson(obj["operation_history"].toObject()));
     }
 }
 

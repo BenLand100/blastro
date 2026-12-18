@@ -25,9 +25,221 @@
 #include "core/Logger.h"
 #include <omp.h>
 #include <QElapsedTimer>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include "core/Preferences.h"
+#include "algorithms/ImageOperations.h"
+#include <algorithm>
+#include <array>
+#include <cmath>
 
 namespace blastro {
+
+namespace {
+
+// Monotone cubic Hermite (Fritsch-Carlson) curve LUT builder matching CurvesWidget::getLut
+std::vector<float> buildCurveLutFromPoints(const std::vector<std::pair<double, double>>& rawPts, int lutSize = 65536) {
+    std::vector<float> lut(static_cast<size_t>(lutSize));
+    if (rawPts.size() < 2) {
+        for (int i = 0; i < lutSize; ++i) lut[static_cast<size_t>(i)] = static_cast<float>(i) / static_cast<float>(lutSize - 1);
+        return lut;
+    }
+    auto pts = rawPts;
+    std::sort(pts.begin(), pts.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+
+    const size_t n = pts.size();
+    std::vector<double> dx(n - 1), dy(n - 1), m(n - 1), tangents(n, 0.0);
+    for (size_t i = 0; i + 1 < n; ++i) {
+        dx[i] = pts[i + 1].first - pts[i].first;
+        dy[i] = pts[i + 1].second - pts[i].second;
+        m[i] = (dx[i] > 1e-12) ? (dy[i] / dx[i]) : 0.0;
+    }
+    tangents[0] = m[0];
+    tangents[n - 1] = m[n - 2];
+    for (size_t i = 1; i + 1 < n; ++i) {
+        if (m[i - 1] * m[i] <= 0.0) {
+            tangents[i] = 0.0;
+        } else {
+            tangents[i] = 0.5 * (m[i - 1] + m[i]);
+        }
+    }
+    for (size_t i = 0; i + 1 < n; ++i) {
+        if (std::abs(m[i]) < 1e-12) {
+            tangents[i] = 0.0;
+            tangents[i + 1] = 0.0;
+        } else {
+            double a = tangents[i] / m[i];
+            double b = tangents[i + 1] / m[i];
+            double h = std::hypot(a, b);
+            if (h > 3.0) {
+                double t = 3.0 / h;
+                tangents[i] = t * a * m[i];
+                tangents[i + 1] = t * b * m[i];
+            }
+        }
+    }
+
+    size_t seg = 0;
+    for (int i = 0; i < lutSize; ++i) {
+        double x = static_cast<double>(i) / static_cast<double>(lutSize - 1);
+        if (x <= pts.front().first) {
+            lut[static_cast<size_t>(i)] = static_cast<float>(std::clamp(pts.front().second, 0.0, 1.0));
+            continue;
+        }
+        if (x >= pts.back().first) {
+            lut[static_cast<size_t>(i)] = static_cast<float>(std::clamp(pts.back().second, 0.0, 1.0));
+            continue;
+        }
+        while (seg + 1 < n - 1 && x > pts[seg + 1].first) ++seg;
+        double h = dx[seg];
+        if (h <= 1e-12) {
+            lut[static_cast<size_t>(i)] = static_cast<float>(std::clamp(pts[seg].second, 0.0, 1.0));
+            continue;
+        }
+        double t = (x - pts[seg].first) / h;
+        double t2 = t * t;
+        double t3 = t2 * t;
+        double y = (2.0 * t3 - 3.0 * t2 + 1.0) * pts[seg].second
+                 + (t3 - 2.0 * t2 + t) * h * tangents[seg]
+                 + (-2.0 * t3 + 3.0 * t2) * pts[seg + 1].second
+                 + (t3 - t2) * h * tangents[seg + 1];
+        lut[static_cast<size_t>(i)] = static_cast<float>(std::clamp(y, 0.0, 1.0));
+    }
+    return lut;
+}
+
+WorkspaceElement applyFullStretchState(const WorkspaceElement& inputElem, const QJsonObject& obj) {
+    int mode = obj.value("mode").toInt(0); // 0=HT, 1=GHS, 2=Curves
+
+    auto readArr6 = [&](const QString& key, double defVal) {
+        std::array<double, 6> a;
+        a.fill(defVal);
+        QJsonArray jArr = obj.value(key).toArray();
+        for (int i = 0; i < std::min<int>(6, jArr.size()); ++i) {
+            a[static_cast<size_t>(i)] = jArr[i].toDouble(defVal);
+        }
+        return a;
+    };
+
+    auto bp = readArr6("blackpoint", 0.0);
+    auto wp = readArr6("whitepoint", 1.0);
+    auto mp = readArr6("midpoint", 0.5);
+    auto sp = readArr6("sp_point", 0.5);
+    auto sf = readArr6("stretch_factor", 0.0);
+    auto sh = readArr6("shadow_protect", 0.0);
+    auto hl = readArr6("highlight_protect", 1.0);
+
+    std::array<std::vector<std::pair<double, double>>, 6> curvePts;
+    QJsonArray curvesArr = obj.value("curves").toArray();
+    for (int c = 0; c < 6; ++c) {
+        if (c < curvesArr.size() && curvesArr[c].isArray()) {
+            for (const QJsonValue& pv : curvesArr[c].toArray()) {
+                QJsonObject po = pv.toObject();
+                curvePts[static_cast<size_t>(c)].emplace_back(po.value("x").toDouble(), po.value("y").toDouble());
+            }
+        }
+        if (curvePts[static_cast<size_t>(c)].size() < 2) {
+            curvePts[static_cast<size_t>(c)] = {{0.0, 0.0}, {1.0, 1.0}};
+        }
+    }
+
+    auto isDefaultCurve = [&](int ch) {
+        const auto& pts = curvePts[static_cast<size_t>(ch)];
+        return pts.size() == 2 &&
+               std::abs(pts[0].first - 0.0) < 1e-6 && std::abs(pts[0].second - 0.0) < 1e-6 &&
+               std::abs(pts[1].first - 1.0) < 1e-6 && std::abs(pts[1].second - 1.0) < 1e-6;
+    };
+    auto isDefaultGHS = [&](int ch) {
+        return std::abs(sp[ch] - 0.5) < 1e-4 && std::abs(sh[ch] - 0.0) < 1e-4 &&
+               std::abs(hl[ch] - 1.0) < 1e-4 && sf[ch] < 1e-4;
+    };
+    auto isDefaultHT = [&](int ch) {
+        return std::abs(bp[ch] - 0.0) < 1e-4 && std::abs(wp[ch] - 1.0) < 1e-4 &&
+               std::abs(mp[ch] - 0.5) < 1e-4;
+    };
+
+    if (std::holds_alternative<GrayscaleImagePtr>(inputElem)) {
+        auto gray = ImageOperations::cloneImage(std::get<GrayscaleImagePtr>(inputElem));
+        GrayscaleImagePtr out;
+        if (mode == 2) {
+            out = StretchingAlgorithm::stretchCurvesGrayscale(gray, buildCurveLutFromPoints(curvePts[0]));
+        } else if (mode == 1) {
+            out = StretchingAlgorithm::stretchGhsGrayscale(gray, 0.0, 1.0, sp[0], sf[0], sh[0], hl[0], 1);
+        } else {
+            out = StretchingAlgorithm::stretchHistogramGrayscale(gray, bp[0], wp[0], mp[0]);
+        }
+        out->setMetadata(gray->metadata());
+        return out;
+    } else if (std::holds_alternative<RGBImagePtr>(inputElem)) {
+        auto cloned = ImageOperations::cloneImage(std::get<RGBImagePtr>(inputElem));
+        auto meta = cloned->metadata();
+        constexpr int chK = 0, chR = 1, chG = 2, chB = 3, chS = 4, chL = 5;
+
+        if (mode == 2) {
+            if (!isDefaultCurve(chK)) {
+                auto lut = buildCurveLutFromPoints(curvePts[chK]);
+                cloned = StretchingAlgorithm::stretchCurvesRGB(cloned, {lut, lut, lut}, false);
+            }
+            if (!isDefaultCurve(chR) || !isDefaultCurve(chG) || !isDefaultCurve(chB)) {
+                cloned = StretchingAlgorithm::stretchCurvesRGB(
+                    cloned,
+                    {buildCurveLutFromPoints(curvePts[chR]),
+                     buildCurveLutFromPoints(curvePts[chG]),
+                     buildCurveLutFromPoints(curvePts[chB])},
+                    false);
+            }
+            if (!isDefaultCurve(chL)) {
+                cloned = StretchingAlgorithm::stretchCurvesHSL(cloned, buildCurveLutFromPoints(curvePts[chL]), false);
+            }
+            if (!isDefaultCurve(chS)) {
+                cloned = StretchingAlgorithm::stretchCurvesHSL(cloned, buildCurveLutFromPoints(curvePts[chS]), true);
+            }
+        } else if (mode == 1) {
+            std::array<double, 3> low = {0.0, 0.0, 0.0};
+            std::array<double, 3> high = {1.0, 1.0, 1.0};
+            if (!isDefaultGHS(chK)) {
+                cloned = StretchingAlgorithm::stretchGhsRGB(cloned, low, high,
+                    {sp[chK], sp[chK], sp[chK]}, {sf[chK], sf[chK], sf[chK]},
+                    {sh[chK], sh[chK], sh[chK]}, {hl[chK], hl[chK], hl[chK]}, 1, false);
+            }
+            if (!isDefaultGHS(chR) || !isDefaultGHS(chG) || !isDefaultGHS(chB)) {
+                cloned = StretchingAlgorithm::stretchGhsRGB(cloned, low, high,
+                    {sp[chR], sp[chG], sp[chB]}, {sf[chR], sf[chG], sf[chB]},
+                    {sh[chR], sh[chG], sh[chB]}, {hl[chR], hl[chG], hl[chB]}, 1, false);
+            }
+            if (!isDefaultGHS(chL)) {
+                cloned = StretchingAlgorithm::stretchGhsRGB(cloned, low, high,
+                    {sp[chL], sp[chL], sp[chL]}, {sf[chL], sf[chL], sf[chL]},
+                    {sh[chL], sh[chL], sh[chL]}, {hl[chL], hl[chL], hl[chL]}, 1, true);
+            }
+            if (!isDefaultGHS(chS)) {
+                cloned = StretchingAlgorithm::stretchGhsHSL(cloned, 0.0, 1.0, sp[chS], sf[chS], sh[chS], hl[chS], 1, true);
+            }
+        } else {
+            if (!isDefaultHT(chK)) {
+                cloned = StretchingAlgorithm::stretchHistogramRGB(cloned,
+                    {bp[chK], bp[chK], bp[chK]}, {wp[chK], wp[chK], wp[chK]}, {mp[chK], mp[chK], mp[chK]}, false);
+            }
+            if (!isDefaultHT(chR) || !isDefaultHT(chG) || !isDefaultHT(chB)) {
+                cloned = StretchingAlgorithm::stretchHistogramRGB(cloned,
+                    {bp[chR], bp[chG], bp[chB]}, {wp[chR], wp[chG], wp[chB]}, {mp[chR], mp[chG], mp[chB]}, false);
+            }
+            if (!isDefaultHT(chL)) {
+                cloned = StretchingAlgorithm::stretchHistogramRGB(cloned,
+                    {bp[chL], bp[chL], bp[chL]}, {wp[chL], wp[chL], wp[chL]}, {mp[chL], mp[chL], mp[chL]}, true);
+            }
+            if (!isDefaultHT(chS)) {
+                cloned = StretchingAlgorithm::stretchHistogramHSL(cloned, bp[chS], wp[chS], mp[chS], true);
+            }
+        }
+        cloned->setMetadata(meta);
+        return cloned;
+    }
+    throw std::runtime_error("Stretch is not supported on batches in this mode");
+}
+
+} // namespace
 
 void StretchingAlgorithmWrapper::execute(WorkspaceRegistry& workspace, 
                                          const std::map<std::string, std::string>& config, 
@@ -65,7 +277,17 @@ void StretchingAlgorithmWrapper::execute(WorkspaceRegistry& workspace,
 
     if (progress) progress(20);
 
-    if (mode == "autostretch") {
+    // If a full serialized StretchingDialog JSON state is provided, replay it verbatim
+    if (config.count("stretch_state") && !config.at("stretch_state").empty()) {
+        QJsonParseError err;
+        QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(config.at("stretch_state")), &err);
+        if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+            throw std::runtime_error("Invalid stretch_state JSON payload");
+        }
+        Logger::header("Stretching", QString("Applying full StretchingDialog state. Input: %1, output: %2")
+                       .arg(QString::fromStdString(inputName), QString::fromStdString(outputName)));
+        outputElem = applyFullStretchState(inputElem, doc.object());
+    } else if (mode == "autostretch") {
         int level = config.count("level") ? std::stoi(config.at("level")) : 1;
         bool linked = config.count("linked") ? (config.at("linked") == "true" || config.at("linked") == "1") : true;
 

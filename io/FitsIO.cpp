@@ -25,6 +25,8 @@
 #include <iostream>
 #include <limits>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 namespace blastro {
 
@@ -42,8 +44,24 @@ static void populateMetadata(CCfits::FITS* pInfile, ImageMetadata& metadata) {
         fits_read_keyn(fptr, i, keyname, value, comment, &status);
         if (status == 0) {
             std::string name = keyname;
+            if (name == "HISTORY") {
+                char card[FLEN_CARD] = {0};
+                int cardStatus = 0;
+                fits_read_record(fptr, i, card, &cardStatus);
+                if (cardStatus == 0) {
+                    std::string line(card);
+                    if (line.size() > 8) {
+                        line = line.substr(8);
+                        while (!line.empty() && line.back() == ' ') line.pop_back();
+                        if (!line.empty() && line.rfind("BLastro:", 0) != 0) {
+                            metadata.fitsHistory.push_back(line);
+                        }
+                    }
+                }
+                continue;
+            }
             if (name == "SIMPLE" || name == "BITPIX" || name == "NAXIS" || name == "NAXIS1" || name == "NAXIS2" || 
-                name == "NAXIS3" || name == "EXTEND" || name == "BSCALE" || name == "BZERO" || name == "COMMENT" || name == "HISTORY") {
+                name == "NAXIS3" || name == "EXTEND" || name == "BSCALE" || name == "BZERO" || name == "COMMENT") {
                 continue;
             }
             std::string valStr = value;
@@ -104,6 +122,35 @@ static void populateMetadata(CCfits::FITS* pInfile, ImageMetadata& metadata) {
         }
     } else {
         metadata.wcsSolved = false;
+    }
+
+    // Read optional BLASTR0_HISTORY extension HDU containing lossless JSON operation history
+    int origHdu = 1;
+    fits_get_hdu_num(fptr, &origHdu);
+    int hStatus = 0;
+    fits_movnam_hdu(fptr, IMAGE_HDU, const_cast<char*>("BLASTRO_HISTORY"), 0, &hStatus);
+    if (hStatus == 0) {
+        int naxis = 0;
+        long naxes[2] = {0, 0};
+        fits_get_img_dim(fptr, &naxis, &hStatus);
+        if (hStatus == 0 && naxis == 1) {
+            fits_get_img_size(fptr, 1, naxes, &hStatus);
+            if (hStatus == 0 && naxes[0] > 0 && naxes[0] < 16 * 1024 * 1024) {
+                QByteArray jsonBytes(static_cast<int>(naxes[0]), '\0');
+                int anynul = 0;
+                fits_read_img(fptr, TBYTE, 1, naxes[0], nullptr, jsonBytes.data(), &anynul, &hStatus);
+                if (hStatus == 0) {
+                    QJsonParseError err;
+                    QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
+                    if (err.error == QJsonParseError::NoError && doc.isObject()) {
+                        metadata.operationHistory = OperationHistory::fromJson(doc.object());
+                    }
+                }
+            }
+        }
+        int dummyType = 0;
+        int rStatus = 0;
+        fits_movabs_hdu(fptr, origHdu, &dummyType, &rStatus);
     }
 }
 
@@ -175,6 +222,38 @@ static void writeMetadata(CCfits::PHDU& phdu, const ImageMetadata& metadata) {
         phdu.addKey("CD2_1", cd21, "WCS CD matrix 2_1");
         phdu.addKey("CD2_2", cd22, "WCS CD matrix 2_2");
     }
+
+    // Preserve upstream FITS HISTORY cards
+    for (const auto& hLine : metadata.fitsHistory) {
+        if (!hLine.empty()) {
+            phdu.writeHistory(hLine);
+        }
+    }
+    // Emit concise human-readable HISTORY cards for BLastro operations
+    for (const auto& rec : metadata.operationHistory.appliedEntries()) {
+        phdu.writeHistory(rec.fitsHistoryLine());
+    }
+}
+
+static void writeHistoryExtension(CCfits::FITS* pOutfile, const ImageMetadata& metadata) {
+    if (!pOutfile || metadata.operationHistory.appliedEntries().empty()) {
+        return;
+    }
+    QByteArray jsonBytes = QJsonDocument(metadata.operationHistory.toJson(/*appliedOnly=*/true))
+                               .toJson(QJsonDocument::Compact);
+    if (jsonBytes.isEmpty()) return;
+
+    fitsfile* fptr = pOutfile->fitsPointer();
+    int status = 0;
+    long naxis = static_cast<long>(jsonBytes.size());
+    fits_create_img(fptr, BYTE_IMG, 1, &naxis, &status);
+    fits_write_key(fptr, TSTRING, "EXTNAME", const_cast<char*>("BLASTRO_HISTORY"),
+                   "BLastro operation history JSON", &status);
+    int histVer = 1;
+    fits_write_key(fptr, TINT, "BLHISTV", &histVer, "BLastro history schema version", &status);
+    fits_write_key(fptr, TSTRING, "ENCODING", const_cast<char*>("UTF-8/JSON"),
+                   "Payload encoding", &status);
+    fits_write_img(fptr, TBYTE, 1, naxis, const_cast<char*>(jsonBytes.constData()), &status);
 }
 
 static float determineScaleFactor(int bitpix, const std::valarray<float>& /*contents*/) {
@@ -551,6 +630,13 @@ bool FitsIO::writeImage(const std::string& filepath, const ImageVariant& image) 
 
         // Write the data to FITS primary HDU
         phdu.write(1, planeSize * planes, arrayData);
+
+        // Append lossless BLASTR0_HISTORY extension HDU if operation history is present
+        if (std::holds_alternative<GrayscaleImagePtr>(image)) {
+            writeHistoryExtension(pOutfile.get(), std::get<GrayscaleImagePtr>(image)->metadata());
+        } else {
+            writeHistoryExtension(pOutfile.get(), std::get<RGBImagePtr>(image)->metadata());
+        }
         return true;
     } catch (CCfits::FitsException& ex) {
         std::cerr << "FITS write error: " << ex.message() << std::endl;

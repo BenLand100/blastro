@@ -1460,8 +1460,8 @@ void StretchingDialog::onApplyClicked() {
     // Clear live preview first so the display mode is restored
     clearPreview();
 
-    // Save undo state
-    win->saveUndoState();
+    // Save undo state with full stretching parameters + multi-channel state for exact workflow replay
+    win->saveUndoState(OperationRecord::makeAlgorithm("Stretching", getConfig(), serializeState()));
 
     // Compute final result analytically
     ImageVariant finalResult = applyCurrentStretch(baseImg, /*isPreview=*/false);

@@ -462,7 +462,7 @@ void MainWindow::onFlipVertical() {
     if (auto* wsWindow = qobject_cast<WorkspaceImageWindow*>(activeSub->widget())) {
         WorkspaceElement elem = wsWindow->element();
         if (std::holds_alternative<GrayscaleImagePtr>(elem) || std::holds_alternative<RGBImagePtr>(elem)) {
-            wsWindow->saveUndoState();
+            wsWindow->saveUndoState(OperationRecord::makeImageOp("flip_vertical"));
             ImageVariant activeImg = wsWindow->currentImage();
             ImageOperations::flipVertical(activeImg);
             wsWindow->notifyImageUpdated();
@@ -477,7 +477,7 @@ void MainWindow::onMirrorHorizontal() {
     if (auto* wsWindow = qobject_cast<WorkspaceImageWindow*>(activeSub->widget())) {
         WorkspaceElement elem = wsWindow->element();
         if (std::holds_alternative<GrayscaleImagePtr>(elem) || std::holds_alternative<RGBImagePtr>(elem)) {
-            wsWindow->saveUndoState();
+            wsWindow->saveUndoState(OperationRecord::makeImageOp("mirror_horizontal"));
             ImageVariant activeImg = wsWindow->currentImage();
             ImageOperations::mirrorHorizontal(activeImg);
             wsWindow->notifyImageUpdated();
@@ -492,7 +492,7 @@ void MainWindow::onRotate180() {
     if (auto* wsWindow = qobject_cast<WorkspaceImageWindow*>(activeSub->widget())) {
         WorkspaceElement elem = wsWindow->element();
         if (std::holds_alternative<GrayscaleImagePtr>(elem) || std::holds_alternative<RGBImagePtr>(elem)) {
-            wsWindow->saveUndoState();
+            wsWindow->saveUndoState(OperationRecord::makeImageOp("rotate_180"));
             ImageVariant activeImg = wsWindow->currentImage();
             ImageOperations::rotate180(activeImg);
             wsWindow->notifyImageUpdated();
@@ -507,7 +507,7 @@ void MainWindow::onRotate90CW() {
     if (auto* wsWindow = qobject_cast<WorkspaceImageWindow*>(activeSub->widget())) {
         WorkspaceElement elem = wsWindow->element();
         if (std::holds_alternative<GrayscaleImagePtr>(elem) || std::holds_alternative<RGBImagePtr>(elem)) {
-            wsWindow->saveUndoState();
+            wsWindow->saveUndoState(OperationRecord::makeImageOp("rotate_90_cw"));
             ImageVariant activeImg = wsWindow->currentImage();
             ImageVariant rotated = ImageOperations::rotate90CW(activeImg);
             WorkspaceElement elemRotated;
@@ -533,7 +533,7 @@ void MainWindow::onRotate90CCW() {
     if (auto* wsWindow = qobject_cast<WorkspaceImageWindow*>(activeSub->widget())) {
         WorkspaceElement elem = wsWindow->element();
         if (std::holds_alternative<GrayscaleImagePtr>(elem) || std::holds_alternative<RGBImagePtr>(elem)) {
-            wsWindow->saveUndoState();
+            wsWindow->saveUndoState(OperationRecord::makeImageOp("rotate_90_ccw"));
             ImageVariant activeImg = wsWindow->currentImage();
             ImageVariant rotated = ImageOperations::rotate90CCW(activeImg);
             WorkspaceElement elemRotated;
@@ -562,7 +562,12 @@ void MainWindow::onCrop() {
             ImageView* iv = wsWindow->imageView();
             if (iv && iv->hasSelection()) {
                 QRect rect = iv->selectionRect();
-                wsWindow->saveUndoState();
+                wsWindow->saveUndoState(OperationRecord::makeImageOp("crop", {
+                    {"x", std::to_string(rect.x())},
+                    {"y", std::to_string(rect.y())},
+                    {"width", std::to_string(rect.width())},
+                    {"height", std::to_string(rect.height())}
+                }));
                 ImageVariant activeImg = wsWindow->currentImage();
                 ImageVariant cropped = ImageOperations::crop(activeImg, rect);
                 WorkspaceElement elemCropped;
@@ -623,6 +628,8 @@ void MainWindow::onCloneImage() {
 void MainWindow::updateImageMenuState() {
     QMdiSubWindow* activeSub = m_workspaceArea->activeSubWindow();
     if (!activeSub) {
+        m_undoAct->setText("&Undo");
+        m_redoAct->setText("&Redo");
         m_undoAct->setEnabled(false);
         m_redoAct->setEnabled(false);
         m_cloneAct->setEnabled(false);
@@ -640,6 +647,8 @@ void MainWindow::updateImageMenuState() {
         WorkspaceElement elem = wsWindow->element();
         bool isSingleImage = std::holds_alternative<GrayscaleImagePtr>(elem) || std::holds_alternative<RGBImagePtr>(elem);
         
+        m_undoAct->setText(isSingleImage ? wsWindow->undoActionLabel() : "&Undo");
+        m_redoAct->setText(isSingleImage ? wsWindow->redoActionLabel() : "&Redo");
         m_undoAct->setEnabled(isSingleImage && wsWindow->canUndo());
         m_redoAct->setEnabled(isSingleImage && wsWindow->canRedo());
         m_cloneAct->setEnabled(isSingleImage);
@@ -659,6 +668,8 @@ void MainWindow::updateImageMenuState() {
             m_showBgeControlPointsAct->blockSignals(false);
         }
     } else {
+        m_undoAct->setText("&Undo");
+        m_redoAct->setText("&Redo");
         m_undoAct->setEnabled(false);
         m_redoAct->setEnabled(false);
         m_cloneAct->setEnabled(false);

@@ -558,6 +558,82 @@ int main(int argc, char** argv) {
         std::cout << "PASSED" << std::endl;
     }
 
+    // ─── Test 4: History-Generated Disk-Batch Workflow (image_op + stretch_state + FITS history) ───
+    {
+        std::cout << "[4/4] Running History-Compiled Disk-Batch Workflow (image_op + stretch_state + FITS history)... " << std::flush;
+        QString histDir = QDir(QString::fromStdString(tmpRoot.string())).filePath("history_batch_test");
+        QString outDir = QDir(histDir).filePath("out");
+        QDir().mkpath(outDir);
+
+        auto makeTestImg = [](float offset) {
+            auto g = std::make_shared<GrayscaleImage>(48, 36);
+            for (int y = 0; y < 36; ++y) {
+                for (int x = 0; x < 48; ++x) {
+                    g->buffer()->data()[y * 48 + x] = offset + 0.005f * x + 0.002f * y;
+                }
+            }
+            return g;
+        };
+
+        QString in1 = QDir(histDir).filePath("frame1.fits");
+        QString in2 = QDir(histDir).filePath("frame2.fits");
+        FitsIO fits;
+        assert(fits.writeImage(in1.toStdString(), makeTestImg(0.05f)));
+        assert(fits.writeImage(in2.toStdString(), makeTestImg(0.10f)));
+
+        OperationHistory hist;
+        hist.push(OperationRecord::makeImageOp("flip_vertical"));
+        hist.push(OperationRecord::makeImageOp("crop", {{"x", "4"}, {"y", "4"}, {"width", "40"}, {"height", "28"}}));
+        QJsonObject sState;
+        sState["mode"] = 0; // HT
+        sState["blackpoint"] = QJsonArray{0.02, 0.0, 0.0, 0.0, 0.0, 0.0};
+        sState["whitepoint"] = QJsonArray{0.95, 1.0, 1.0, 1.0, 1.0, 1.0};
+        sState["midpoint"] = QJsonArray{0.35, 0.5, 0.5, 0.5, 0.5, 0.5};
+        hist.push(OperationRecord::makeAlgorithm("Stretching", {{"mode", "histogram"}}, sState));
+
+        WorkflowExportOptions opts;
+        opts.workflowName = "History Batch Replay";
+        opts.targetMode = WorkflowExportOptions::TargetMode::DiskFiles;
+        opts.diskInputFiles = {in1, in2};
+        opts.outputDir = outDir;
+        opts.outputSuffix = "_proc";
+        opts.outputFormat = "fits";
+        QJsonObject wfSpec = hist.toWorkflowJson(opts);
+
+        QString wfPath = QDir(histDir).filePath("history_workflow.blworkflow.json");
+        {
+            QFile f(wfPath);
+            assert(f.open(QIODevice::WriteOnly));
+            f.write(QJsonDocument(wfSpec).toJson(QJsonDocument::Indented));
+        }
+
+        QProcess proc;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("QT_QPA_PLATFORM", "offscreen");
+        proc.setProcessEnvironment(env);
+        proc.setProcessChannelMode(QProcess::MergedChannels);
+        proc.start(blastroBin, QStringList{"--no-restore", "--run-workflow", wfPath, "--exit"});
+        assert(proc.waitForStarted(10000));
+        bool ok = proc.waitForFinished(120000);
+        if (!ok || proc.exitCode() != 0) {
+            std::cerr << "History workflow output:\n" << proc.readAllStandardOutput().toStdString() << std::endl;
+        }
+        assert(ok && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0);
+
+        for (const char* stem : {"frame1_proc.fits", "frame2_proc.fits"}) {
+            QString outPath = QDir(outDir).filePath(QString::fromLatin1(stem));
+            assert(QFile::exists(outPath));
+            auto loaded = std::get<GrayscaleImagePtr>(fits.readImage(outPath.toStdString()));
+            assert(loaded->width() == 40 && loaded->height() == 28);
+            // Verify recorded history was serialized into the output FITS file!
+            assert(loaded->metadata().operationHistory.cursor() == 3);
+            assert(loaded->metadata().operationHistory.entries()[0].name == "flip_vertical");
+            assert(loaded->metadata().operationHistory.entries()[1].name == "crop");
+            assert(loaded->metadata().operationHistory.entries()[2].name == "Stretching");
+        }
+        std::cout << "PASSED" << std::endl;
+    }
+
     std::filesystem::remove_all(tmpRoot, ec);
 
     std::cout << "========================================" << std::endl;

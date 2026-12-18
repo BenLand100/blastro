@@ -50,6 +50,7 @@
 #include "ui/AlgorithmDialog.h"
 #include "ui/PlatesolveDialog.h"
 #include "ui/ColorCalibrationDialog.h"
+#include "ui/WorkflowDialog.h"
 #include "ui/PresetBar.h"
 #include <QBoxLayout>
 #include "ui/PreferencesWindow.h"
@@ -129,10 +130,14 @@ void MainWindow::executeAlgorithmSlot(const std::string& name, const std::map<st
         }
     }
 
+    auto schema = Algorithm::schemaForName(name);
+    auto presetParams = schema.filterPresettable(resolvedConfig);
+    OperationRecord opRec = OperationRecord::makeAlgorithm(name, presetParams);
+
     if (isInPlace && !targetName.empty()) {
         WorkspaceImageWindow* win = m_workspaceArea->getImageWindow(QString::fromStdString(targetName));
         if (win) {
-            win->saveUndoState();
+            win->saveUndoState(opRec);
             m_inPlaceUndoSaved.insert(targetName);
         }
     }
@@ -158,7 +163,7 @@ void MainWindow::executeAlgorithmSlot(const std::string& name, const std::map<st
 
     // Wire up thread start and finish
     connect(thread, &QThread::started, worker, &AlgorithmWorker::run);
-    connect(worker, &AlgorithmWorker::finished, this, [this, thread, worker, name, resolvedConfig, isInPlace, targetName](bool success, const QString& errorMsg) {
+    connect(worker, &AlgorithmWorker::finished, this, [this, thread, worker, name, resolvedConfig, isInPlace, targetName, opRec](bool success, const QString& errorMsg) {
         // Stop thread event loop and wait for completion
         thread->quit();
         thread->wait();
@@ -201,6 +206,20 @@ void MainWindow::executeAlgorithmSlot(const std::string& name, const std::map<st
                 if (resolvedConfig.count("output_name")) {
                     std::string outName = resolvedConfig.at("output_name");
                     QString qOutName = QString::fromStdString(outName);
+
+                    // Propagate lineage + append this operation record onto newly created output image windows
+                    if (!isInPlace) {
+                        if (auto* outWin = m_workspaceArea->getImageWindow(qOutName)) {
+                            OperationHistory inherited;
+                            if (!targetName.empty()) {
+                                if (auto* inWin = m_workspaceArea->getImageWindow(QString::fromStdString(targetName))) {
+                                    inherited = inWin->operationHistory().appliedClone();
+                                }
+                            }
+                            inherited.push(opRec);
+                            outWin->setOperationHistory(inherited);
+                        }
+                    }
 
                     if (name == "BackgroundExtraction") {
                         WorkspaceImageWindow* win = m_workspaceArea->getImageWindow(qOutName);
@@ -277,8 +296,10 @@ void MainWindow::setProcessingState(bool processing) {
     for (auto* subWin : m_workspaceArea->subWindowList()) {
         auto* widget = subWin->widget();
         if (widget) {
-            // Keep Process Console and Preprocessing Wizard fully functional and responsive
-            if (qobject_cast<LogWindow*>(widget) || qobject_cast<PreprocessingWizardDialog*>(widget)) {
+            // Keep Process Console, Preprocessing Wizard, and Workflow Builder responsive (for Cancel)
+            if (qobject_cast<LogWindow*>(widget) ||
+                qobject_cast<PreprocessingWizardDialog*>(widget) ||
+                qobject_cast<WorkflowDialog*>(widget)) {
                 continue;
             }
             widget->setDisabled(processing);
@@ -495,9 +516,10 @@ bool MainWindow::executePCLProcessOnActiveImage(const QString& processId, void* 
     setProcessingState(true);
     m_algorithmRunning = true;
 
-    // Save undo state before PCL process mutates the buffers in-place!
+    // Save undo state & capture live PCL parameters before PCL process mutates the buffers in-place!
+    std::map<std::string, std::string> pclParams = m_pclBridge->captureProcessParameters(processId);
     if (auto* win = m_workspaceArea->getImageWindow(activeName)) {
-        win->saveUndoState();
+        win->saveUndoState(OperationRecord::makePcl(processId.toStdString(), pclParams));
     }
 
     // Reset and show progress bar with standard range
