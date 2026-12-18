@@ -51,6 +51,8 @@ class StarFindingDialog;
 class PreprocessingWizardDialog;
 class PlatesolveDialog;
 class ColorCalibrationDialog;
+class SCNRDialog;
+class ChannelOperationsDialog;
 class RcAstroDialog;
 }
 
@@ -182,6 +184,8 @@ private slots:
     void onOpenPlatesolve();
     void onOpenBackgroundExtraction();
     void onOpenColorCalibration();
+    void onOpenSCNR();
+    void onOpenChannelOperations();
     void onOpenPpw();
     void onOpenGhs();
     void onOpenHistory();
@@ -289,6 +293,8 @@ private:
     PreprocessingWizardDialog* m_ppwDlg         = nullptr;
     PlatesolveDialog*          m_platesolveDlg  = nullptr;
     ColorCalibrationDialog*    m_colorCalibDlg  = nullptr;
+    SCNRDialog*                m_scnrDlg        = nullptr;
+    ChannelOperationsDialog*   m_channelOpsDlg  = nullptr;
     HistoryDialog*             m_historyDlg     = nullptr;
     WorkflowDialog*            m_workflowDlg    = nullptr;
 
@@ -305,6 +311,8 @@ private:
     QMdiSubWindow*             m_ppwSub         = nullptr;
     QMdiSubWindow*             m_platesolveSub  = nullptr;
     QMdiSubWindow*             m_colorCalibSub  = nullptr;
+    QMdiSubWindow*             m_scnrSub        = nullptr;
+    QMdiSubWindow*             m_channelOpsSub  = nullptr;
     QMdiSubWindow*             m_historySub     = nullptr;
     QMdiSubWindow*             m_workflowSub    = nullptr;
 
@@ -342,6 +350,8 @@ private:
     QAction* m_alignAct;
     QAction* m_backgroundAct;
     QAction* m_colorCalibAct;
+    QAction* m_scnrAct;
+    QAction* m_channelOpsAct;
     QAction* m_platesolveAct;
     QAction* m_stretchAct;
     QAction* m_setWorkFolderAct = nullptr;

@@ -60,6 +60,13 @@ BackgroundExtractionDialog::BackgroundExtractionDialog(WorkspaceRegistry& worksp
     m_methodCombo->addItem("Radial Basis Function (RBF)");
     settingsForm->addRow("Method:", m_methodCombo);
 
+    // Correction Mode (Subtraction vs Division)
+    m_correctionCombo = new QComboBox(this);
+    m_correctionCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_correctionCombo->addItem("Subtraction (Additive Gradient)", "Subtraction");
+    m_correctionCombo->addItem("Division (Multiplicative Vignetting)", "Division");
+    settingsForm->addRow("Correction:", m_correctionCombo);
+
     // Polynomial Order
     QHBoxLayout* orderLayout = new QHBoxLayout();
     m_orderSlider = new QSlider(Qt::Horizontal, this);
@@ -256,8 +263,9 @@ void BackgroundExtractionDialog::onApplyClicked() {
     ImageVariant baseImg = ImageOperations::cloneImageVariant(win->originalImage());
     if (baseImg.index() == 0 && std::get<0>(baseImg) == nullptr) return;
 
-    std::string method     = m_methodCombo->currentIndex() == 1 ? "RBF" : "Polynomial";
-    int    order           = m_orderSpin->value();
+    std::string method         = m_methodCombo->currentIndex() == 1 ? "RBF" : "Polynomial";
+    std::string correctionMode = m_correctionCombo->currentData().toString().toStdString();
+    int    order               = m_orderSpin->value();
     double rbfSmoothing    = m_rbfSmoothingSpin->value();
     bool   normalize       = m_normalizeChk->isChecked();
     int    gridSize        = std::max(m_gridColsSpin->value(), m_gridRowsSpin->value());
@@ -292,14 +300,14 @@ void BackgroundExtractionDialog::onApplyClicked() {
                 auto gray = std::get<GrayscaleImagePtr>(baseImg);
                 auto res = BackgroundExtractor::extractGrayscale(
                     gray, order, gridSize, huberDelta, normalize,
-                    nullptr, 0, 100, method, rbfSmoothing, ctrlPts, maxDeviation, maxStructure, frameName);
+                    nullptr, 0, 100, method, rbfSmoothing, ctrlPts, maxDeviation, maxStructure, frameName, correctionMode);
                 res->setMetadata(gray->metadata());
                 *result = res;
             } else if (std::holds_alternative<RGBImagePtr>(baseImg)) {
                 auto rgb = std::get<RGBImagePtr>(baseImg);
                 auto res = BackgroundExtractor::extractRGB(
                     rgb, order, gridSize, huberDelta, normalize,
-                    nullptr, method, rbfSmoothing, ctrlPts, maxDeviation, maxStructure, frameName);
+                    nullptr, method, rbfSmoothing, ctrlPts, maxDeviation, maxStructure, frameName, correctionMode);
                 res->setMetadata(rgb->metadata());
                 *result = res;
             }
@@ -388,6 +396,7 @@ void BackgroundExtractionDialog::onPrefsClicked() {
 std::map<std::string, std::string> BackgroundExtractionDialog::getConfig() const {
     std::map<std::string, std::string> config;
     config["method"] = m_methodCombo->currentIndex() == 1 ? "RBF" : "Polynomial";
+    config["correction_mode"] = m_correctionCombo->currentData().toString().toStdString();
     config["order"] = std::to_string(m_orderSpin->value());
     config["rbf_smoothing"] = std::to_string(m_rbfSmoothingSpin->value());
     config["normalize"] = m_normalizeChk->isChecked() ? "true" : "false";
@@ -554,6 +563,7 @@ void BackgroundExtractionDialog::disableAllBgeModes() {
 QJsonObject BackgroundExtractionDialog::serializeState() const {
     QJsonObject obj;
     obj["method_index"] = m_methodCombo->currentIndex();
+    obj["correction_mode"] = m_correctionCombo->currentData().toString();
     obj["order"] = m_orderSpin->value();
     obj["rbf_smoothing"] = m_rbfSmoothingSpin->value();
     obj["normalize"] = m_normalizeChk->isChecked();
@@ -567,6 +577,10 @@ QJsonObject BackgroundExtractionDialog::serializeState() const {
 void BackgroundExtractionDialog::restoreState(const QJsonObject& obj) {
     if (obj.contains("method_index"))
         m_methodCombo->setCurrentIndex(obj["method_index"].toInt());
+    if (obj.contains("correction_mode")) {
+        int idx = m_correctionCombo->findData(obj["correction_mode"].toString());
+        if (idx >= 0) m_correctionCombo->setCurrentIndex(idx);
+    }
     if (obj.contains("order"))
         m_orderSpin->setValue(obj["order"].toInt());
     if (obj.contains("rbf_smoothing"))
@@ -610,8 +624,9 @@ void BackgroundExtractionDialog::updatePreview() {
     ImageVariant baseImg = win->originalImage();
     if (baseImg.index() == 0 && std::get<0>(baseImg) == nullptr) return;
 
-    std::string method  = m_methodCombo->currentIndex() == 1 ? "RBF" : "Polynomial";
-    int    order        = m_orderSpin->value();
+    std::string method         = m_methodCombo->currentIndex() == 1 ? "RBF" : "Polynomial";
+    std::string correctionMode = m_correctionCombo->currentData().toString().toStdString();
+    int    order               = m_orderSpin->value();
     double rbfSmoothing = m_rbfSmoothingSpin->value();
     bool   normalize    = m_normalizeChk->isChecked();
     int    gridSize     = std::max(m_gridColsSpin->value(), m_gridRowsSpin->value());
@@ -638,12 +653,12 @@ void BackgroundExtractionDialog::updatePreview() {
                 auto gray = std::get<GrayscaleImagePtr>(baseImg);
                 *result = BackgroundExtractor::extractGrayscale(
                     gray, order, gridSize, huberDelta, normalize,
-                    nullptr, 0, 100, method, rbfSmoothing, ctrlPts, maxDeviation, maxStructure, "Preview");
+                    nullptr, 0, 100, method, rbfSmoothing, ctrlPts, maxDeviation, maxStructure, "Preview", correctionMode);
             } else if (std::holds_alternative<RGBImagePtr>(baseImg)) {
                 auto rgb = std::get<RGBImagePtr>(baseImg);
                 *result = BackgroundExtractor::extractRGB(
                     rgb, order, gridSize, huberDelta, normalize,
-                    nullptr, method, rbfSmoothing, ctrlPts, maxDeviation, maxStructure, "Preview");
+                    nullptr, method, rbfSmoothing, ctrlPts, maxDeviation, maxStructure, "Preview", correctionMode);
             }
         } catch (const std::exception& e) {
             *errorMsg = QString::fromStdString(e.what());

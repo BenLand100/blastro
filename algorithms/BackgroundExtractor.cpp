@@ -132,9 +132,12 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
                                                        const std::vector<std::pair<double, double>>& customControlPoints,
                                                        double maxDeviation,
                                                        double maxStructure,
-                                                       const std::string& imageName) {
+                                                       const std::string& imageName,
+                                                       const std::string& correctionMode) {
     if (!src) return nullptr;
 
+    const bool isDivision = (correctionMode == "Division" || correctionMode == "division" ||
+                             correctionMode == "Divide"   || correctionMode == "divide");
     std::string prefix = imageName.empty() ? "" : "[" + imageName + "] ";
 
     int w = src->width();
@@ -235,6 +238,19 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
     auto outBuffer = std::make_shared<ImageBuffer>(w, h);
     float* outData = outBuffer->data();
 
+    double minSafeBkg = 1e-5;
+    if (isDivision) {
+        std::vector<float> posZ;
+        posZ.reserve(samples.size());
+        for (const auto& s : samples) {
+            if (s.z > 0.0) posZ.push_back(static_cast<float>(s.z));
+        }
+        if (!posZ.empty()) {
+            double medSample = MathUtils::computeMedian(posZ);
+            minSafeBkg = std::max(1e-5, medSample * 0.01);
+        }
+    }
+
     if (method == "RBF") {
         Logger::info("BackgroundExtraction", QString("%1Solving robust Thin Plate Spline RBF fit (%2 centers, smoothing = %3)...")
                      .arg(QString::fromStdString(prefix)).arg(samples.size()).arg(rbfSmoothing));
@@ -325,7 +341,9 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
         }
 
         if (progress) progress(progressStart + (progressEnd - progressStart) * 65 / 100);
-        Logger::info("BackgroundExtraction", QString("%1Evaluating RBF background model and performing subtraction...").arg(QString::fromStdString(prefix)));
+        Logger::info("BackgroundExtraction", QString("%1Evaluating RBF background model and performing %2...")
+                     .arg(QString::fromStdString(prefix))
+                     .arg(isDivision ? "division" : "subtraction"));
 
         std::vector<double> x_norms(w);
         for (int x = 0; x < w; ++x) x_norms[x] = (2.0 * x - w) / w;
@@ -373,7 +391,14 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
                             bkgVal += half_coeffs[i] * r2 * std::log(r2);
                         }
                     }
-                    outData[y * w + x] = data[y * w + x] - static_cast<float>(bkgVal);
+                    float srcVal = data[y * w + x];
+                    if (std::isnan(srcVal)) {
+                        outData[y * w + x] = srcVal;
+                    } else if (isDivision) {
+                        outData[y * w + x] = static_cast<float>(srcVal / std::max(bkgVal, minSafeBkg));
+                    } else {
+                        outData[y * w + x] = srcVal - static_cast<float>(bkgVal);
+                    }
                 }
             }
         }
@@ -443,7 +468,9 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
         }
 
         if (progress) progress(progressStart + (progressEnd - progressStart) * 65 / 100);
-        Logger::info("BackgroundExtraction", QString("%1Evaluating background model and performing subtraction...").arg(QString::fromStdString(prefix)));
+        Logger::info("BackgroundExtraction", QString("%1Evaluating background model and performing %2...")
+                     .arg(QString::fromStdString(prefix))
+                     .arg(isDivision ? "division" : "subtraction"));
 
         std::vector<std::vector<double>> x_pows(w, std::vector<double>(order + 1, 1.0));
         for (int x = 0; x < w; ++x) {
@@ -472,7 +499,14 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
                             bkgVal += coeffs[k++] * xp * y_pow[j];
                         }
                     }
-                    outData[y * w + x] = data[y * w + x] - static_cast<float>(bkgVal);
+                    float srcVal = data[y * w + x];
+                    if (std::isnan(srcVal)) {
+                        outData[y * w + x] = srcVal;
+                    } else if (isDivision) {
+                        outData[y * w + x] = static_cast<float>(srcVal / std::max(bkgVal, minSafeBkg));
+                    } else {
+                        outData[y * w + x] = srcVal - static_cast<float>(bkgVal);
+                    }
                 }
             }
         }
@@ -497,14 +531,24 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
         if (!inSample.empty() && !outSample.empty()) {
             double medianIn = MathUtils::computeMedian(inSample);
             double medianOut = MathUtils::computeMedian(outSample);
-            float restoreOffset = static_cast<float>(medianIn - medianOut);
-            
-            Logger::info("BackgroundExtraction", QString("%1Normalized: median_in=%2, median_out=%3, offset=%4")
-                         .arg(QString::fromStdString(prefix)).arg(medianIn).arg(medianOut).arg(restoreOffset));
-
-            #pragma omp parallel for
-            for (int i = 0; i < numPixels; ++i) {
-                outData[i] += restoreOffset;
+            if (isDivision) {
+                if (std::abs(medianOut) > 1e-9) {
+                    float restoreScale = static_cast<float>(medianIn / medianOut);
+                    Logger::info("BackgroundExtraction", QString("%1Normalized (Division): median_in=%2, median_out=%3, scale=%4")
+                                 .arg(QString::fromStdString(prefix)).arg(medianIn).arg(medianOut).arg(restoreScale));
+                    #pragma omp parallel for
+                    for (int i = 0; i < numPixels; ++i) {
+                        outData[i] *= restoreScale;
+                    }
+                }
+            } else {
+                float restoreOffset = static_cast<float>(medianIn - medianOut);
+                Logger::info("BackgroundExtraction", QString("%1Normalized: median_in=%2, median_out=%3, offset=%4")
+                             .arg(QString::fromStdString(prefix)).arg(medianIn).arg(medianOut).arg(restoreOffset));
+                #pragma omp parallel for
+                for (int i = 0; i < numPixels; ++i) {
+                    outData[i] += restoreOffset;
+                }
             }
         }
     }
@@ -524,7 +568,8 @@ RGBImagePtr BackgroundExtractor::extractRGB(RGBImagePtr src,
                                             const std::vector<std::pair<double, double>>& customControlPoints,
                                             double maxDeviation,
                                             double maxStructure,
-                                            const std::string& imageName) {
+                                            const std::string& imageName,
+                                            const std::string& correctionMode) {
     if (!src) return nullptr;
 
     GrayscaleImagePtr extR, extG, extB;
@@ -533,15 +578,15 @@ RGBImagePtr BackgroundExtractor::extractRGB(RGBImagePtr src,
     {
         #pragma omp section
         {
-            extR = extractGrayscale(src->r(), order, gridSize, huberDelta, normalize, nullptr, 0, 100, method, rbfSmoothing, customControlPoints, maxDeviation, maxStructure, imageName.empty() ? "Red" : imageName + " [Red]");
+            extR = extractGrayscale(src->r(), order, gridSize, huberDelta, normalize, nullptr, 0, 100, method, rbfSmoothing, customControlPoints, maxDeviation, maxStructure, imageName.empty() ? "Red" : imageName + " [Red]", correctionMode);
         }
         #pragma omp section
         {
-            extG = extractGrayscale(src->g(), order, gridSize, huberDelta, normalize, nullptr, 0, 100, method, rbfSmoothing, customControlPoints, maxDeviation, maxStructure, imageName.empty() ? "Green" : imageName + " [Green]");
+            extG = extractGrayscale(src->g(), order, gridSize, huberDelta, normalize, nullptr, 0, 100, method, rbfSmoothing, customControlPoints, maxDeviation, maxStructure, imageName.empty() ? "Green" : imageName + " [Green]", correctionMode);
         }
         #pragma omp section
         {
-            extB = extractGrayscale(src->b(), order, gridSize, huberDelta, normalize, nullptr, 0, 100, method, rbfSmoothing, customControlPoints, maxDeviation, maxStructure, imageName.empty() ? "Blue" : imageName + " [Blue]");
+            extB = extractGrayscale(src->b(), order, gridSize, huberDelta, normalize, nullptr, 0, 100, method, rbfSmoothing, customControlPoints, maxDeviation, maxStructure, imageName.empty() ? "Blue" : imageName + " [Blue]", correctionMode);
         }
     }
 

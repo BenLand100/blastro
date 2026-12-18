@@ -15,10 +15,7 @@ This document tracks planned future features and open TODOs.
 
 ## Astronomical Processing
 - **Masks & Selection System**: Luminance masks, Range Selection, Star Masks, Color Masks, and mask application/inversion across algorithms.
-- **Green Noise Removal (SCNR)**: Average-neutral and maximum-neutral green cast suppression.
-- **Background Extraction Division Mode**: Multiplicative division alongside additive subtraction for vignetting and flat-field gradient correction.
-- **Channel Split / Recombination & Narrowband Palette Composer**: Dedicated Split RGB/CFA, LRGB Combination, SHO/HOO/Foraxx mixer with live preview, and Linear Fit channel matching.
-- **Subframe Quality Weighting & Modern Rejection in Stacking**: Automatic PSF-SNR/FWHM/noise weighting, Generalized ESD and Linear Fit Clipping, Local Normalization, and rejection map outputs.
+- **Modern Stacking Rejection & Local Normalization**: Generalized ESD and Linear Fit Clipping rejection modes, and Local Normalization in stacking.
 
 ## UI & UX
 - **Disk-Backed Undo/Redo Swap**: Extend the bounded in-memory Undo/Redo stack (`WorkspaceImageWindow`, default 20 steps) to optionally evict older image checkpoints to temporary disk swap files for deep history on large mosaics/stacks.

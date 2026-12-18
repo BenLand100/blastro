@@ -49,9 +49,11 @@ private:
     QLineEdit* m_outputName;
     QString m_outputPattern;
     QComboBox* m_methodCombo;
+    QComboBox* m_weightingCombo;
     QComboBox* m_rejectionCombo;
     QDoubleSpinBox* m_lowClipSpin;
     QDoubleSpinBox* m_highClipSpin;
+    QCheckBox* m_outputRejMapsChk;
     QCheckBox* m_scaleAdditiveChk;
     QCheckBox* m_scaleMultiplicativeChk;
     QLabel* m_clipLabel = nullptr;

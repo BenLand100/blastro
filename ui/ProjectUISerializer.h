@@ -39,6 +39,8 @@ class PixelMathDialog;
 class PreprocessingWizardDialog;
 class PlatesolveDialog;
 class ColorCalibrationDialog;
+class SCNRDialog;
+class ChannelOperationsDialog;
 class LogWindow;
 
 /// Struct holding concrete dialog pointers for UI serialization.
@@ -55,6 +57,8 @@ struct UIDialogSet {
     PreprocessingWizardDialog*  ppw         = nullptr;
     PlatesolveDialog*           platesolve  = nullptr;
     ColorCalibrationDialog*    colorCalib  = nullptr;
+    SCNRDialog*                 scnr        = nullptr;
+    ChannelOperationsDialog*    channelOps  = nullptr;
     LogWindow*                  logWindow   = nullptr;
 };
 

@@ -178,6 +178,7 @@ private:
 
     QCheckBox* m_runBgeChk;
     QComboBox* m_bgeMethodCombo;
+    QComboBox* m_bgeCorrectionCombo;
     QSlider* m_bgeOrderSlider;
     QSpinBox* m_bgeOrderSpin;
     QSlider* m_bgeRbfSmoothingSlider;
@@ -190,9 +191,11 @@ private:
 
     // Control Tab — Light Stacking section
     QComboBox* m_lightStackMethodCombo;
+    QComboBox* m_lightWeightingCombo;
     QComboBox* m_lightRejectionCombo;
     QDoubleSpinBox* m_lightSigmaLowSpin;
     QDoubleSpinBox* m_lightSigmaHighSpin;
+    QCheckBox* m_lightOutputRejMapsChk;
     QCheckBox* m_lightScaleAdditiveChk;
     QCheckBox* m_lightScaleMultiplicativeChk;
 

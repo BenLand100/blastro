@@ -440,6 +440,12 @@ QWidget* PreprocessingWizardDialog::createControlTab() {
         m_bgeMethodCombo->addItem("Radial Basis Function (RBF)", "RBF");
         form->addRow("Model Method:", m_bgeMethodCombo);
 
+        m_bgeCorrectionCombo = new QComboBox(this);
+        m_bgeCorrectionCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        m_bgeCorrectionCombo->addItem("Subtraction (Additive Gradient)", "Subtraction");
+        m_bgeCorrectionCombo->addItem("Division (Multiplicative Vignetting)", "Division");
+        form->addRow("Correction Mode:", m_bgeCorrectionCombo);
+
         // Polynomial Order
         QHBoxLayout* orderLayout = new QHBoxLayout();
         m_bgeOrderSlider->setRange(1, 5);
@@ -528,6 +534,7 @@ QWidget* PreprocessingWizardDialog::createControlTab() {
 
         connect(m_runBgeChk, &QCheckBox::toggled, this, [this, form, orderLayout, rbfSmoothingLayout](bool checked) {
             m_bgeMethodCombo->setEnabled(checked);
+            m_bgeCorrectionCombo->setEnabled(checked);
             if (checked) {
                 form->setRowVisible(orderLayout, m_bgeMethodCombo->currentIndex() == 0);
                 form->setRowVisible(rbfSmoothingLayout, m_bgeMethodCombo->currentIndex() == 1);
@@ -559,7 +566,18 @@ QWidget* PreprocessingWizardDialog::createControlTab() {
             m_lightSigmaLowSpin,     m_lightSigmaHighSpin,
             "average", "winsorized", 3.0, 3.0);
 
+        m_lightWeightingCombo = new QComboBox(this);
+        m_lightWeightingCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        m_lightWeightingCombo->addItem("None (Equal Weights)", "none");
+        m_lightWeightingCombo->addItem("PSF Signal (SNR + FWHM + Noise)", "psf_signal");
+        m_lightWeightingCombo->addItem("Star SNR", "snr");
+        m_lightWeightingCombo->addItem("Sharpness (1 / FWHM²)", "fwhm");
+        m_lightWeightingCombo->addItem("Inverse Noise (1 / σ²)", "noise");
+        form->addRow("Quality Weighting:", m_lightWeightingCombo);
 
+        m_lightOutputRejMapsChk = new QCheckBox("Generate Low/High Rejection Maps", this);
+        m_lightOutputRejMapsChk->setChecked(false);
+        form->addRow("Rejection Maps:", m_lightOutputRejMapsChk);
 
         m_lightScaleAdditiveChk->setChecked(true);
         form->addRow("Additive Normalization:", m_lightScaleAdditiveChk);
@@ -772,12 +790,15 @@ QJsonObject PreprocessingWizardDialog::serializeControlState() const {
     obj["interpolation_method"] = m_interpolationMethodCombo->currentData().toString();
     // Light Stacking
     obj["light_stack_method"] = m_lightStackMethodCombo->currentData().toString();
+    obj["light_weighting"] = m_lightWeightingCombo->currentData().toString();
     obj["light_rejection"] = m_lightRejectionCombo->currentData().toString();
     obj["light_sigma_low"] = m_lightSigmaLowSpin->value();
     obj["light_sigma_high"] = m_lightSigmaHighSpin->value();
+    obj["light_output_rejection_maps"] = m_lightOutputRejMapsChk->isChecked();
     // Background Normalization
     obj["run_bge"] = m_runBgeChk->isChecked();
     obj["bge_model_method"] = m_bgeMethodCombo->currentData().toString();
+    obj["bge_correction_mode"] = m_bgeCorrectionCombo->currentData().toString();
     obj["bge_poly_order"] = m_bgeOrderSpin->value();
     obj["bge_grid_cols"] = m_bgeGridColsSpin->value();
     obj["bge_grid_rows"] = m_bgeGridRowsSpin->value();
@@ -860,11 +881,14 @@ void PreprocessingWizardDialog::restoreControlState(const QJsonObject& obj) {
     if (obj.contains("interpolation_method")) setCombo(m_interpolationMethodCombo, obj["interpolation_method"].toString());
     onAlignMethodChanged(m_alignMethodCombo->currentIndex());
     if (obj.contains("light_stack_method")) setCombo(m_lightStackMethodCombo, obj["light_stack_method"].toString());
+    if (obj.contains("light_weighting")) setCombo(m_lightWeightingCombo, obj["light_weighting"].toString());
     if (obj.contains("light_rejection")) setCombo(m_lightRejectionCombo, obj["light_rejection"].toString());
     if (obj.contains("light_sigma_low")) m_lightSigmaLowSpin->setValue(obj["light_sigma_low"].toDouble());
     if (obj.contains("light_sigma_high")) m_lightSigmaHighSpin->setValue(obj["light_sigma_high"].toDouble());
+    if (obj.contains("light_output_rejection_maps")) m_lightOutputRejMapsChk->setChecked(obj["light_output_rejection_maps"].toBool());
     if (obj.contains("run_bge")) m_runBgeChk->setChecked(obj["run_bge"].toBool());
     if (obj.contains("bge_model_method")) setCombo(m_bgeMethodCombo, obj["bge_model_method"].toString());
+    if (obj.contains("bge_correction_mode")) setCombo(m_bgeCorrectionCombo, obj["bge_correction_mode"].toString());
     if (obj.contains("bge_poly_order")) m_bgeOrderSpin->setValue(obj["bge_poly_order"].toInt());
     if (obj.contains("bge_grid_cols")) m_bgeGridColsSpin->setValue(obj["bge_grid_cols"].toInt());
     if (obj.contains("bge_grid_rows")) m_bgeGridRowsSpin->setValue(obj["bge_grid_rows"].toInt());

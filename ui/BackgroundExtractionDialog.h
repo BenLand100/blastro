@@ -65,6 +65,7 @@ private:
     void disableAllBgeModes();
 
     QComboBox* m_methodCombo;
+    QComboBox* m_correctionCombo;
     QSlider* m_orderSlider;
     QSpinBox* m_orderSpin;
     QSlider* m_rbfSmoothingSlider;

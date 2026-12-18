@@ -42,6 +42,8 @@ add_library(blastro_algorithms
     StarNetAlgorithm.cpp
     GraXpertClient.cpp
     GraXpertAlgorithm.cpp
+    SCNRAlgorithm.cpp
+    ChannelOperationsAlgorithm.cpp
 )
 target_include_directories(blastro_algorithms PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(blastro_algorithms PUBLIC blastro_core blastro_io OpenMP::OpenMP_CXX Qt6::Network)

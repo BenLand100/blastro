@@ -34,6 +34,8 @@
 #include "ui/PreprocessingWizardDialog.h"
 #include "ui/PlatesolveDialog.h"
 #include "ui/ColorCalibrationDialog.h"
+#include "ui/SCNRDialog.h"
+#include "ui/ChannelOperationsDialog.h"
 #include "ui/LogWindow.h"
 
 #include <QMdiSubWindow>
@@ -65,6 +67,8 @@ static QJsonObject serializeDialogs(const UIDialogSet& dialogs) {
     if (dialogs.ppw)         obj["ppw_control"]           = dialogs.ppw->serializeControlState();
     if (dialogs.platesolve)  obj["platesolve"]            = dialogs.platesolve->serializeState();
     if (dialogs.colorCalib)  obj["color_calibration"]     = dialogs.colorCalib->serializeState();
+    if (dialogs.scnr)        obj["scnr"]                  = dialogs.scnr->serializeState();
+    if (dialogs.channelOps)  obj["channel_operations"]    = dialogs.channelOps->serializeState();
     return obj;
 }
 
@@ -93,6 +97,10 @@ static void restoreDialogs(const QJsonObject& obj, const UIDialogSet& dialogs) {
         dialogs.platesolve->restoreState(obj["platesolve"].toObject());
     if (dialogs.colorCalib  && obj.contains("color_calibration"))
         dialogs.colorCalib->restoreState(obj["color_calibration"].toObject());
+    if (dialogs.scnr        && obj.contains("scnr"))
+        dialogs.scnr->restoreState(obj["scnr"].toObject());
+    if (dialogs.channelOps  && obj.contains("channel_operations"))
+        dialogs.channelOps->restoreState(obj["channel_operations"].toObject());
 }
 
 // ─── tool window serialization ────────────────────────────────────────────────
@@ -116,6 +124,8 @@ static QList<ToolWindowDef> toolWindowDefs(const UIDialogSet& dialogs) {
         { "PreprocessingWizardDialog", dialogs.ppw },
         { "PlatesolveDialog",          dialogs.platesolve },
         { "ColorCalibrationDialog",    dialogs.colorCalib },
+        { "SCNRDialog",                dialogs.scnr },
+        { "ChannelOperationsDialog",   dialogs.channelOps },
         { "LogWindow",                 dialogs.logWindow }
     };
 }

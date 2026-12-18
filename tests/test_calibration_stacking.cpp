@@ -897,6 +897,94 @@ void testStackingMethodsAndNormalization() {
     std::cout << "[+] Stacking Methods & Normalization Test PASSED." << std::endl << std::endl;
 }
 
+void testStackingQualityWeightingAndRejectionMaps() {
+    std::cout << "Running Stacking Quality Weighting & Rejection Maps Test..." << std::endl;
+
+    const int W = 16, H = 16;
+    WorkspaceRegistry ws;
+    StackingAlgorithm stacker;
+
+    // 1. Subframe Quality Weighting (SNR & FWHM):
+    // Frame 0 has value 0.2 and high SNR=100 (low FWHM=1.5)
+    // Frame 1 has value 0.8 and low SNR=10 (high FWHM=6.0)
+    // Weighted average should be strongly biased toward Frame 0 (< 0.3), unlike unweighted 0.5.
+    std::vector<ImageVariant> wFrames;
+    std::vector<std::string> wNames = {"high_q", "low_q"};
+    for (int f = 0; f < 2; ++f) {
+        auto img = std::make_shared<GrayscaleImage>(W, H);
+        float val = (f == 0) ? 0.2f : 0.8f;
+        for (int p = 0; p < W * H; ++p) img->buffer()->data()[p] = val;
+        wFrames.push_back(img);
+    }
+    auto wBatch = std::make_shared<ImageBatch>(2, [wFrames](int i) { return wFrames[i]; }, wNames);
+    FrameMetadata fm0, fm1;
+    fm0.snr = 100.0; fm0.fwhm = 1.5;
+    fm1.snr = 10.0;  fm1.fwhm = 6.0;
+    wBatch->setFrameMetadata(0, fm0);
+    wBatch->setFrameMetadata(1, fm1);
+    ws.registerElement("w_batch", wBatch);
+
+    auto wCfg = stackConfig("w_batch", "w_snr_out", "ram");
+    wCfg["rejection"] = "none";
+    wCfg["weighting"] = "snr";
+    stacker.execute(ws, wCfg);
+    auto snrOut = std::get<GrayscaleImagePtr>(ws.getElement("w_snr_out"));
+    assert(snrOut->buffer()->pixel(4, 4) < 0.25f);
+
+    wCfg["output_name"] = "w_fwhm_out";
+    wCfg["weighting"] = "fwhm";
+    stacker.execute(ws, wCfg);
+    auto fwhmOut = std::get<GrayscaleImagePtr>(ws.getElement("w_fwhm_out"));
+    assert(fwhmOut->buffer()->pixel(4, 4) < 0.25f);
+
+    // 2. Rejection Map Outputs (RAM & Chunked):
+    // 6 frames at 0.5 everywhere, except pixel (2,2) has a high outlier (10.0) in frame 0
+    // and pixel (5,5) has a low outlier (-10.0) in frame 1.
+    std::vector<ImageVariant> rFrames;
+    std::vector<std::string> rNames;
+    for (int f = 0; f < 6; ++f) {
+        auto img = std::make_shared<GrayscaleImage>(W, H);
+        for (int p = 0; p < W * H; ++p) img->buffer()->data()[p] = 0.5f + 0.001f * (f % 3);
+        if (f == 0) img->buffer()->setPixel(2, 2, 10.0f);
+        if (f == 1) img->buffer()->setPixel(5, 5, -10.0f);
+        rFrames.push_back(img);
+        rNames.push_back("r_" + std::to_string(f));
+    }
+    ws.registerElement("rej_batch", std::make_shared<ImageBatch>(
+        6, [rFrames](int i) { return rFrames[i]; }, rNames));
+
+    for (const char* modeCStr : {"ram", "chunked"}) {
+        std::string mode(modeCStr);
+        std::string outName = "rej_out_" + mode;
+        auto rCfg = stackConfig("rej_batch", outName, mode);
+        rCfg["rejection"] = "winsorized_sigma";
+        rCfg["sigma_low"] = "2.0";
+        rCfg["sigma_high"] = "2.0";
+        rCfg["patch_size"] = "8";
+        rCfg["output_rejection_maps"] = "true";
+        stacker.execute(ws, rCfg);
+
+        assert(ws.contains(outName));
+        assert(ws.contains(outName + "_rejection_low"));
+        assert(ws.contains(outName + "_rejection_high"));
+
+        auto rejLo = std::get<GrayscaleImagePtr>(ws.getElement(outName + "_rejection_low"));
+        auto rejHi = std::get<GrayscaleImagePtr>(ws.getElement(outName + "_rejection_high"));
+
+        // Clean pixel (0,0) has 0 rejections
+        assert(approxEqual(rejLo->buffer()->pixel(0, 0), 0.0, 1e-5));
+        assert(approxEqual(rejHi->buffer()->pixel(0, 0), 0.0, 1e-5));
+        // High outlier at (2,2) rejected 1/6 frames on high side
+        assert(approxEqual(rejHi->buffer()->pixel(2, 2), 1.0 / 6.0, 1e-4));
+        assert(approxEqual(rejLo->buffer()->pixel(2, 2), 0.0, 1e-5));
+        // Low outlier at (5,5) rejected 1/6 frames on low side
+        assert(approxEqual(rejLo->buffer()->pixel(5, 5), 1.0 / 6.0, 1e-4));
+        assert(approxEqual(rejHi->buffer()->pixel(5, 5), 0.0, 1e-5));
+    }
+
+    std::cout << "[+] Stacking Quality Weighting & Rejection Maps Test PASSED." << std::endl << std::endl;
+}
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -913,6 +1001,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testDrizzlePixelRejection);
     RUN_TEST(testDebayerModesAndPatterns);
     RUN_TEST(testStackingMethodsAndNormalization);
+    RUN_TEST(testStackingQualityWeightingAndRejectionMaps);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Calibration & Stacking Tests PASSED!" << std::endl;

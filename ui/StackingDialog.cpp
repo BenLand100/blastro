@@ -87,6 +87,16 @@ StackingDialog::StackingDialog(WorkspaceRegistry& workspace, QWidget* parent)
     m_methodCombo->addItem("Minimum", "min");
     formLayout->addRow("Stacking Method:", m_methodCombo);
 
+    // 3b. Subframe Quality Weighting ComboBox
+    m_weightingCombo = new QComboBox(this);
+    m_weightingCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_weightingCombo->addItem("None (Equal Weights)", "none");
+    m_weightingCombo->addItem("PSF Signal (SNR + FWHM + Noise)", "psf_signal");
+    m_weightingCombo->addItem("Star SNR", "snr");
+    m_weightingCombo->addItem("Sharpness (1 / FWHM²)", "fwhm");
+    m_weightingCombo->addItem("Inverse Noise (1 / σ²)", "noise");
+    formLayout->addRow("Quality Weighting:", m_weightingCombo);
+
     // 4. Rejection Method ComboBox
     m_rejectionCombo = new QComboBox(this);
     m_rejectionCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -122,6 +132,10 @@ StackingDialog::StackingDialog(WorkspaceRegistry& workspace, QWidget* parent)
 
     m_clipLabel = new QLabel("Low / High Rejection:", this);
     formLayout->addRow(m_clipLabel, clipLayout);
+
+    m_outputRejMapsChk = new QCheckBox("Output Rejection Maps (_rejection_low / _rejection_high)", this);
+    m_outputRejMapsChk->setChecked(false);
+    formLayout->addRow("", m_outputRejMapsChk);
 
     m_scaleAdditiveChk = new QCheckBox("Additive Normalization (Median to Reference)", this);
     m_scaleAdditiveChk->setChecked(true);
@@ -268,7 +282,9 @@ std::map<std::string, std::string> StackingDialog::getConfig() const {
     config["input_name"] = m_targetInputCombo->currentText().toStdString();
     config["output_name"] = m_outputName->text().trimmed().toStdString();
     config["method"] = m_methodCombo->currentData().toString().toStdString();
+    config["weighting"] = m_weightingCombo->currentData().toString().toStdString();
     config["rejection"] = m_rejectionCombo->currentData().toString().toStdString();
+    config["output_rejection_maps"] = m_outputRejMapsChk->isChecked() ? "true" : "false";
     
     std::string rej = m_rejectionCombo->currentData().toString().toStdString();
     if (rej == "quantile") {
@@ -322,7 +338,9 @@ void StackingDialog::refreshWorkspaceElements() {
 QJsonObject StackingDialog::serializeState() const {
     QJsonObject obj;
     obj["method"] = m_methodCombo->currentData().toString();
+    obj["weighting"] = m_weightingCombo->currentData().toString();
     obj["rejection"] = m_rejectionCombo->currentData().toString();
+    obj["output_rejection_maps"] = m_outputRejMapsChk->isChecked();
     obj["sigma_low"] = m_lowClipSpin->value();
     obj["sigma_high"] = m_highClipSpin->value();
     obj["patch_size"] = m_patchSize;
@@ -337,10 +355,16 @@ void StackingDialog::restoreState(const QJsonObject& obj) {
         int idx = m_methodCombo->findData(obj["method"].toString());
         if (idx >= 0) m_methodCombo->setCurrentIndex(idx);
     }
+    if (obj.contains("weighting")) {
+        int idx = m_weightingCombo->findData(obj["weighting"].toString());
+        if (idx >= 0) m_weightingCombo->setCurrentIndex(idx);
+    }
     if (obj.contains("rejection")) {
         int idx = m_rejectionCombo->findData(obj["rejection"].toString());
         if (idx >= 0) m_rejectionCombo->setCurrentIndex(idx);
     }
+    if (obj.contains("output_rejection_maps"))
+        m_outputRejMapsChk->setChecked(obj["output_rejection_maps"].toBool());
     if (obj.contains("sigma_low"))
         m_lowClipSpin->setValue(obj["sigma_low"].toDouble());
     if (obj.contains("sigma_high"))

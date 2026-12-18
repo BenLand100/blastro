@@ -35,6 +35,9 @@
 #include "algorithms/RcAstroClient.h"
 #include "algorithms/StarNetClient.h"
 #include "algorithms/GraXpertClient.h"
+#include "algorithms/SCNRAlgorithm.h"
+#include "algorithms/ChannelOperationsAlgorithm.h"
+#include "algorithms/BackgroundExtractor.h"
 #include <QFile>
 #include <QTemporaryDir>
 #include "algorithms/PixelMathAlgorithm.h"
@@ -917,11 +920,11 @@ void testSirilSpccDatabase() {
 void testParameterSchemaAndAutoHelpers() {
     std::cout << "=== Running Parameter Schema & Core Automated Helpers Test ===" << std::endl;
 
-    // 1. Verify all 14 built-in algorithms are creatable and expose valid schemas
+    // 1. Verify all 16 built-in algorithms are creatable and expose valid schemas
     auto names = Algorithm::registeredNames();
-    assert(names.size() == 14);
+    assert(names.size() == 16);
     auto schemas = Algorithm::allSchemas();
-    assert(schemas.size() == 14);
+    assert(schemas.size() == 16);
 
     for (const auto& name : names) {
         auto alg = Algorithm::createByName(name);
@@ -1648,6 +1651,173 @@ echo "Processing 100%"
     std::cout << "[+] StarNet & GraXpert Integration Tests PASSED." << std::endl << std::endl;
 }
 
+void testSCNRAlgorithm() {
+    std::cout << "Running SCNR (Subtractive Chromatic Noise Reduction) Test..." << std::endl;
+
+    const int W = 8, H = 8;
+    auto r = std::make_shared<GrayscaleImage>(W, H);
+    auto g = std::make_shared<GrayscaleImage>(W, H);
+    auto b = std::make_shared<GrayscaleImage>(W, H);
+    for (int i = 0; i < W * H; ++i) {
+        r->buffer()->data()[i] = 0.2f;
+        g->buffer()->data()[i] = 0.8f; // strong green cast
+        b->buffer()->data()[i] = 0.4f;
+    }
+    // Insert a NaN pixel to verify NaN propagation
+    g->buffer()->data()[0] = std::numeric_limits<float>::quiet_NaN();
+
+    auto rgb = std::make_shared<RGBImage>(r, g, b);
+    rgb->metadata().fitsKeywords["OBJECT"] = "M42";
+
+    // 1. Average Neutral without lightness preservation: G clamped to 0.5*(0.2+0.4) = 0.3
+    auto avgNoL = SCNRAlgorithm::applySCNR(rgb, "green", "average_neutral", 1.0, false);
+    assert(std::isnan(avgNoL->g()->buffer()->data()[0]));
+    assert(approxEqual(avgNoL->r()->buffer()->data()[1], 0.2, 1e-5));
+    assert(approxEqual(avgNoL->g()->buffer()->data()[1], 0.3, 1e-5));
+    assert(approxEqual(avgNoL->b()->buffer()->data()[1], 0.4, 1e-5));
+    assert(avgNoL->metadata().fitsKeywords.at("OBJECT") == "M42");
+
+    // 2. Maximum Neutral without lightness preservation: G clamped to max(0.2, 0.4) = 0.4
+    auto maxNoL = SCNRAlgorithm::applySCNR(rgb, "green", "maximum_neutral", 1.0, false);
+    assert(approxEqual(maxNoL->g()->buffer()->data()[1], 0.4, 1e-5));
+
+    // 3. Partial amount = 0.5 with Average Neutral: G = 0.8 + 0.5*(0.3 - 0.8) = 0.55
+    auto halfAmt = SCNRAlgorithm::applySCNR(rgb, "green", "average_neutral", 0.5, false);
+    assert(approxEqual(halfAmt->g()->buffer()->data()[1], 0.55, 1e-5));
+
+    // 4. Preserve Lightness keeps Rec.709 luminance equal to original
+    auto avgKeepL = SCNRAlgorithm::applySCNR(rgb, "green", "average_neutral", 1.0, true);
+    float yOrig = 0.2126f * 0.2f + 0.7152f * 0.8f + 0.0722f * 0.4f;
+    float yNew  = 0.2126f * avgKeepL->r()->buffer()->data()[1]
+                + 0.7152f * avgKeepL->g()->buffer()->data()[1]
+                + 0.0722f * avgKeepL->b()->buffer()->data()[1];
+    assert(approxEqual(yNew, yOrig, 1e-4));
+
+    // 5. Workspace execution via Algorithm::createByName("SCNR")
+    WorkspaceRegistry ws;
+    ws.registerElement("img", rgb);
+    auto algo = Algorithm::createByName("SCNR");
+    assert(algo != nullptr);
+    algo->execute(ws, {{"input_name", "img"}, {"output_name", "img_scnr"},
+                       {"color", "green"}, {"protection", "average_neutral"},
+                       {"amount", "1.0"}, {"preserve_lightness", "false"}});
+    assert(ws.contains("img_scnr"));
+    auto out = std::get<RGBImagePtr>(ws.getElement("img_scnr"));
+    assert(approxEqual(out->g()->buffer()->data()[5], 0.3, 1e-5));
+
+    std::cout << "[+] SCNR Test PASSED." << std::endl << std::endl;
+}
+
+void testBackgroundExtractionDivisionMode() {
+    std::cout << "Running Background Extraction Division Mode Test..." << std::endl;
+
+    const int W = 64, H = 64;
+    auto img = std::make_shared<GrayscaleImage>(W, H);
+    float* d = img->buffer()->data();
+    // Synthetic flat image multiplied by radial vignetting (1.0 at center, ~0.5 at corners)
+    for (int y = 0; y < H; ++y) {
+        double yn = (2.0 * y - H) / H;
+        for (int x = 0; x < W; ++x) {
+            double xn = (2.0 * x - W) / W;
+            double vig = 1.0 - 0.25 * (xn * xn + yn * yn);
+            d[y * W + x] = static_cast<float>(0.4 * vig);
+        }
+    }
+
+    auto divided = BackgroundExtractor::extractGrayscale(
+        img, /*order=*/2, /*gridSize=*/8, /*huberDelta=*/5.0, /*normalize=*/true,
+        nullptr, 0, 100, "Polynomial", 0.0, {}, 3.0, 1.5, "vignetted", "Division");
+
+    float center = divided->buffer()->pixel(W / 2, H / 2);
+    float corner = divided->buffer()->pixel(2, 2);
+    // Vignetting should be flattened to nearly uniform intensity
+    assert(std::abs(center - corner) < 0.01f);
+
+    // Also test via WorkspaceRegistry + BackgroundExtractionAlgorithm
+    WorkspaceRegistry ws;
+    ws.registerElement("vig", img);
+    auto bge = Algorithm::createByName("BackgroundExtraction");
+    bge->execute(ws, {{"input_name", "vig"}, {"output_name", "vig_div"},
+                      {"method", "Polynomial"}, {"correction_mode", "Division"},
+                      {"order", "2"}, {"grid_size", "8"}, {"normalize", "true"}});
+    assert(ws.contains("vig_div"));
+    auto out = std::get<GrayscaleImagePtr>(ws.getElement("vig_div"));
+    assert(std::abs(out->buffer()->pixel(W / 2, H / 2) - out->buffer()->pixel(2, 2)) < 0.01f);
+
+    std::cout << "[+] Background Extraction Division Mode Test PASSED." << std::endl << std::endl;
+}
+
+void testChannelOperationsSplitCombineAndMixer() {
+    std::cout << "Running Channel Operations (Split/LRGB/Narrowband Mixer) Test..." << std::endl;
+
+    const int W = 16, H = 16;
+    auto r = std::make_shared<GrayscaleImage>(W, H);
+    auto g = std::make_shared<GrayscaleImage>(W, H);
+    auto b = std::make_shared<GrayscaleImage>(W, H);
+    auto l = std::make_shared<GrayscaleImage>(W, H);
+    for (int i = 0; i < W * H; ++i) {
+        r->buffer()->data()[i] = 0.2f;
+        g->buffer()->data()[i] = 0.5f;
+        b->buffer()->data()[i] = 0.8f;
+        l->buffer()->data()[i] = 0.6f;
+    }
+    auto rgb = std::make_shared<RGBImage>(r, g, b);
+
+    // 1. Split RGB (+ Luminance)
+    WorkspaceRegistry ws;
+    ws.registerElement("color", rgb);
+    auto chAlgo = Algorithm::createByName("ChannelOperations");
+    assert(chAlgo != nullptr);
+    chAlgo->execute(ws, {{"mode", "split_rgb"}, {"input_name", "color"},
+                         {"output_name", "color"}, {"extract_luminance", "true"}});
+    assert(ws.contains("color_R") && ws.contains("color_G") && ws.contains("color_B") && ws.contains("color_L"));
+    assert(approxEqual(std::get<GrayscaleImagePtr>(ws.getElement("color_R"))->buffer()->data()[0], 0.2, 1e-5));
+    assert(approxEqual(std::get<GrayscaleImagePtr>(ws.getElement("color_L"))->buffer()->data()[0],
+                       0.2126 * 0.2 + 0.7152 * 0.5 + 0.0722 * 0.8, 1e-4));
+
+    // 2. Split CFA (RGGB)
+    auto cfa = std::make_shared<GrayscaleImage>(8, 8);
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            float v = ((y % 2 == 0) && (x % 2 == 0)) ? 0.1f :
+                      ((y % 2 == 0) && (x % 2 == 1)) ? 0.2f :
+                      ((y % 2 == 1) && (x % 2 == 0)) ? 0.3f : 0.4f;
+            cfa->buffer()->setPixel(x, y, v);
+        }
+    }
+    auto cfaRes = ChannelOperationsAlgorithm::splitCFA(cfa, "RGGB");
+    assert(cfaRes.r->width() == 4 && cfaRes.r->height() == 4);
+    assert(approxEqual(cfaRes.r->buffer()->pixel(1, 1), 0.1, 1e-5));
+    assert(approxEqual(cfaRes.g1->buffer()->pixel(1, 1), 0.2, 1e-5));
+    assert(approxEqual(cfaRes.g2->buffer()->pixel(1, 1), 0.3, 1e-5));
+    assert(approxEqual(cfaRes.b->buffer()->pixel(1, 1), 0.4, 1e-5));
+
+    // 3. LRGB Combine with Luminance injection
+    ws.registerElement("lum", l);
+    chAlgo->execute(ws, {{"mode", "combine_lrgb"}, {"r_name", "color_R"}, {"g_name", "color_G"},
+                         {"b_name", "color_B"}, {"l_name", "lum"}, {"l_weight", "1.0"},
+                         {"saturation", "1.0"}, {"output_name", "lrgb_out"}});
+    assert(ws.contains("lrgb_out"));
+    auto lrgb = std::get<RGBImagePtr>(ws.getElement("lrgb_out"));
+    float yOut = 0.2126f * lrgb->r()->buffer()->data()[0]
+               + 0.7152f * lrgb->g()->buffer()->data()[0]
+               + 0.0722f * lrgb->b()->buffer()->data()[0];
+    assert(approxEqual(yOut, 0.6, 1e-4));
+
+    // 4. Narrowband Mixer: HOO & Foraxx
+    auto hoo = ChannelOperationsAlgorithm::mixNarrowband(nullptr, r, b, "hoo");
+    assert(approxEqual(hoo->r()->buffer()->data()[0], 0.2, 1e-5));
+    assert(approxEqual(hoo->g()->buffer()->data()[0], 0.8, 1e-5));
+    assert(approxEqual(hoo->b()->buffer()->data()[0], 0.8, 1e-5));
+
+    auto foraxx = ChannelOperationsAlgorithm::mixNarrowband(r, g, b, "foraxx");
+    assert(std::isfinite(foraxx->r()->buffer()->data()[0]));
+    assert(std::isfinite(foraxx->g()->buffer()->data()[0]));
+    assert(approxEqual(foraxx->b()->buffer()->data()[0], 0.8, 1e-5));
+
+    std::cout << "[+] Channel Operations Test PASSED." << std::endl << std::endl;
+}
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -1677,6 +1847,9 @@ int main(int argc, char** argv) {
     RUN_TEST(testPixelMathFunctionsAndAutoCC);
     RUN_TEST(testCliPluginMockEndToEnd);
     RUN_TEST(testStarNetAndGraXpertIntegrations);
+    RUN_TEST(testSCNRAlgorithm);
+    RUN_TEST(testBackgroundExtractionDivisionMode);
+    RUN_TEST(testChannelOperationsSplitCombineAndMixer);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Processing Algorithm Tests PASSED!" << std::endl;

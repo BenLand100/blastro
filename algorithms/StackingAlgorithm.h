@@ -37,6 +37,13 @@ public:
     // prefers highest SNR (tie-breaking on lower skyBackground, then lower FWHM),
     // falling back to zero-offset registered frame, lowest skyBackground, or selectedIndices[0].
     static int selectReferenceFrame(const ImageBatchPtr& batch, const std::vector<int>& selectedIndices);
+
+    // Compute normalized per-frame quality weights for selectedIndices.
+    // weighting: "none", "noise", "snr", "fwhm", "psf_signal".
+    static std::vector<double> computeFrameWeights(const ImageBatchPtr& batch,
+                                                   const std::vector<int>& selectedIndices,
+                                                   const std::string& weighting,
+                                                   bool isRGB);
 };
 
 } // namespace blastro

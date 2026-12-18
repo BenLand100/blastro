@@ -22,7 +22,8 @@ class BackgroundExtractor {
 public:
     using ProgressCallback = std::function<void(int)>;
 
-    // Fits a 2D polynomial surface to the background of a single channel and subtracts it.
+    // Fits a 2D polynomial or RBF surface to the background of a single channel and removes it
+    // via additive Subtraction or multiplicative Division.
     static GrayscaleImagePtr extractGrayscale(GrayscaleImagePtr src,
                                              int order = 3,
                                              int gridSize = 10,
@@ -36,7 +37,8 @@ public:
                                              const std::vector<std::pair<double, double>>& customControlPoints = {},
                                              double maxDeviation = 3.0,
                                              double maxStructure = 1.5,
-                                             const std::string& imageName = "");
+                                             const std::string& imageName = "",
+                                             const std::string& correctionMode = "Subtraction");
 
     static RGBImagePtr extractRGB(RGBImagePtr src,
                                   int order = 3,
@@ -49,7 +51,8 @@ public:
                                   const std::vector<std::pair<double, double>>& customControlPoints = {},
                                   double maxDeviation = 3.0,
                                   double maxStructure = 1.5,
-                                  const std::string& imageName = "");
+                                  const std::string& imageName = "",
+                                  const std::string& correctionMode = "Subtraction");
 
     // Automatically generates sample points based on statistics (grid-based)
     static std::vector<std::pair<double, double>> generateGridPoints(GrayscaleImagePtr img,

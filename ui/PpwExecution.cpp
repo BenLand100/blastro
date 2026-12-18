@@ -427,6 +427,7 @@ void PreprocessingWizardDialog::onResumeStacking() {
     // Background Normalization
     config["run_bge"] = m_runBgeChk->isChecked() ? "true" : "false";
     config["bge_model_method"] = m_bgeMethodCombo->currentData().toString().toStdString();
+    config["bge_correction_mode"] = m_bgeCorrectionCombo->currentData().toString().toStdString();
     config["bge_poly_order"] = std::to_string(m_bgeOrderSpin->value());
     config["bge_grid_cols"] = std::to_string(m_bgeGridColsSpin->value());
     config["bge_grid_rows"] = std::to_string(m_bgeGridRowsSpin->value());
@@ -437,9 +438,11 @@ void PreprocessingWizardDialog::onResumeStacking() {
 
     // Light stacking settings
     config["light_stack_method"] = m_lightStackMethodCombo->currentData().toString().toStdString();
+    config["light_weight_method"] = m_lightWeightingCombo->currentData().toString().toStdString();
     config["light_rejection"]    = m_lightRejectionCombo->currentData().toString().toStdString();
     config["light_sigma_low"]    = QString::number(m_lightSigmaLowSpin->value()).toStdString();
     config["light_sigma_high"]   = QString::number(m_lightSigmaHighSpin->value()).toStdString();
+    config["light_output_rejection_maps"] = m_lightOutputRejMapsChk->isChecked() ? "true" : "false";
     config["light_scale_additive"]       = m_lightScaleAdditiveChk->isChecked() ? "true" : "false";
     config["light_scale_multiplicative"] = m_lightScaleMultiplicativeChk->isChecked() ? "true" : "false";
     config["scale_additive"]             = m_lightScaleAdditiveChk->isChecked() ? "true" : "false";

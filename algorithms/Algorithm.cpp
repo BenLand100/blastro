@@ -27,6 +27,8 @@
 #include "algorithms/RcAstroAlgorithm.h"
 #include "algorithms/StarNetAlgorithm.h"
 #include "algorithms/GraXpertAlgorithm.h"
+#include "algorithms/SCNRAlgorithm.h"
+#include "algorithms/ChannelOperationsAlgorithm.h"
 #include "algorithms/RegisterAlgorithm.h"
 #include "algorithms/StackingAlgorithm.h"
 #include "algorithms/StarFindingAlgorithm.h"
@@ -65,6 +67,8 @@ std::unique_ptr<Algorithm> Algorithm::createByName(const std::string& name) {
     if (canon == "RcAstro") return std::make_unique<RcAstroAlgorithm>();
     if (canon == "StarNet") return std::make_unique<StarNetAlgorithm>();
     if (canon == "GraXpert") return std::make_unique<GraXpertAlgorithm>();
+    if (canon == "SCNR") return std::make_unique<SCNRAlgorithm>();
+    if (canon == "ChannelOperations") return std::make_unique<ChannelOperationsAlgorithm>();
     return nullptr;
 }
 
@@ -79,6 +83,8 @@ std::vector<std::string> Algorithm::registeredNames() {
         "BackgroundExtraction",
         "Stretching",
         "ColorCalibration",
+        "SCNR",
+        "ChannelOperations",
         "Platesolve",
         "PixelMath",
         "RcAstro",
@@ -162,11 +168,13 @@ ParameterSchema Algorithm::schemaForName(const std::string& name) {
             P::makeWorkspaceRef("input_name", "Input", true, "Aligned input batch name."),
             P::makeWorkspaceRef("output_name", "Output", true, "Output stacked master name."),
             P::makeEnum("method", "Integration Method", "average", {"average", "median", "max", "min"}, "Pixel combination operator."),
+            P::makeEnum("weighting", "Quality Weighting", "none", {"none", "psf_signal", "snr", "fwhm", "noise"}, "Per-frame subframe quality weighting."),
             P::makeEnum("rejection", "Rejection Method", "winsorized_sigma", {"none", "sigma", "winsorized_sigma", "quantile"}, "Outlier pixel rejection method."),
             P::makeDouble("sigma_low", "Sigma Low", 2.5, true, 0.1, true, 20.0, "Lower sigma clipping threshold."),
             P::makeDouble("sigma_high", "Sigma High", 2.5, true, 0.1, true, 20.0, "Upper sigma clipping threshold."),
             P::makeDouble("quantile_low", "Quantile Low", 0.1, true, 0.0, true, 0.49, "Lower quantile rejection fraction."),
             P::makeDouble("quantile_high", "Quantile High", 0.1, true, 0.0, true, 0.49, "Upper quantile rejection fraction."),
+            P::makeBool("output_rejection_maps", "Output Rejection Maps", false, "Register per-pixel low/high rejection fraction maps in the workspace."),
             P::makeEnum("stacking_mode", "Memory Mode", "chunked", {"chunked", "ram", "full"}, "Chunked patch stacking vs full RAM stacking."),
             P::makeInt("patch_size", "Patch Size", 1024, true, 2, true, 16384, "Tile dimension in pixels for chunked mode."),
             P::makeBool("scale_additive", "Additive Normalization", false, "Match frame sky background medians."),
@@ -176,10 +184,11 @@ ParameterSchema Algorithm::schemaForName(const std::string& name) {
     }
 
     if (canon == "BackgroundExtraction") {
-        return ParameterSchema("BackgroundExtraction", "Models and subtracts smooth sky gradients using Polynomial or RBF surfaces.", {
+        return ParameterSchema("BackgroundExtraction", "Models and removes smooth sky gradients using Polynomial or RBF surfaces (Subtraction or Division).", {
             P::makeWorkspaceRef("input_name", "Input", false, "Input image or batch name."),
             P::makeWorkspaceRef("output_name", "Output", false, "Output image or batch name."),
             P::makeEnum("method", "Model Method", "Polynomial", {"Polynomial", "RBF"}, "Background surface model."),
+            P::makeEnum("correction_mode", "Correction Mode", "Subtraction", {"Subtraction", "Division"}, "Additive subtraction for sky gradients or multiplicative division for vignetting/flat-field correction."),
             P::makeInt("order", "Polynomial Order", 3, true, 1, true, 6, "2D polynomial degree."),
             P::makeInt("grid_size", "Grid Size", 10, true, 2, true, 64, "Sample grid divisions per axis."),
             P::makeDouble("huber_delta", "Huber Delta", 5.0, true, 0.1, true, 100.0, "Robust Huber loss transition threshold."),
@@ -315,6 +324,55 @@ ParameterSchema Algorithm::schemaForName(const std::string& name) {
             P::makeDouble("psfsize", "PSF Size", 2.0, true, 0.5, true, 10.0, "Deconvolution PSF size in pixels."),
             P::makeInt("batch_size", "Batch Size", 4, true, 1, true, 32, "Inference batch size."),
             P::makeBool("use_gpu", "Use GPU", true, "Enable hardware GPU acceleration.")
+        });
+    }
+
+    if (canon == "SCNR") {
+        return ParameterSchema("SCNR", "Subtractive Chromatic Noise Reduction for green/red/blue color cast removal.", {
+            P::makeWorkspaceRef("input_name", "Input Image", false, "Input RGB image name."),
+            P::makeWorkspaceRef("output_name", "Output Image", false, "Output RGB image name (defaults to in-place)."),
+            P::makeEnum("color", "Color to Remove", "green", {"green", "red", "blue"}, "Target color channel to suppress."),
+            P::makeEnum("protection", "Protection Method", "average_neutral",
+                        {"average_neutral", "maximum_neutral", "minimum_neutral", "maximum_mask", "additive_mask"},
+                        "Chromatic protection method."),
+            P::makeDouble("amount", "Amount", 1.0, true, 0.0, true, 1.0, "Suppression strength (0..1)."),
+            P::makeBool("preserve_lightness", "Preserve Lightness", true, "Preserve original Rec.709 luminance."),
+            P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
+        });
+    }
+
+    if (canon == "ChannelOperations") {
+        return ParameterSchema("ChannelOperations", "Splits RGB/CFA images into channels, combines LRGB, or mixes narrowband palettes (SHO/HOO/Foraxx/Custom).", {
+            P::makeEnum("mode", "Mode", "split_rgb", {"split_rgb", "split_cfa", "combine_lrgb", "palette_mix"}, "Channel operation mode."),
+            P::makeWorkspaceRef("input_name", "Input Image", false, "Input image for split_rgb or split_cfa."),
+            P::makeWorkspaceRef("output_name", "Output Name/Prefix", false, "Output image name or split prefix."),
+            P::makeEnum("bayer_pattern", "Bayer Pattern", "RGGB", {"RGGB", "BGGR", "GRBG", "GBRG"}, "CFA Bayer pattern for split_cfa."),
+            P::makeBool("extract_luminance", "Extract Luminance", false, "Also extract Rec.709 luminance channel in split_rgb."),
+            P::makeWorkspaceRef("r_name", "Red Channel", false, "Red grayscale image for combine_lrgb."),
+            P::makeWorkspaceRef("g_name", "Green Channel", false, "Green grayscale image for combine_lrgb."),
+            P::makeWorkspaceRef("b_name", "Blue Channel", false, "Blue grayscale image for combine_lrgb."),
+            P::makeWorkspaceRef("l_name", "Luminance Channel", false, "Optional Luminance grayscale image."),
+            P::makeDouble("w_r", "Red Weight", 1.0, true, 0.0, true, 5.0, "Red channel multiplier."),
+            P::makeDouble("w_g", "Green Weight", 1.0, true, 0.0, true, 5.0, "Green channel multiplier."),
+            P::makeDouble("w_b", "Blue Weight", 1.0, true, 0.0, true, 5.0, "Blue channel multiplier."),
+            P::makeDouble("l_weight", "Luminance Weight", 1.0, true, 0.0, true, 1.0, "Luminance blend factor."),
+            P::makeDouble("saturation", "Saturation", 1.0, true, 0.0, true, 3.0, "Color saturation multiplier."),
+            P::makeBool("linear_fit", "Linear Fit", false, "Match channel medians and dispersions before combining."),
+            P::makeEnum("linear_fit_ref", "Linear Fit Reference", "G", {"R", "G", "B", "L"}, "Reference channel for Linear Fit."),
+            P::makeEnum("palette", "Narrowband Palette", "sho", {"sho", "hoo", "foraxx", "hos", "ohs", "custom"}, "Narrowband mixing palette."),
+            P::makeWorkspaceRef("sii_name", "SII Channel", false, "SII grayscale image for palette_mix."),
+            P::makeWorkspaceRef("ha_name", "Ha Channel", false, "Ha grayscale image for palette_mix."),
+            P::makeWorkspaceRef("oiii_name", "OIII Channel", false, "OIII grayscale image for palette_mix."),
+            P::makeDouble("r_sii", "R <- SII", 1.0, true, 0.0, true, 2.0, "Custom matrix R from SII."),
+            P::makeDouble("r_ha", "R <- Ha", 0.0, true, 0.0, true, 2.0, "Custom matrix R from Ha."),
+            P::makeDouble("r_oiii", "R <- OIII", 0.0, true, 0.0, true, 2.0, "Custom matrix R from OIII."),
+            P::makeDouble("g_sii", "G <- SII", 0.0, true, 0.0, true, 2.0, "Custom matrix G from SII."),
+            P::makeDouble("g_ha", "G <- Ha", 1.0, true, 0.0, true, 2.0, "Custom matrix G from Ha."),
+            P::makeDouble("g_oiii", "G <- OIII", 0.0, true, 0.0, true, 2.0, "Custom matrix G from OIII."),
+            P::makeDouble("b_sii", "B <- SII", 0.0, true, 0.0, true, 2.0, "Custom matrix B from SII."),
+            P::makeDouble("b_ha", "B <- Ha", 0.0, true, 0.0, true, 2.0, "Custom matrix B from Ha."),
+            P::makeDouble("b_oiii", "B <- OIII", 1.0, true, 0.0, true, 2.0, "Custom matrix B from OIII."),
+            P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
         });
     }
 

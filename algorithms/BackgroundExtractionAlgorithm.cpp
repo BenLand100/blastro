@@ -54,7 +54,8 @@ static GrayscaleImagePtr extractCFAGrayscale(
     const std::vector<std::pair<double, double>>& fullResPts,
     double maxDev,
     double maxStruct,
-    const std::string& frameName) {
+    const std::string& frameName,
+    const std::string& correctionMode) {
     const int w = gray->width();
     const int h = gray->height();
     const float* inData = gray->buffer()->data();
@@ -92,7 +93,7 @@ static GrayscaleImagePtr extractCFAGrayscale(
             auto subRes = BackgroundExtractor::extractGrayscale(
                 subImg, order, gridSize, huberDelta, normalize,
                 nullptr, 0, 100, method, rbfSmoothing, subPts, maxDev, maxStruct,
-                frameName + "_cfa" + std::to_string(dy * 2 + dx));
+                frameName + "_cfa" + std::to_string(dy * 2 + dx), correctionMode);
 
             const float* resData = subRes->buffer()->data();
             for (int sy = 0; sy < subH; ++sy) {
@@ -130,6 +131,7 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
     int gridSize = config.count("grid_size") ? std::stoi(config.at("grid_size")) : 10;
     double huberDelta = config.count("huber_delta") ? std::stod(config.at("huber_delta")) : 5.0;
     std::string method = config.count("method") ? config.at("method") : "Polynomial";
+    std::string correctionMode = config.count("correction_mode") ? config.at("correction_mode") : "Subtraction";
     double rbfSmoothing = config.count("rbf_smoothing") ? std::stod(config.at("rbf_smoothing")) : 0.0;
     bool autoExclude = config.count("auto_exclude") ? (config.at("auto_exclude") == "true") : true;
     double maxDeviation = config.count("max_deviation") ? std::stod(config.at("max_deviation")) : 3.0;
@@ -146,10 +148,11 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
         omp_set_num_threads(threads);
     }
 
-    Logger::header("BackgroundExtraction", QString("Starting BGE on '%1' -> '%2' [%3, order=%4, rbf=%5, autoExclude=%6, threads=%7]")
+    Logger::header("BackgroundExtraction", QString("Starting BGE on '%1' -> '%2' [%3, mode=%4, order=%5, rbf=%6, autoExclude=%7, threads=%8]")
                    .arg(QString::fromStdString(inputName))
                    .arg(QString::fromStdString(outputName))
                    .arg(QString::fromStdString(method))
+                   .arg(QString::fromStdString(correctionMode))
                    .arg(order).arg(rbfSmoothing).arg(autoExclude).arg(threads));
 
     QElapsedTimer totalTimer;
@@ -264,12 +267,12 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
                     if (!bayerPattern.empty()) {
                         extracted = extractCFAGrayscale(
                             gray, order, gridSize, huberDelta, normalize,
-                            method, rbfSmoothing, targetPts, effectiveMaxDeviation, effectiveMaxStructure, frameName);
+                            method, rbfSmoothing, targetPts, effectiveMaxDeviation, effectiveMaxStructure, frameName, correctionMode);
                     } else {
                         auto res = BackgroundExtractor::extractGrayscale(
                             gray,
                             order, gridSize, huberDelta, normalize,
-                            nullptr, 0, 100, method, rbfSmoothing, targetPts, effectiveMaxDeviation, effectiveMaxStructure, frameName);
+                            nullptr, 0, 100, method, rbfSmoothing, targetPts, effectiveMaxDeviation, effectiveMaxStructure, frameName, correctionMode);
                         res->setMetadata(gray->metadata());
                         extracted = res;
                     }
@@ -278,7 +281,7 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
                     auto res = BackgroundExtractor::extractRGB(
                         rgb,
                         order, gridSize, huberDelta, normalize,
-                        nullptr, method, rbfSmoothing, targetPts, effectiveMaxDeviation, effectiveMaxStructure, frameName);
+                        nullptr, method, rbfSmoothing, targetPts, effectiveMaxDeviation, effectiveMaxStructure, frameName, correctionMode);
                     res->setMetadata(rgb->metadata());
                     extracted = res;
                 } else {
@@ -354,7 +357,7 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
         auto res = BackgroundExtractor::extractGrayscale(
             gray,
             order, gridSize, huberDelta, normalize,
-            progress, 5, 95, method, rbfSmoothing, {}, effectiveMaxDeviation, effectiveMaxStructure, inputName);
+            progress, 5, 95, method, rbfSmoothing, {}, effectiveMaxDeviation, effectiveMaxStructure, inputName, correctionMode);
         res->setMetadata(gray->metadata());
         outputElem = res;
     } else if (std::holds_alternative<RGBImagePtr>(inputElem)) {
@@ -362,7 +365,7 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
         auto res = BackgroundExtractor::extractRGB(
             rgb,
             order, gridSize, huberDelta, normalize,
-            progress, method, rbfSmoothing, {}, effectiveMaxDeviation, effectiveMaxStructure, inputName);
+            progress, method, rbfSmoothing, {}, effectiveMaxDeviation, effectiveMaxStructure, inputName, correctionMode);
         res->setMetadata(rgb->metadata());
         outputElem = res;
     } else {

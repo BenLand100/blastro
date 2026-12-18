@@ -92,15 +92,38 @@ static ImageVariant loadPatch(ImageBatchPtr batch, int idx, int xStart, int ySta
     return cropImagePatch(fullImg, xStart, yStart, patchW, patchH);
 }
 
+static void pastePatchBuffer(const ImageBufferPtr& srcPatch, ImageBufferPtr& dstFull, int xStart, int yStart) {
+    const int patchW = srcPatch->width();
+    const int patchH = srcPatch->height();
+    const int dstW = dstFull->width();
+    const int dstH = dstFull->height();
+    const float* srcData = srcPatch->data();
+    float* dstData = dstFull->data();
+
+    const int copyCols = std::min(patchW, dstW - xStart);
+    const int copyRows = std::min(patchH, dstH - yStart);
+    if (copyCols <= 0 || copyRows <= 0) return;
+
+    #pragma omp parallel for schedule(static) if(copyRows * copyCols > 16384)
+    for (int y = 0; y < copyRows; ++y) {
+        std::memcpy(dstData + static_cast<size_t>(yStart + y) * dstW + xStart,
+                    srcData + static_cast<size_t>(y) * patchW,
+                    static_cast<size_t>(copyCols) * sizeof(float));
+    }
+}
+
 static GrayscaleImagePtr stackChannels(const std::vector<GrayscaleImagePtr>& channels,
                                        const std::vector<GrayscaleImagePtr>& weightChannels,
+                                       const std::vector<double>& frameWeights,
                                        const std::vector<double>& coeffA,
                                        const std::vector<double>& coeffB,
                                        const std::string& method,
                                        const std::string& rejection,
                                        double sigmaLow, double sigmaHigh,
                                        double quantileLow, double quantileHigh,
-                                       std::function<void(int)> progressSub = nullptr) {
+                                       std::function<void(int)> progressSub = nullptr,
+                                       GrayscaleImagePtr* rejLowOut = nullptr,
+                                       GrayscaleImagePtr* rejHighOut = nullptr) {
     if (channels.empty()) {
         throw std::runtime_error("No channels provided for stacking");
     }
@@ -113,9 +136,21 @@ static GrayscaleImagePtr stackChannels(const std::vector<GrayscaleImagePtr>& cha
     auto outBuffer = std::make_shared<ImageBuffer>(width, height);
     float* outData = outBuffer->data();
 
+    ImageBufferPtr rejLowBuffer, rejHighBuffer;
+    float* rejLowData = nullptr;
+    float* rejHighData = nullptr;
+    const bool trackRejection = (rejLowOut != nullptr || rejHighOut != nullptr);
+    if (trackRejection) {
+        rejLowBuffer = std::make_shared<ImageBuffer>(width, height);
+        rejHighBuffer = std::make_shared<ImageBuffer>(width, height);
+        rejLowData = rejLowBuffer->data();
+        rejHighData = rejHighBuffer->data();
+    }
+
     std::vector<const float*> rawDataPointers(numFrames);
     std::vector<const float*> rawWeightPointers(numFrames);
     bool hasWeights = !weightChannels.empty();
+    bool hasFrameWeights = (static_cast<int>(frameWeights.size()) == numFrames);
     
     for (int f = 0; f < numFrames; ++f) {
         rawDataPointers[f] = channels[f]->buffer()->data();
@@ -162,11 +197,12 @@ static GrayscaleImagePtr stackChannels(const std::vector<GrayscaleImagePtr>& cha
             int n = 0;
             for (int f = 0; f < numFrames; ++f) {
                 float val = rawDataPointers[f][p];
-                float weight = hasWeights ? rawWeightPointers[f][p] : 1.0f;
-                if (!std::isnan(val) && weight > 0.0f) {
-                    float normalizedVal = hasWeights ? (val / weight) : val;
+                float pixWeight = hasWeights ? rawWeightPointers[f][p] : 1.0f;
+                if (!std::isnan(val) && pixWeight > 0.0f) {
+                    float normalizedVal = hasWeights ? (val / pixWeight) : val;
+                    float fWeight = hasFrameWeights ? static_cast<float>(frameWeights[f]) : 1.0f;
                     threadPixelValues[n] = static_cast<float>(normalizedVal * coeffA[f] + coeffB[f]);
-                    threadPixelWeights[n] = weight;
+                    threadPixelWeights[n] = pixWeight * fWeight;
                     n++;
                 }
             }
@@ -177,6 +213,9 @@ static GrayscaleImagePtr stackChannels(const std::vector<GrayscaleImagePtr>& cha
                 threadActiveValues[i] = threadPixelValues[i];
                 threadActiveWeights[i] = threadPixelWeights[i];
             }
+
+            int rejectedLow = 0;
+            int rejectedHigh = 0;
 
             if (rejection == "quantile" && n > 1) {
                 threadPairs.resize(n);
@@ -191,9 +230,13 @@ static GrayscaleImagePtr stackChannels(const std::vector<GrayscaleImagePtr>& cha
                 int rejectHigh = static_cast<int>(n * quantileHigh);
                 if (rejectLow + rejectHigh >= n) {
                     int mid = n / 2;
+                    rejectedLow = mid;
+                    rejectedHigh = n - 1 - mid;
                     threadActiveValues.assign(1, threadPairs[mid].first);
                     threadActiveWeights.assign(1, threadPairs[mid].second);
                 } else {
+                    rejectedLow = rejectLow;
+                    rejectedHigh = rejectHigh;
                     int keepCount = n - rejectLow - rejectHigh;
                     threadActiveValues.resize(keepCount);
                     threadActiveWeights.resize(keepCount);
@@ -276,9 +319,15 @@ static GrayscaleImagePtr stackChannels(const std::vector<GrayscaleImagePtr>& cha
 
                     filteredValues.clear();
                     filteredWeights.clear();
+                    int iterRejLow = 0;
+                    int iterRejHigh = 0;
                     for (size_t i = 0; i < threadActiveValues.size(); ++i) {
                         float val = threadActiveValues[i];
-                        if (val >= lowBound && val <= highBound) {
+                        if (val < lowBound) {
+                            iterRejLow++;
+                        } else if (val > highBound) {
+                            iterRejHigh++;
+                        } else {
                             filteredValues.push_back(val);
                             filteredWeights.push_back(threadActiveWeights[i]);
                         }
@@ -286,9 +335,17 @@ static GrayscaleImagePtr stackChannels(const std::vector<GrayscaleImagePtr>& cha
                     if (filteredValues.empty() || filteredValues.size() == threadActiveValues.size()) {
                         break;
                     }
+                    rejectedLow += iterRejLow;
+                    rejectedHigh += iterRejHigh;
                     threadActiveValues.swap(filteredValues);
                     threadActiveWeights.swap(filteredWeights);
                 }
+            }
+
+            if (trackRejection) {
+                float invN = (n > 0) ? (1.0f / static_cast<float>(n)) : 0.0f;
+                rejLowData[p] = static_cast<float>(rejectedLow) * invN;
+                rejHighData[p] = static_cast<float>(rejectedHigh) * invN;
             }
 
             int m = threadActiveValues.size();
@@ -298,7 +355,7 @@ static GrayscaleImagePtr stackChannels(const std::vector<GrayscaleImagePtr>& cha
             }
 
             if (method == "average") {
-                if (hasWeights) {
+                if (hasWeights || hasFrameWeights) {
                     double sumData = 0.0;
                     double sumWeight = 0.0;
                     for (size_t i = 0; i < threadActiveValues.size(); ++i) {
@@ -331,6 +388,9 @@ static GrayscaleImagePtr stackChannels(const std::vector<GrayscaleImagePtr>& cha
     if (cancelled || PreprocessingPipeline::isCancelled()) {
         throw std::runtime_error("Preprocessing cancelled by user.");
     }
+
+    if (rejLowOut) *rejLowOut = std::make_shared<GrayscaleImage>(rejLowBuffer);
+    if (rejHighOut) *rejHighOut = std::make_shared<GrayscaleImage>(rejHighBuffer);
 
     return std::make_shared<GrayscaleImage>(outBuffer);
 }
@@ -392,6 +452,119 @@ int StackingAlgorithm::selectReferenceFrame(const ImageBatchPtr& batch, const st
     }
 
     return selectedIndices[0];
+}
+
+std::vector<double> StackingAlgorithm::computeFrameWeights(const ImageBatchPtr& batch,
+                                                           const std::vector<int>& selectedIndices,
+                                                           const std::string& weighting,
+                                                           bool isRGB) {
+    const int n = static_cast<int>(selectedIndices.size());
+    std::vector<double> weights(n, 1.0);
+    if (!batch || n <= 1 || weighting.empty() || weighting == "none") {
+        return weights;
+    }
+
+    auto medianPositive = [](const std::vector<double>& vals) -> double {
+        std::vector<float> pos;
+        pos.reserve(vals.size());
+        for (double v : vals) {
+            if (std::isfinite(v) && v > 0.0) pos.push_back(static_cast<float>(v));
+        }
+        return pos.empty() ? 0.0 : MathUtils::computeMedian(pos);
+    };
+
+    std::vector<double> snrs(n, 0.0);
+    std::vector<double> fwhms(n, 0.0);
+    std::vector<double> noises(n, 0.0);
+    bool hasSnr = false;
+    bool hasFwhm = false;
+
+    for (int i = 0; i < n; ++i) {
+        FrameMetadata fm = batch->frameMetadata(selectedIndices[i]);
+        if (fm.snr > 0.0) { snrs[i] = fm.snr; hasSnr = true; }
+        if (fm.fwhm > 0.0) { fwhms[i] = fm.fwhm; hasFwhm = true; }
+    }
+
+    bool needNoise = (weighting == "noise" || weighting == "psf_signal" ||
+                      (weighting == "snr" && !hasSnr) ||
+                      (weighting == "fwhm" && !hasFwhm));
+
+    if (needNoise) {
+        #pragma omp parallel for schedule(dynamic)
+        for (int i = 0; i < n; ++i) {
+            int idx = selectedIndices[i];
+            ImageVariant frame = batch->getImage(idx);
+            double med = 0.0, sn = 0.0;
+            if (isRGB && std::holds_alternative<RGBImagePtr>(frame)) {
+                auto rgb = std::get<RGBImagePtr>(frame);
+                double medR = 0.0, snR = 0.0, medG = 0.0, snG = 0.0, medB = 0.0, snB = 0.0;
+                int npix = rgb->width() * rgb->height();
+                MathUtils::estimateImageStats(rgb->r()->buffer()->data(), npix, medR, snR, 2000);
+                MathUtils::estimateImageStats(rgb->g()->buffer()->data(), npix, medG, snG, 2000);
+                MathUtils::estimateImageStats(rgb->b()->buffer()->data(), npix, medB, snB, 2000);
+                sn = (snR + snG + snB) / 3.0;
+            } else if (std::holds_alternative<GrayscaleImagePtr>(frame)) {
+                auto gray = std::get<GrayscaleImagePtr>(frame);
+                MathUtils::estimateImageStats(gray->buffer()->data(), gray->width() * gray->height(), med, sn, 2000);
+            }
+            noises[i] = sn;
+            batch->clearCache(idx);
+        }
+    }
+
+    std::string effectiveMode = weighting;
+    if (weighting == "snr" && !hasSnr) {
+        Logger::info("Stacking", "Frame SNR metadata unavailable; falling back to inverse-variance noise weighting.");
+        effectiveMode = "noise";
+    } else if (weighting == "fwhm" && !hasFwhm) {
+        Logger::info("Stacking", "Frame FWHM metadata unavailable; falling back to inverse-variance noise weighting.");
+        effectiveMode = "noise";
+    }
+
+    const double medSnr = medianPositive(snrs);
+    const double medFwhm = medianPositive(fwhms);
+    const double medNoise = medianPositive(noises);
+
+    for (int i = 0; i < n; ++i) {
+        double w = 1.0;
+        if (effectiveMode == "noise") {
+            if (noises[i] > 1e-6 && medNoise > 1e-6) {
+                double ratio = medNoise / noises[i];
+                w = ratio * ratio;
+            }
+        } else if (effectiveMode == "snr") {
+            if (snrs[i] > 0.0 && medSnr > 0.0) {
+                double ratio = snrs[i] / medSnr;
+                w = ratio * ratio;
+            }
+        } else if (effectiveMode == "fwhm") {
+            if (fwhms[i] > 0.0 && medFwhm > 0.0) {
+                double ratio = medFwhm / fwhms[i];
+                w = ratio * ratio;
+            }
+        } else if (effectiveMode == "psf_signal") {
+            double snrTerm = (snrs[i] > 0.0 && medSnr > 0.0) ? (snrs[i] / medSnr) : 1.0;
+            double fwhmTerm = (fwhms[i] > 0.0 && medFwhm > 0.0) ? (medFwhm / fwhms[i]) : 1.0;
+            double noiseTerm = (noises[i] > 1e-6 && medNoise > 1e-6) ? (medNoise / noises[i]) : 1.0;
+            w = snrTerm * fwhmTerm * fwhmTerm * noiseTerm * noiseTerm;
+        }
+        weights[i] = std::clamp(w, 0.05, 20.0);
+    }
+
+    double sumW = 0.0;
+    for (double w : weights) sumW += w;
+    if (sumW > 0.0) {
+        double scale = static_cast<double>(n) / sumW;
+        for (double& w : weights) w *= scale;
+    }
+
+    double minW = *std::min_element(weights.begin(), weights.end());
+    double maxW = *std::max_element(weights.begin(), weights.end());
+    Logger::info("Stacking", QString("Subframe quality weighting (%1): %2 frames, weight range [%3, %4]")
+                 .arg(QString::fromStdString(effectiveMode))
+                 .arg(n).arg(minW, 0, 'f', 3).arg(maxW, 0, 'f', 3));
+
+    return weights;
 }
 
 static ImageMetadata coalesceMetadata(ImageBatchPtr batch, const std::vector<int>& selectedIndices) {
@@ -461,6 +634,9 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
 
     bool useAdditive = config.count("scale_additive") ? (config.at("scale_additive") == "true") : false;
     bool useMultiplicative = config.count("scale_multiplicative") ? (config.at("scale_multiplicative") == "true") : false;
+    std::string weighting = config.count("weighting") ? config.at("weighting")
+                          : (config.count("weight_method") ? config.at("weight_method") : "none");
+    bool outputRejectionMaps = config.count("output_rejection_maps") ? (config.at("output_rejection_maps") == "true") : false;
 
     int threads = config.count("threads") ? std::stoi(config.at("threads")) : -1;
     if (threads <= 0) {
@@ -470,11 +646,13 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
         omp_set_num_threads(threads);
     }
 
-    Logger::header("Stacking", QString("Starting execution. Input batch: %1, output master: %2, method: %3, rejection: %4, mode: %5, additive scale: %6, multiplicative scale: %7, threads: %8")
+    Logger::header("Stacking", QString("Starting execution. Input batch: %1, output master: %2, method: %3, rejection: %4, weighting: %5, rejMaps: %6, mode: %7, additive scale: %8, multiplicative scale: %9, threads: %10")
                    .arg(QString::fromStdString(inputName))
                    .arg(QString::fromStdString(outputName))
                    .arg(QString::fromStdString(method))
                    .arg(QString::fromStdString(rejection))
+                   .arg(QString::fromStdString(weighting))
+                   .arg(outputRejectionMaps)
                    .arg(QString::fromStdString(mode))
                    .arg(useAdditive).arg(useMultiplicative).arg(threads));
 
@@ -602,6 +780,14 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
         }
     }
 
+    // -----------------------------------------------------------------------
+    // Subframe Quality Weighting
+    // -----------------------------------------------------------------------
+    std::vector<double> frameWeights;
+    if (weighting != "none" && !weighting.empty()) {
+        frameWeights = computeFrameWeights(batch, selectedIndices, weighting, isRGB);
+    }
+
     if (mode == "chunked") {
         std::string tempDir = TempDirectory::createTempDir("stacking");
         if (tempDir.empty()) {
@@ -635,6 +821,25 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
         int patchCount = 0;
 
         std::vector<FitsIO> threadFitsArray(omp_get_max_threads());
+
+        // Optional full-frame rejection map accumulators (chunked mode)
+        GrayscaleImagePtr rejLowGrayFull, rejHighGrayFull;
+        RGBImagePtr rejLowRgbFull, rejHighRgbFull;
+        if (outputRejectionMaps) {
+            if (isRGB) {
+                rejLowRgbFull = std::make_shared<RGBImage>(
+                    std::make_shared<GrayscaleImage>(width, height),
+                    std::make_shared<GrayscaleImage>(width, height),
+                    std::make_shared<GrayscaleImage>(width, height));
+                rejHighRgbFull = std::make_shared<RGBImage>(
+                    std::make_shared<GrayscaleImage>(width, height),
+                    std::make_shared<GrayscaleImage>(width, height),
+                    std::make_shared<GrayscaleImage>(width, height));
+            } else {
+                rejLowGrayFull = std::make_shared<GrayscaleImage>(width, height);
+                rejHighGrayFull = std::make_shared<GrayscaleImage>(width, height);
+            }
+        }
 
         for (int py = 0; py < numYPatches; ++py) {
             int yStart = py * patchSize;
@@ -716,9 +921,28 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
                         throw std::runtime_error(errorMsg);
                     }
 
-                    auto stackedR = stackChannels(rPatches, rWeightPatches, coeffAR, coeffBR, method, rejection, sigmaLow, sigmaHigh, quantileLow, quantileHigh, nullptr);
-                    auto stackedG = stackChannels(gPatches, gWeightPatches, coeffAG, coeffBG, method, rejection, sigmaLow, sigmaHigh, quantileLow, quantileHigh, nullptr);
-                    auto stackedB = stackChannels(bPatches, bWeightPatches, coeffAB, coeffBB, method, rejection, sigmaLow, sigmaHigh, quantileLow, quantileHigh, nullptr);
+                    GrayscaleImagePtr rejLowR, rejHighR, rejLowG, rejHighG, rejLowB, rejHighB;
+                    auto stackedR = stackChannels(rPatches, rWeightPatches, frameWeights, coeffAR, coeffBR, method, rejection, sigmaLow, sigmaHigh, quantileLow, quantileHigh, nullptr,
+                                                  outputRejectionMaps ? &rejLowR : nullptr, outputRejectionMaps ? &rejHighR : nullptr);
+                    auto stackedG = stackChannels(gPatches, gWeightPatches, frameWeights, coeffAG, coeffBG, method, rejection, sigmaLow, sigmaHigh, quantileLow, quantileHigh, nullptr,
+                                                  outputRejectionMaps ? &rejLowG : nullptr, outputRejectionMaps ? &rejHighG : nullptr);
+                    auto stackedB = stackChannels(bPatches, bWeightPatches, frameWeights, coeffAB, coeffBB, method, rejection, sigmaLow, sigmaHigh, quantileLow, quantileHigh, nullptr,
+                                                  outputRejectionMaps ? &rejLowB : nullptr, outputRejectionMaps ? &rejHighB : nullptr);
+
+                    if (outputRejectionMaps) {
+                        auto rLoBuf = rejLowRgbFull->r()->buffer();
+                        auto gLoBuf = rejLowRgbFull->g()->buffer();
+                        auto bLoBuf = rejLowRgbFull->b()->buffer();
+                        auto rHiBuf = rejHighRgbFull->r()->buffer();
+                        auto gHiBuf = rejHighRgbFull->g()->buffer();
+                        auto bHiBuf = rejHighRgbFull->b()->buffer();
+                        pastePatchBuffer(rejLowR->buffer(), rLoBuf, xStart, yStart);
+                        pastePatchBuffer(rejLowG->buffer(), gLoBuf, xStart, yStart);
+                        pastePatchBuffer(rejLowB->buffer(), bLoBuf, xStart, yStart);
+                        pastePatchBuffer(rejHighR->buffer(), rHiBuf, xStart, yStart);
+                        pastePatchBuffer(rejHighG->buffer(), gHiBuf, xStart, yStart);
+                        pastePatchBuffer(rejHighB->buffer(), bHiBuf, xStart, yStart);
+                    }
 
                     auto stackedRGBPatch = std::make_shared<RGBImage>(stackedR, stackedG, stackedB);
                     if (!fits.writeImagePatch(tempOutPath, stackedRGBPatch, xStart, yStart)) {
@@ -765,7 +989,15 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
                         throw std::runtime_error(errorMsg);
                     }
 
-                    auto stackedPatch = stackChannels(patches, weightPatches, coeffAG, coeffBG, method, rejection, sigmaLow, sigmaHigh, quantileLow, quantileHigh, nullptr);
+                    GrayscaleImagePtr rejLowPatch, rejHighPatch;
+                    auto stackedPatch = stackChannels(patches, weightPatches, frameWeights, coeffAG, coeffBG, method, rejection, sigmaLow, sigmaHigh, quantileLow, quantileHigh, nullptr,
+                                                      outputRejectionMaps ? &rejLowPatch : nullptr, outputRejectionMaps ? &rejHighPatch : nullptr);
+                    if (outputRejectionMaps) {
+                        auto loBuf = rejLowGrayFull->buffer();
+                        auto hiBuf = rejHighGrayFull->buffer();
+                        pastePatchBuffer(rejLowPatch->buffer(), loBuf, xStart, yStart);
+                        pastePatchBuffer(rejHighPatch->buffer(), hiBuf, xStart, yStart);
+                    }
                     if (!fits.writeImagePatch(tempOutPath, stackedPatch, xStart, yStart)) {
                         throw std::runtime_error("Failed to write stacked patch to " + tempOutPath);
                     }
@@ -785,6 +1017,21 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
             return arg;
         }, finalMaster);
         workspace.registerElement(outputName, elem, visible);
+        if (outputRejectionMaps) {
+            if (isRGB) {
+                rejLowRgbFull->setMetadata(coalesced);
+                rejHighRgbFull->setMetadata(coalesced);
+                workspace.registerElement(outputName + "_rejection_low", rejLowRgbFull, visible);
+                workspace.registerElement(outputName + "_rejection_high", rejHighRgbFull, visible);
+            } else {
+                rejLowGrayFull->setMetadata(coalesced);
+                rejHighGrayFull->setMetadata(coalesced);
+                workspace.registerElement(outputName + "_rejection_low", rejLowGrayFull, visible);
+                workspace.registerElement(outputName + "_rejection_high", rejHighGrayFull, visible);
+            }
+            Logger::info("Stacking", QString("Registered rejection maps: %1_rejection_low, %1_rejection_high")
+                         .arg(QString::fromStdString(outputName)));
+        }
         Logger::success("Stacking", QString("Finished chunked stacking of %1 frames in %2 ms. Registered output master: %3")
                         .arg(numSelected).arg(totalTimer.elapsed())
                         .arg(QString::fromStdString(outputName)));
@@ -830,16 +1077,28 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
                         }
                     }
 
-                    auto stackedR = stackChannels(rChannels, rWeightChannels, coeffAR, coeffBR, method, rejection, sigmaLow, sigmaHigh, quantileLow, quantileHigh,
-                                                  [progress](int p) { if (progress) progress(p / 3); });
-                    auto stackedG = stackChannels(gChannels, gWeightChannels, coeffAG, coeffBG, method, rejection, sigmaLow, sigmaHigh, quantileLow, quantileHigh,
-                                                  [progress](int p) { if (progress) progress(33 + p / 3); });
-                    auto stackedB = stackChannels(bChannels, bWeightChannels, coeffAB, coeffBB, method, rejection, sigmaLow, sigmaHigh, quantileLow, quantileHigh,
-                                                  [progress](int p) { if (progress) progress(66 + p / 3); });
+                    GrayscaleImagePtr rejLowR, rejHighR, rejLowG, rejHighG, rejLowB, rejHighB;
+                    auto stackedR = stackChannels(rChannels, rWeightChannels, frameWeights, coeffAR, coeffBR, method, rejection, sigmaLow, sigmaHigh, quantileLow, quantileHigh,
+                                                  [progress](int p) { if (progress) progress(p / 3); },
+                                                  outputRejectionMaps ? &rejLowR : nullptr, outputRejectionMaps ? &rejHighR : nullptr);
+                    auto stackedG = stackChannels(gChannels, gWeightChannels, frameWeights, coeffAG, coeffBG, method, rejection, sigmaLow, sigmaHigh, quantileLow, quantileHigh,
+                                                  [progress](int p) { if (progress) progress(33 + p / 3); },
+                                                  outputRejectionMaps ? &rejLowG : nullptr, outputRejectionMaps ? &rejHighG : nullptr);
+                    auto stackedB = stackChannels(bChannels, bWeightChannels, frameWeights, coeffAB, coeffBB, method, rejection, sigmaLow, sigmaHigh, quantileLow, quantileHigh,
+                                                  [progress](int p) { if (progress) progress(66 + p / 3); },
+                                                  outputRejectionMaps ? &rejLowB : nullptr, outputRejectionMaps ? &rejHighB : nullptr);
 
                     auto stackedRGB = std::make_shared<RGBImage>(stackedR, stackedG, stackedB);
                     stackedRGB->setMetadata(coalesced);
                     workspace.registerElement(outputName, stackedRGB, visible);
+                    if (outputRejectionMaps) {
+                        auto rejLowRGB = std::make_shared<RGBImage>(rejLowR, rejLowG, rejLowB);
+                        auto rejHighRGB = std::make_shared<RGBImage>(rejHighR, rejHighG, rejHighB);
+                        rejLowRGB->setMetadata(coalesced);
+                        rejHighRGB->setMetadata(coalesced);
+                        workspace.registerElement(outputName + "_rejection_low", rejLowRGB, visible);
+                        workspace.registerElement(outputName + "_rejection_high", rejHighRGB, visible);
+                    }
         } else {
             std::vector<GrayscaleImagePtr> channels;
             channels.reserve(numSelected);
@@ -867,9 +1126,17 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
                 channels.push_back(std::get<GrayscaleImagePtr>(frame));
             }
 
-            auto stackedGray = stackChannels(channels, weightChannels, coeffAG, coeffBG, method, rejection, sigmaLow, sigmaHigh, quantileLow, quantileHigh, progress);
+            GrayscaleImagePtr rejLowGray, rejHighGray;
+            auto stackedGray = stackChannels(channels, weightChannels, frameWeights, coeffAG, coeffBG, method, rejection, sigmaLow, sigmaHigh, quantileLow, quantileHigh, progress,
+                                             outputRejectionMaps ? &rejLowGray : nullptr, outputRejectionMaps ? &rejHighGray : nullptr);
             stackedGray->setMetadata(coalesced);
             workspace.registerElement(outputName, stackedGray, visible);
+            if (outputRejectionMaps) {
+                rejLowGray->setMetadata(coalesced);
+                rejHighGray->setMetadata(coalesced);
+                workspace.registerElement(outputName + "_rejection_low", rejLowGray, visible);
+                workspace.registerElement(outputName + "_rejection_high", rejHighGray, visible);
+            }
         }
         Logger::success("Stacking", QString("Finished RAM stacking of %1 frames in %2 ms. Registered output master: %3")
                         .arg(numSelected).arg(totalTimer.elapsed())

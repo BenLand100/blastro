@@ -100,13 +100,18 @@ For Gaia DR3 queries (`ColorCalibrationAlgorithm::fetchCatalogStars`), `SirilCat
 
 ---
 
-## 7. Drizzle Pixel Rejection, Parameter Schemas & Core Auto Helpers
+## 7. Drizzle Pixel Rejection, Quality Weighting, Rejection Maps & Parameter Schemas
 
 - **Drizzle-Weighted Pixel Rejection (`StackingAlgorithm`)**:
   - `quantile` rejection sorts `(value, weight)` pairs together so drizzle weights remain strictly aligned with surviving samples.
   - `winsorized_sigma` performs iterative Huber $1.5\sigma$ Winsorization (with consistency factor `1.134`) solely to estimate a robust median and scale, then **rejects** original outlier pixels outside `[center - sigma_low * sigma, center + sigma_high * sigma]` while keeping drizzle weights aligned.
+- **Subframe Quality Weighting (`StackingAlgorithm::computeFrameWeights`)**:
+  - Supports `weighting=none|psf_signal|snr|fwhm|noise` (mean-normalized per-frame weights clamped to `[0.05, 20.0]`), multiplying directly with per-pixel drizzle coverage weights during `average` integration while leaving additive/multiplicative normalization unchanged.
+  - Falls back automatically to inverse-variance `noise` weighting (`1 / Sn^2`) when star SNR or FWHM metadata is not populated.
+- **Rejection Map Outputs (`output_rejection_maps=true`)**:
+  - Tracks per-pixel low and high rejected frame fractions (`rejectedCount / validFrameCount`) in both RAM and 2D chunked stacking modes (Grayscale and RGB) and registers `<output_name>_rejection_low` and `<output_name>_rejection_high` in the workspace.
 - **Formal Parameter Schema (`core/ParameterSchema.h` & `Algorithm::schemaForName`)**:
-  - All 14 built-in algorithms (including `RcAstro`/`CliPlugin`, `StarNet`, and `GraXpert`) expose typed `ParameterDef` metadata (type, default value, numeric bounds or enum choices, description, and `presettable` flag to strip transient workspace I/O bindings like `input_name`/`output_name`/`target`).
+  - All 16 built-in algorithms (including `SCNR`, `ChannelOperations`, `RcAstro`/`CliPlugin`, `StarNet`, and `GraXpert`) expose typed `ParameterDef` metadata (type, default value, numeric bounds or enum choices, description, and `presettable` flag to strip transient workspace I/O bindings like `input_name`/`output_name`/`target`).
   - `Algorithm::createByName()` and `Algorithm::validateConfig()` provide a single canonical dispatch and validation path shared by `AlgorithmWorker`, `PresetRegistry`, and `WorkflowRunner`.
 - **Headless Automated Helpers**:
   - `StretchingAlgorithm::computeAutoStretchParams()` / `computeAutoStretchParamsRGB()` power `StretchingAlgorithmWrapper` (`mode=autostretch`, `level=0|1|2`, `linked=true|false`) headlessly without requiring `ImageView` or `StretchingDialog`, using `1e-6` MTF `med`/`mp` clamps so deep linear stacks accurately reach their target sky median (`0.0625`, `0.125`, `0.25`).
@@ -128,7 +133,14 @@ When a Master Dark is provided and `cosmetic_correction=true` (default), `Calibr
 
 - **Background Extraction (`BackgroundExtractor` & `BackgroundExtractionAlgorithm`)**:
   - Supports 2D **Polynomial** fitting (configurable order, Huber IRLS with Cholesky solve) and **RBF / Thin-Plate Spline** (`r^2 log r^2` LUT-accelerated with configurable `rbf_smoothing`).
+  - Supports both **Subtraction** (`correction_mode=Subtraction`, additive sky gradient removal with additive median normalization) and **Division** (`correction_mode=Division`, multiplicative vignetting/flat-field correction with positive-floor safety and multiplicative median normalization).
   - Automatic grid sample placement (`generateGridPoints`) rejects stars and high-structure cells via deviation/structure thresholds; interactive manual control points are stored on `ImageBuffer`.
+- **Subtractive Chromatic Noise Reduction (`SCNRAlgorithm`)**:
+  - Suppresses Green (default), Red, or Blue chromatic noise via `average_neutral`, `maximum_neutral`, `minimum_neutral`, `maximum_mask`, and `additive_mask` protection methods with configurable `amount` (`0..1`) and optional Rec.709 `preserve_lightness`.
+- **Channel Split, LRGB Combine & Narrowband Mixer (`ChannelOperationsAlgorithm`)**:
+  - `split_rgb` extracts `R`, `G`, `B` (and optional Rec.709 `L`) grayscale images; `split_cfa` splits raw Bayer CFA (`RGGB`/`BGGR`/`GRBG`/`GBRG`) into 4 half-resolution `R`, `G1`, `G2`, `B` planes.
+  - `combine_lrgb` combines grayscale `R`, `G`, `B`, and optional `L` channels with per-channel multipliers, luminance blending, saturation control, and optional Rousseeuw-Sn `linear_fit` channel matching.
+  - `palette_mix` composes narrowband `SII`/`Ha`/`OIII` channels using `sho`, `hoo`, `hos`, `ohs`, dynamic non-linear `foraxx`, or a custom 3×3 row-normalized matrix with optional luminance injection and live preview.
 - **Constellation Matching (`ConstellationMatcher`)**:
   - Builds k-nearest-neighbor triangle descriptors (`kNearest=7`) and matches candidate star constellations with RANSAC to solve similarity or 6-parameter affine transforms robustly across meridian flips and outliers.
 - **Image Operations (`ImageOperations`)**:

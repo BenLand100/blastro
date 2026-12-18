@@ -50,6 +50,8 @@
 #include "ui/AlgorithmDialog.h"
 #include "ui/PlatesolveDialog.h"
 #include "ui/ColorCalibrationDialog.h"
+#include "ui/SCNRDialog.h"
+#include "ui/ChannelOperationsDialog.h"
 #include "ui/HistoryDialog.h"
 #include "ui/WorkflowDialog.h"
 #include "ui/RcAstroDialog.h"
@@ -290,6 +292,8 @@ MainWindow::MainWindow(QWidget* parent)
     m_ppwDlg         = new PreprocessingWizardDialog(m_workspace, this);
     m_platesolveDlg  = new PlatesolveDialog(m_workspace, this);
     m_colorCalibDlg  = new ColorCalibrationDialog(m_workspace, this);
+    m_scnrDlg        = new SCNRDialog(m_workspace, this);
+    m_channelOpsDlg  = new ChannelOperationsDialog(m_workspace, this);
     m_historyDlg     = new HistoryDialog(this);
     m_workflowDlg    = new WorkflowDialog(m_workspace, this);
 
@@ -346,7 +350,8 @@ MainWindow::MainWindow(QWidget* parent)
     for (AlgorithmDialog* dlg : std::initializer_list<AlgorithmDialog*>{
              m_stretchingDlg, m_bgeDlg, m_stackingDlg, m_registerDlg,
              m_starFindingDlg, m_alignDlg, m_debayerDlg, m_calibrationDlg,
-             m_pixelMathDlg, m_platesolveDlg, m_colorCalibDlg}) {
+             m_pixelMathDlg, m_platesolveDlg, m_colorCalibDlg,
+             m_scnrDlg, m_channelOpsDlg}) {
         if (dlg) dlg->installPresetBar();
     }
     if (m_ppwDlg) {
@@ -375,6 +380,8 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_pixelMathDlg,    &PixelMathDialog::algorithmExecuted,           this, &MainWindow::executeAlgorithmSlot);
     connect(m_platesolveDlg,   &PlatesolveDialog::algorithmExecuted,          this, &MainWindow::executeAlgorithmSlot);
     connect(m_colorCalibDlg,   &ColorCalibrationDialog::algorithmExecuted,   this, &MainWindow::executeAlgorithmSlot);
+    connect(m_scnrDlg,         &SCNRDialog::algorithmExecuted,                this, &MainWindow::executeAlgorithmSlot);
+    connect(m_channelOpsDlg,   &ChannelOperationsDialog::algorithmExecuted,   this, &MainWindow::executeAlgorithmSlot);
 
     // Add them to MDI area and hide them initially
     m_stretchingSub  = m_workspaceArea->addSubWindow(m_stretchingDlg);  m_stretchingSub->hide();
@@ -389,6 +396,8 @@ MainWindow::MainWindow(QWidget* parent)
     m_ppwSub         = m_workspaceArea->addSubWindow(m_ppwDlg);         m_ppwSub->hide();
     m_platesolveSub  = m_workspaceArea->addSubWindow(m_platesolveDlg);  m_platesolveSub->hide();
     m_colorCalibSub  = m_workspaceArea->addSubWindow(m_colorCalibDlg);  m_colorCalibSub->hide();
+    m_scnrSub        = m_workspaceArea->addSubWindow(m_scnrDlg);        m_scnrSub->hide();
+    m_channelOpsSub  = m_workspaceArea->addSubWindow(m_channelOpsDlg);  m_channelOpsSub->hide();
 
     // Disable WA_DeleteOnClose to keep dialog widgets alive on close
     m_stretchingSub->setAttribute(Qt::WA_DeleteOnClose, false);
@@ -403,6 +412,8 @@ MainWindow::MainWindow(QWidget* parent)
     m_ppwSub->setAttribute(Qt::WA_DeleteOnClose, false);
     m_platesolveSub->setAttribute(Qt::WA_DeleteOnClose, false);
     m_colorCalibSub->setAttribute(Qt::WA_DeleteOnClose, false);
+    m_scnrSub->setAttribute(Qt::WA_DeleteOnClose, false);
+    m_channelOpsSub->setAttribute(Qt::WA_DeleteOnClose, false);
 }
 
 void MainWindow::createMenus() {
@@ -599,6 +610,14 @@ void MainWindow::createMenus() {
     connect(m_colorCalibAct, &QAction::triggered, this, &MainWindow::onOpenColorCalibration);
     m_algoMenu->addAction(m_colorCalibAct);
 
+    m_scnrAct = new QAction("SC&NR (Chromatic Noise Reduction)", this);
+    connect(m_scnrAct, &QAction::triggered, this, &MainWindow::onOpenSCNR);
+    m_algoMenu->addAction(m_scnrAct);
+
+    m_channelOpsAct = new QAction("Channel S&plit && Combine", this);
+    connect(m_channelOpsAct, &QAction::triggered, this, &MainWindow::onOpenChannelOperations);
+    m_algoMenu->addAction(m_channelOpsAct);
+
     m_stretchAct = new QAction("&Stretching", this);
     connect(m_stretchAct, &QAction::triggered, this, &MainWindow::onOpenGhs);
     m_algoMenu->addAction(m_stretchAct);
@@ -758,6 +777,22 @@ void MainWindow::onOpenColorCalibration() {
     m_colorCalibSub->show();
     m_colorCalibSub->raise();
     m_workspaceArea->setActiveSubWindow(m_colorCalibSub);
+}
+
+void MainWindow::onOpenSCNR() {
+    m_scnrDlg->refreshWorkspaceElements();
+    m_scnrDlg->show();
+    m_scnrSub->show();
+    m_scnrSub->raise();
+    m_workspaceArea->setActiveSubWindow(m_scnrSub);
+}
+
+void MainWindow::onOpenChannelOperations() {
+    m_channelOpsDlg->refreshWorkspaceElements();
+    m_channelOpsDlg->show();
+    m_channelOpsSub->show();
+    m_channelOpsSub->raise();
+    m_workspaceArea->setActiveSubWindow(m_channelOpsSub);
 }
 
 void MainWindow::onOpenPpw() {
@@ -1105,6 +1140,8 @@ UIDialogSet MainWindow::buildDialogSet() const {
     ds.ppw         = m_ppwDlg;
     ds.platesolve  = m_platesolveDlg;
     ds.colorCalib  = m_colorCalibDlg;
+    ds.scnr        = m_scnrDlg;
+    ds.channelOps  = m_channelOpsDlg;
     ds.logWindow   = LogWindow::instance();
     return ds;
 }
