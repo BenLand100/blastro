@@ -2,13 +2,13 @@
   "name": "2026-11-10 Sh2-190 Heart Nebula OSC CFA Sparse Drizzle + SPCC Workflow",
   "mode": "osc",
   "input_dirs": [
-    "/home/benland100/Desktop/astro/2026-11-10_Sh2-190_Heart_Nebula/Light"
+    "../reference/sh2_190_osc/Light"
   ],
   "input_files": [
-    "/home/benland100/Desktop/astro/2026-11-10_Sh2-190_Heart_Nebula/dark_master.fit",
-    "/home/benland100/Desktop/astro/2026-11-10_Sh2-190_Heart_Nebula/flat_master.fit"
+    "../reference/sh2_190_osc/dark_master.fit",
+    "../reference/sh2_190_osc/flat_master.fit"
   ],
-  "output_dir": "/home/benland100/Desktop/astro/2026-11-10_Sh2-190_Heart_Nebula",
+  "output_dir": "../reference/output/sh2_190_osc_drizzle",
   "process_dir": "{workdir}/process",
   "ppw": {
     "out_prefix": "blastro_sh2_190_drizzle",

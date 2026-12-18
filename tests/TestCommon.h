@@ -26,6 +26,7 @@
 #include <QJsonObject>
 #include <QString>
 #include "core/Preferences.h"
+#include "core/TempDirectory.h"
 #include <CCfits/CCfits>
 #include <valarray>
 #include <iostream>
@@ -221,11 +222,13 @@ using blastro_test::createDummyFitsWithHeader;
         blastro_test::g_currentLogBuffer = &buffer; \
         try { \
             testFunc(); \
+            blastro::TempDirectory::cleanup(); \
             std::cout.rdbuf(oldOut); \
             std::cerr.rdbuf(oldErr); \
             blastro_test::g_currentLogBuffer = nullptr; \
             std::cout << " PASSED" << std::endl; \
         } catch (const std::exception& e) { \
+            blastro::TempDirectory::cleanup(); \
             std::cout.rdbuf(oldOut); \
             std::cerr.rdbuf(oldErr); \
             blastro_test::g_currentLogBuffer = nullptr; \
@@ -235,6 +238,7 @@ using blastro_test::createDummyFitsWithHeader;
             std::cerr << "Exception: " << e.what() << std::endl; \
             std::exit(1); \
         } catch (...) { \
+            blastro::TempDirectory::cleanup(); \
             std::cout.rdbuf(oldOut); \
             std::cerr.rdbuf(oldErr); \
             blastro_test::g_currentLogBuffer = nullptr; \

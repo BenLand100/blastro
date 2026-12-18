@@ -61,19 +61,20 @@ Downloads, verifies (MD5), and extracts the open-source **Siril Gaia DR3** HEALP
 
 ```bash
 # Preview file counts and download sizes without downloading
-./tools/download_siril_data.py --dest /mnt/raid/media/astro/SirilData --dry-run
+./tools/download_siril_data.py --dest /path/to/SirilData --dry-run
 
 # Download all datasets, decompress .dat.bz2 to .dat, and update BLastro preferences
-./tools/download_siril_data.py --dest /mnt/raid/media/astro/SirilData --jobs 4 --write-config
+./tools/download_siril_data.py --dest /path/to/SirilData --jobs 4 --write-config
 
 # Download only the SPCC sensor/filter JSON database and astrometry catalog
-./tools/download_siril_data.py --dest /mnt/raid/media/astro/SirilData --components spcc-database astrometry --write-config
+./tools/download_siril_data.py --dest /path/to/SirilData --components spcc-database astrometry --write-config
 
 # Keep .dat.bz2 archives compressed instead of extracting
-./tools/download_siril_data.py --dest /mnt/raid/media/astro/SirilData --keep-compressed
+./tools/download_siril_data.py --dest /path/to/SirilData --keep-compressed
 
-# Only write catalog paths into ~/.config/BLastro/BLastro.conf without downloading
-./tools/download_siril_data.py --dest /mnt/raid/media/astro/SirilData --write-config-only
+# Only write catalog paths into ~/.config/BLastro/BLastro.conf (or a custom --config-file) without downloading
+./tools/download_siril_data.py --dest /path/to/SirilData --write-config-only
+./tools/download_siril_data.py --dest /path/to/SirilData --write-config-only --config-file /path/to/BLastro.conf
 ```
 
 ---
@@ -85,7 +86,7 @@ Inspects Siril HEALpixel binary catalog files (`.dat`) — printing header metad
 ### Usage
 
 ```bash
-./tools/siril_catalog_inspect.py /mnt/raid/media/astro/SirilData/spcc_catalog/siril_cat1_healpix8_xpsamp_0.dat --samples 5
+./tools/siril_catalog_inspect.py /path/to/SirilData/spcc_catalog/siril_cat1_healpix8_xpsamp_0.dat --samples 5
 ```
 
 ---
@@ -98,9 +99,9 @@ Inspects a local **Siril SPCC equipment database** (`free-astro/siril-spcc-datab
 
 ```bash
 # Category summary
-./tools/siril_spcc_inspect.py /mnt/raid/media/astro/SirilData/spcc_database --summary
+./tools/siril_spcc_inspect.py /path/to/SirilData/spcc_database --summary
 
 # List all OSC sensors or search for a specific chip/filter
-./tools/siril_spcc_inspect.py /mnt/raid/media/astro/SirilData/spcc_database --list osc_sensors
-./tools/siril_spcc_inspect.py /mnt/raid/media/astro/SirilData/spcc_database --search IMX571
+./tools/siril_spcc_inspect.py /path/to/SirilData/spcc_database --list osc_sensors
+./tools/siril_spcc_inspect.py /path/to/SirilData/spcc_database --search IMX571
 ```

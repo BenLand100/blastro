@@ -47,6 +47,7 @@ install_manifest.txt
 # Image and Data Files
 *.fits
 *.fit
+*.xisf
 *.lst
 *.jpg
 *.jpeg
@@ -63,4 +64,5 @@ install_manifest.txt
 
 test_project/
 process/
+tests/reference/output/
 tests/test_config.local.json

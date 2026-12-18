@@ -30,7 +30,7 @@ BLastro distinguishes strictly between persistent and transient subwindows:
   ```
 
 ### Transient Subwindows (`WA_DeleteOnClose = true`)
-- **Applies to**: `WorkspaceImageWindow`, `PreferencesWindow`.
+- **Applies to**: `WorkspaceImageWindow`, `PreferencesWindow`, `PCCResultsWindow`.
 - **Behavior**: Instantiated fresh on each open request and destroyed on close.
 
 ---
@@ -101,4 +101,10 @@ All algorithm dialogs follow these sizing rules:
 - Failed in-place algorithm executions and failed PCL module executions call `rollbackUndoState(true)` and re-sync `WorkspaceRegistry`, preventing partial buffer corruption or bogus undo/history entries.
 - **`HistoryDialog` (`Image -> History...`, `Ctrl+H`)**: Tracks the active `WorkspaceImageWindow`, supports double-click multi-step undo/redo jumping within snapshot range, displays recorded parameters, and compiles checked operations into `WorkflowDialog` or `.blworkflow.json`.
 - **`WorkflowDialog` (`Automation -> Workflow Builder & Runner...`)**: Reorders/edits recorded steps and executes them via `WorkflowRunner` across a single workspace image, multiple workspace images, a workspace `ImageBatch`, or a list/folder of files on disk. Kept enabled during `setProcessingState(true)` so users can click **Cancel**.
+- **Specialized Dialogs & Widgets**:
+  - `ExportImageDialog`: Multi-format export UI (TIFF/PNG/JPEG/XISF/BMP) with optional bake-current-display-stretch.
+  - `BatchFilterDialog` & `StatsPlotWidget`: Interactive metric-range scatter filtering for `ImageBatch` and PPW frame selection.
+  - `BatchImageWidget`: Batch frame navigation and inclusion controls embedded in `WorkspaceImageWindow`.
+  - `HistogramBaseWidget` (`HtWidget`, `GhsWidget`, `CurvesWidget`): Interactive histogram and spline stretch widgets used inside `StretchingDialog`.
+  - `PCCResultsWindow`: Transient diagnostic window plotting R/G and B/G photometric regressions and SPCC system spectral response curves.
 

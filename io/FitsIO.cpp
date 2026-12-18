@@ -740,11 +740,11 @@ ImageBatchPtr FitsIO::readBatch(const std::vector<std::string>& filepaths) {
 
                         auto grayImg = std::make_shared<GrayscaleImage>(width, height);
                         auto buffer = grayImg->buffer();
+                        float* dst = buffer->data();
                         float scale = determineScaleFactor(imageInner.bitpix(), plane);
-                        for (int y = 0; y < height; ++y) {
-                            for (int x = 0; x < width; ++x) {
-                                buffer->setPixel(x, y, plane[y * width + x] / scale);
-                            }
+                        const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
+                        for (size_t i = 0; i < pixelCount; ++i) {
+                            dst[i] = plane[i] / scale;
                         }
                         return grayImg;
                     } catch (CCfits::FitsException& ex) {
@@ -1194,11 +1194,11 @@ ImageVariant FitsIO::readImagePatch(const std::string& filepath, int xStart, int
 
                 auto grayImg = std::make_shared<GrayscaleImage>(patchW, patchH);
                 auto buffer = grayImg->buffer();
+                float* dst = buffer->data();
                 float scale = determineScaleFactor(image.bitpix(), contents);
-                for (int y = 0; y < patchH; ++y) {
-                    for (int x = 0; x < patchW; ++x) {
-                        buffer->setPixel(x, y, contents[y * patchW + x] / scale);
-                    }
+                const size_t pixelCount = static_cast<size_t>(patchW) * static_cast<size_t>(patchH);
+                for (size_t i = 0; i < pixelCount; ++i) {
+                    dst[i] = contents[i] / scale;
                 }
                 return grayImg;
             }

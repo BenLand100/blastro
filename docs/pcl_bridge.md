@@ -37,11 +37,11 @@ Console text emitted by PCL modules containing ANSI control codes (color and tex
 
 - **XML Feed Manifests**: Queries PixInsight-compatible repository feeds (e.g. DeepSNR or RC-Astro) natively via `Qt6::Network` (`QNetworkAccessManager`), downloading and parsing `updates.xri` XML manifests.
 - **Platform Constraints**: Dynamically matches updates against the host OS (Linux, macOS, Windows) and CPU architecture (`QSysInfo::currentCpuArchitecture()`).
-- **Local Extraction**: Securely extracts installed packages into structured local directories under `plugins/`:
-  - Shared library modules (`.so` / `.dll`) -> `plugins/bin/`
-  - Auxiliary runtime libraries (TensorFlow) -> `plugins/lib/`
-  - Neural network models (`.pb` files) -> `plugins/library/`
-- **Library Preloading**: Scans `plugins/lib/` on startup to preload auxiliary libraries before loading dependent PCL modules.
+- **Local Extraction**: Securely extracts installed packages into structured directories under `AppConfigLocation` (default `~/.config/BLastro/plugins/` on Linux, configurable in **File -> Preferences -> PCL**):
+  - Shared library modules (`.so` / `.dll`) -> `<plugins>/bin/`
+  - Auxiliary runtime libraries (TensorFlow) -> `<plugins>/lib/`
+  - Neural network models (`.pb` files) -> `<plugins>/library/`
+- **Library Preloading**: Scans `<plugins>/lib/` on startup to preload auxiliary libraries before loading dependent PCL modules.
 
 ---
 

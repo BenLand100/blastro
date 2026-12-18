@@ -30,13 +30,23 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 
-#include <cassert>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <random>
 #include <string>
 #include <vector>
+
+// Always-active assertion (not stripped in Release / NDEBUG builds)
+#undef assert
+#define assert(expr) \
+    do { \
+        if (!(expr)) { \
+            std::cerr << "Assertion failed: " << #expr << " at " << __FILE__ << ":" << __LINE__ << std::endl; \
+            std::exit(1); \
+        } \
+    } while (0)
 
 using namespace blastro;
 
@@ -631,6 +641,53 @@ int main(int argc, char** argv) {
             assert(loaded->metadata().operationHistory.entries()[1].name == "crop");
             assert(loaded->metadata().operationHistory.entries()[2].name == "Stretching");
         }
+        std::cout << "PASSED" << std::endl;
+    }
+
+    // -------------------------------------------------------------------------
+    // Scenario 5: CLI flags (-i, --run-algo, --opts, --process-dir, --clean-cache)
+    // -------------------------------------------------------------------------
+    {
+        std::cout << "  [5/5] Running CLI flags (-i, --run-algo, --opts, --process-dir, --clean-cache)..." << std::flush;
+        QString cliDir = QString::fromStdString((tmpRoot / "cli_flags").string());
+        QString procDir = QDir(cliDir).filePath("proc");
+        QDir().mkpath(QDir(procDir).filePath("cache"));
+        // Seed a dummy cache file to verify --clean-cache removes it
+        QString dummyCacheFile = QDir(procDir).filePath("cache/dummy.txt");
+        {
+            QFile f(dummyCacheFile);
+            assert(f.open(QIODevice::WriteOnly));
+            f.write("stale");
+        }
+        assert(QFile::exists(dummyCacheFile));
+
+        auto img = std::make_shared<GrayscaleImage>(32, 32);
+        std::fill_n(img->buffer()->data(), 32 * 32, 0.25f);
+        QString inFits = QDir(cliDir).filePath("cli_in.fits");
+        FitsIO fits;
+        assert(fits.writeImage(inFits.toStdString(), img));
+
+        QProcess proc;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("QT_QPA_PLATFORM", "offscreen");
+        proc.setProcessEnvironment(env);
+        proc.setProcessChannelMode(QProcess::MergedChannels);
+        proc.start(blastroBin, QStringList{
+            "--no-restore",
+            "--process-dir", procDir,
+            "--clean-cache",
+            "-i", inFits,
+            "--run-algo", "PixelMath",
+            "--opts", "color_space=Grayscale,expr_k=Image1*2,output_name=cli_out",
+            "--exit"
+        });
+        assert(proc.waitForStarted(10000));
+        bool ok = proc.waitForFinished(60000);
+        if (!ok || proc.exitCode() != 0) {
+            std::cerr << "CLI flags test output:\n" << proc.readAllStandardOutput().toStdString() << std::endl;
+        }
+        assert(ok && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0);
+        assert(!QFile::exists(dummyCacheFile) && "--clean-cache should have removed cache directory");
         std::cout << "PASSED" << std::endl;
     }
 

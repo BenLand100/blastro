@@ -2,16 +2,14 @@
   "name": "2026-12-11 Sh2-261 Mono Drizzle Workflow",
   "mode": "mono",
   "input_dirs": [
-    "/home/benland100/Desktop/astro/2026-12-11_Sh2-261/Light",
-    "/home/benland100/Desktop/astro/2026-12-11_Sh2-261/Flat"
+    "../reference/sh2_261_mono/Light",
+    "../reference/sh2_261_mono/Flat"
   ],
   "input_files": [
-    "/home/benland100/Desktop/astro/2026-12-11_Sh2-261/masters/masterDark_BIN-1_6248x4176_EXPOSURE-0.10s.xisf",
-    "/home/benland100/Desktop/astro/2026-12-11_Sh2-261/masters/masterDark_BIN-1_6248x4176_EXPOSURE-0.20s.xisf",
-    "/home/benland100/Desktop/astro/2026-12-11_Sh2-261/masters/masterDark_BIN-1_6248x4176_EXPOSURE-0.40s.xisf",
-    "/home/benland100/Desktop/astro/2026-12-11_Sh2-261/masters/masterDark_BIN-1_6248x4176_EXPOSURE-0.80s.xisf"
+    "../reference/sh2_261_mono/masters/masterDark_BIN-1_1024x1024_EXPOSURE-0.20s.xisf",
+    "../reference/sh2_261_mono/masters/masterDark_BIN-1_1024x1024_EXPOSURE-0.80s.xisf"
   ],
-  "output_dir": "/home/benland100/Desktop/astro/2026-12-11_Sh2-261",
+  "output_dir": "../reference/output/sh2_261_mono_drizzle",
   "process_dir": "{workdir}/process",
   "ppw": {
     "out_prefix": "blastro_sh2_261_drizzle",

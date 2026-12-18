@@ -23,6 +23,7 @@
 #include "algorithms/ConstellationMatcher.h"
 #include "algorithms/StackingAlgorithm.h"
 #include "algorithms/CalibrationAlgorithm.h"
+#include "algorithms/DebayerAlgorithm.h"
 #include "algorithms/RegisterAlgorithm.h"
 #include "algorithms/StarFindingAlgorithm.h"
 #include "algorithms/AlignAlgorithm.h"
@@ -752,6 +753,150 @@ void testDarkCosmeticCorrection() {
     std::cout << "[+] Dark Cosmetic Correction Test PASSED." << std::endl << std::endl;
 }
 
+void testDebayerModesAndPatterns() {
+    std::cout << "Running Debayer Modes & Patterns Test..." << std::endl;
+
+    const int W = 32, H = 32;
+    const float valR = 0.8f, valG1 = 0.4f, valG2 = 0.5f, valB = 0.2f;
+
+    auto makeCFA = [&](const std::string& pat) {
+        auto img = std::make_shared<GrayscaleImage>(W, H);
+        float* d = img->buffer()->data();
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                char c = pat[(y % 2) * 2 + (x % 2)];
+                if (c == 'R') d[y * W + x] = valR;
+                else if (c == 'B') d[y * W + x] = valB;
+                else d[y * W + x] = ((y % 2 == 0) ? valG1 : valG2);
+            }
+        }
+        return img;
+    };
+
+    DebayerAlgorithm debayer;
+    for (const char* patStr : {"RGGB", "BGGR", "GBRG", "GRBG"}) {
+        std::string pat(patStr);
+        WorkspaceRegistry ws;
+        ws.registerElement("raw", makeCFA(pat));
+
+        // 1. Bilinear full-res
+        debayer.execute(ws, {{"input_name", "raw"}, {"output_name", "bilin"}, {"pattern", pat}, {"method", "bilinear"}, {"green_equalize", "false"}});
+        auto bilin = std::get<RGBImagePtr>(ws.getElement("bilin"));
+        assert(bilin->width() == W && bilin->height() == H);
+        // Interior pixel should recover exact R, B, and ~mean(G1,G2)
+        assert(approxEqual(bilin->r()->buffer()->pixel(16, 16), valR, 1e-3));
+        assert(approxEqual(bilin->b()->buffer()->pixel(16, 16), valB, 1e-3));
+        assert(approxEqual(bilin->g()->buffer()->pixel(16, 16), 0.5 * (valG1 + valG2), 0.06));
+
+        // 2. Superpixel half-res
+        debayer.execute(ws, {{"input_name", "raw"}, {"output_name", "super"}, {"pattern", pat}, {"method", "superpixel"}, {"green_equalize", "true"}});
+        auto super = std::get<RGBImagePtr>(ws.getElement("super"));
+        assert(super->width() == W / 2 && super->height() == H / 2);
+        assert(approxEqual(super->r()->buffer()->pixel(8, 8), valR, 1e-3));
+        assert(approxEqual(super->b()->buffer()->pixel(8, 8), valB, 1e-3));
+        assert(approxEqual(super->g()->buffer()->pixel(8, 8), 0.5 * (valG1 + valG2), 1e-3));
+
+        // 3. Sparse full-res (unpopulated photosites must be NaN)
+        debayer.execute(ws, {{"input_name", "raw"}, {"output_name", "sparse"}, {"pattern", pat}, {"method", "sparse"}, {"green_equalize", "false"}});
+        auto sparse = std::get<RGBImagePtr>(ws.getElement("sparse"));
+        assert(sparse->width() == W && sparse->height() == H);
+        int validR = 0, nanR = 0, validG = 0, validB = 0;
+        const float* rD = sparse->r()->buffer()->data();
+        const float* gD = sparse->g()->buffer()->data();
+        const float* bD = sparse->b()->buffer()->data();
+        for (int i = 0; i < W * H; ++i) {
+            if (std::isnan(rD[i])) nanR++; else { validR++; assert(approxEqual(rD[i], valR, 1e-5)); }
+            if (!std::isnan(gD[i])) validG++;
+            if (!std::isnan(bD[i])) { validB++; assert(approxEqual(bD[i], valB, 1e-5)); }
+        }
+        assert(validR == (W * H) / 4 && nanR == 3 * (W * H) / 4);
+        assert(validG == (W * H) / 2 && validB == (W * H) / 4);
+    }
+
+    std::cout << "[+] Debayer Modes & Patterns Test PASSED." << std::endl << std::endl;
+}
+
+void testStackingMethodsAndNormalization() {
+    std::cout << "Running Stacking Methods & Normalization Test..." << std::endl;
+
+    const int W = 32, H = 32;
+    WorkspaceRegistry ws;
+
+    // 1. Grayscale batch with 5 constant frames: [0.1, 0.2, 0.3, 0.4, 0.9]
+    std::vector<float> vals = {0.1f, 0.2f, 0.3f, 0.4f, 0.9f};
+    std::vector<ImageVariant> frames;
+    std::vector<std::string> names;
+    for (size_t i = 0; i < vals.size(); ++i) {
+        auto img = std::make_shared<GrayscaleImage>(W, H);
+        std::fill_n(img->buffer()->data(), W * H, vals[i]);
+        frames.push_back(img);
+        names.push_back("f_" + std::to_string(i));
+    }
+    auto batch = std::make_shared<ImageBatch>(
+        static_cast<int>(frames.size()),
+        [frames](int i) { return frames[i]; },
+        names);
+    ws.registerElement("gray_batch", batch);
+
+    StackingAlgorithm stacker;
+    for (const auto& [method, expected] : std::vector<std::pair<std::string, double>>{
+             {"median", 0.3}, {"max", 0.9}, {"min", 0.1}}) {
+        auto cfg = stackConfig("gray_batch", "out_" + method, "ram");
+        cfg["method"] = method;
+        stacker.execute(ws, cfg);
+        auto out = std::get<GrayscaleImagePtr>(ws.getElement("out_" + method));
+        assert(approxEqual(out->buffer()->pixel(10, 10), expected, 1e-4));
+    }
+
+    // 2. RGB batch stacking (average + median)
+    std::vector<ImageVariant> rgbFrames;
+    std::vector<std::string> rgbNames;
+    for (int i = 0; i < 3; ++i) {
+        auto rgb = std::make_shared<RGBImage>(W, H);
+        std::fill_n(rgb->r()->buffer()->data(), W * H, 0.2f + 0.1f * i); // 0.2, 0.3, 0.4
+        std::fill_n(rgb->g()->buffer()->data(), W * H, 0.5f);
+        std::fill_n(rgb->b()->buffer()->data(), W * H, 0.8f - 0.1f * i); // 0.8, 0.7, 0.6
+        rgbFrames.push_back(rgb);
+        rgbNames.push_back("rgb_" + std::to_string(i));
+    }
+    ws.registerElement("rgb_batch", std::make_shared<ImageBatch>(
+        static_cast<int>(rgbFrames.size()),
+        [rgbFrames](int i) { return rgbFrames[i]; },
+        rgbNames));
+    auto rgbCfg = stackConfig("rgb_batch", "rgb_stacked", "ram");
+    stacker.execute(ws, rgbCfg);
+    auto rgbOut = std::get<RGBImagePtr>(ws.getElement("rgb_stacked"));
+    assert(approxEqual(rgbOut->r()->buffer()->pixel(5, 5), 0.3, 1e-4));
+    assert(approxEqual(rgbOut->g()->buffer()->pixel(5, 5), 0.5, 1e-4));
+    assert(approxEqual(rgbOut->b()->buffer()->pixel(5, 5), 0.7, 1e-4));
+
+    // 3. Additive normalization: frames with sky offsets +0.0, +0.2, +0.4 should normalize to reference (0.1)
+    std::vector<ImageVariant> normFrames;
+    std::vector<std::string> normNames;
+    for (int i = 0; i < 3; ++i) {
+        auto img = std::make_shared<GrayscaleImage>(W, H);
+        float* d = img->buffer()->data();
+        for (int p = 0; p < W * H; ++p) {
+            d[p] = 0.1f + 0.2f * i + 0.001f * (p % 7);
+        }
+        normFrames.push_back(img);
+        normNames.push_back("norm_" + std::to_string(i));
+    }
+    ws.registerElement("norm_batch", std::make_shared<ImageBatch>(
+        static_cast<int>(normFrames.size()),
+        [normFrames](int i) { return normFrames[i]; },
+        normNames));
+    auto normCfg = stackConfig("norm_batch", "norm_stacked", "ram");
+    normCfg["scale_additive"] = "true";
+    normCfg["scale_multiplicative"] = "false";
+    stacker.execute(ws, normCfg);
+    auto normOut = std::get<GrayscaleImagePtr>(ws.getElement("norm_stacked"));
+    // Reference frame 0 has median ~0.103, so normalized stack should be ~0.103, NOT ~0.303
+    assert(approxEqual(normOut->buffer()->pixel(16, 16), 0.103, 0.01));
+
+    std::cout << "[+] Stacking Methods & Normalization Test PASSED." << std::endl << std::endl;
+}
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -766,6 +911,8 @@ int main(int argc, char** argv) {
     RUN_TEST(testDarkCosmeticCorrection);
     RUN_TEST(testStackingReferenceSelectionAndFrameMetrics);
     RUN_TEST(testDrizzlePixelRejection);
+    RUN_TEST(testDebayerModesAndPatterns);
+    RUN_TEST(testStackingMethodsAndNormalization);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Calibration & Stacking Tests PASSED!" << std::endl;

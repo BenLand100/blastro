@@ -33,6 +33,9 @@ using namespace blastro;
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
+    struct ScopedTempCleanup {
+        ~ScopedTempCleanup() { TempDirectory::cleanup(); }
+    } tempCleanup;
 
     blastro_test::TestConfig cfg = blastro_test::loadTestConfig(true);
 

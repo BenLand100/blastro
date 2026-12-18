@@ -86,10 +86,7 @@ void testGaussianStarFitting() {
     // 1. Test Nelder-Mead 2D Gaussian fitting (method = "gaussian")
     std::vector<Star> stars = StarFinder::findStars(img, 10, 3.0, "gaussian", 10, 1.5, 0.85);
 
-    if (stars.empty()) {
-        std::cerr << "[-] Error: Nelder-Mead star finder returned 0 stars" << std::endl;
-        std::exit(1);
-    }
+    assert(!stars.empty() && "Nelder-Mead star finder returned 0 stars");
 
     Star foundStar = stars[0];
     std::cout << "[+] Nelder-Mead Star found at (" << foundStar.x << ", " << foundStar.y 
@@ -104,10 +101,7 @@ void testGaussianStarFitting() {
 
     // 2. Test fast centroiding (method = "centroid")
     std::vector<Star> fastStars = StarFinder::findStars(img, 10, 3.0, "centroid", 10, 1.5, 0.85);
-    if (fastStars.empty()) {
-        std::cerr << "[-] Error: Centroid star finder returned 0 stars" << std::endl;
-        std::exit(1);
-    }
+    assert(!fastStars.empty() && "Centroid star finder returned 0 stars");
     Star fastStar = fastStars[0];
     std::cout << "[+] Centroid Star found at (" << fastStar.x << ", " << fastStar.y << ")" << std::endl;
     assert(approxEqual(fastStar.x, trueX, 0.3));
@@ -115,10 +109,7 @@ void testGaussianStarFitting() {
 
     // 3. Test Adaptive star finder (method = "adaptive")
     std::vector<Star> adaptiveStars = StarFinder::findStars(img, 10, 3.0, "adaptive", 10, 1.5, 0.85);
-    if (adaptiveStars.empty()) {
-        std::cerr << "[-] Error: Adaptive star finder returned 0 stars" << std::endl;
-        std::exit(1);
-    }
+    assert(!adaptiveStars.empty() && "Adaptive star finder returned 0 stars");
     Star adaptiveStar = adaptiveStars[0];
     std::cout << "[+] Adaptive Star found at (" << adaptiveStar.x << ", " << adaptiveStar.y 
               << "), FWHM: " << adaptiveStar.fwhm << ", Peak: " << adaptiveStar.peak 
@@ -1068,6 +1059,81 @@ void testCFASparseDrizzleWarping() {
     std::cout << "[+] CFA Sparse Drizzle Warping & Stats Test PASSED." << std::endl << std::endl;
 }
 
+void testWarpingKernelsAndImageOperations() {
+    std::cout << "Running Warping Kernels & Image Operations Test..." << std::endl;
+
+    // 1. Warping::warpGrayscale & warpRGB across all interpolation kernels
+    const int W = 40, H = 40;
+    auto src = std::make_shared<GrayscaleImage>(W, H);
+    float* sd = src->buffer()->data();
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            sd[y * W + x] = 0.2f + 0.01f * x + 0.005f * y;
+        }
+    }
+    // Pure translation: target(x,y) maps to source(x-3, y-2) => forward tx=3, ty=2
+    std::array<double, 6> shiftT = {1.0, 0.0, 3.0, 0.0, 1.0, 2.0};
+    for (const char* interpStr : {"bilinear", "bicubic", "lanczos3", "lanczos4"}) {
+        auto warped = Warping::warpGrayscale(src, shiftT, 1.0, interpStr);
+        assert(warped->width() == W && warped->height() == H);
+        // Out-of-bounds corner (0, 0) must be NaN
+        assert(std::isnan(warped->buffer()->pixel(0, 0)));
+        // Interior pixel (20, 20) should equal src(17, 18) = 0.2 + 0.17 + 0.09 = 0.46
+        assert(approxEqual(warped->buffer()->pixel(20, 20), 0.46, 0.01));
+    }
+
+    auto srcRgb = std::make_shared<RGBImage>(W, H);
+    std::fill_n(srcRgb->r()->buffer()->data(), W * H, 0.7f);
+    std::fill_n(srcRgb->g()->buffer()->data(), W * H, 0.4f);
+    std::fill_n(srcRgb->b()->buffer()->data(), W * H, 0.1f);
+    auto warpedRgb = Warping::warpRGB(srcRgb, shiftT, 1.0, "lanczos3");
+    assert(std::isnan(warpedRgb->r()->buffer()->pixel(0, 0)));
+    assert(approxEqual(warpedRgb->r()->buffer()->pixel(20, 20), 0.7, 0.01));
+    assert(approxEqual(warpedRgb->b()->buffer()->pixel(20, 20), 0.1, 0.01));
+
+    // 2. Warping::warpDrizzleGrayscale (2x upscale, dropShrink=0.8)
+    auto [drzData, drzWeight] = Warping::warpDrizzleGrayscale(src, {1.0, 0.0, 0.0, 0.0, 1.0, 0.0}, 2.0, 0.8);
+    assert(drzData->width() == W * 2 && drzData->height() == H * 2);
+    assert(drzWeight->width() == W * 2 && drzWeight->height() == H * 2);
+    float wCenter = drzWeight->buffer()->pixel(40, 40);
+    assert(wCenter > 0.0f);
+    float vCenter = drzData->buffer()->pixel(40, 40) / wCenter;
+    assert(approxEqual(vCenter, src->buffer()->pixel(20, 20), 0.05));
+
+    // 3. ImageOperations: flipVertical, mirrorHorizontal, rotate180, rotate90CW/CCW, crop
+    auto opImg = std::make_shared<GrayscaleImage>(4, 2);
+    // Row 0: [1, 2, 3, 4], Row 1: [5, 6, 7, 8]
+    for (int i = 0; i < 8; ++i) opImg->buffer()->data()[i] = static_cast<float>(i + 1);
+
+    ImageVariant v = ImageOperations::cloneImage(opImg);
+    ImageOperations::mirrorHorizontal(v);
+    auto mImg = std::get<GrayscaleImagePtr>(v);
+    assert(mImg->buffer()->pixel(0, 0) == 4.0f && mImg->buffer()->pixel(3, 0) == 1.0f);
+    assert(mImg->buffer()->pixel(0, 1) == 8.0f && mImg->buffer()->pixel(3, 1) == 5.0f);
+
+    ImageVariant vFlip = ImageOperations::cloneImage(opImg);
+    ImageOperations::flipVertical(vFlip);
+    auto fImg = std::get<GrayscaleImagePtr>(vFlip);
+    assert(fImg->buffer()->pixel(0, 0) == 5.0f && fImg->buffer()->pixel(0, 1) == 1.0f);
+
+    ImageVariant v180 = ImageOperations::cloneImage(opImg);
+    ImageOperations::rotate180(v180);
+    auto r180 = std::get<GrayscaleImagePtr>(v180);
+    assert(r180->buffer()->pixel(0, 0) == 8.0f && r180->buffer()->pixel(3, 1) == 1.0f);
+
+    auto cw = std::get<GrayscaleImagePtr>(ImageOperations::rotate90CW(ImageVariant{opImg}));
+    assert(cw->width() == 2 && cw->height() == 4);
+    auto backFromCw = std::get<GrayscaleImagePtr>(ImageOperations::rotate90CCW(ImageVariant{cw}));
+    assert(backFromCw->width() == 4 && backFromCw->height() == 2);
+    for (int i = 0; i < 8; ++i) assert(backFromCw->buffer()->data()[i] == opImg->buffer()->data()[i]);
+
+    auto cropped = std::get<GrayscaleImagePtr>(ImageOperations::crop(ImageVariant{opImg}, QRect(1, 0, 2, 2)));
+    assert(cropped->width() == 2 && cropped->height() == 2);
+    assert(cropped->buffer()->pixel(0, 0) == 2.0f && cropped->buffer()->pixel(1, 1) == 7.0f);
+
+    std::cout << "[+] Warping Kernels & Image Operations Test PASSED." << std::endl << std::endl;
+}
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -1083,6 +1149,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testMutualStackAlignment);
     RUN_TEST(testDrizzleReadWrite);
     RUN_TEST(testCFASparseDrizzleWarping);
+    RUN_TEST(testWarpingKernelsAndImageOperations);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Registration & Alignment Tests PASSED!" << std::endl;

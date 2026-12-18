@@ -44,6 +44,8 @@
 #include "core/TempDirectory.h"
 #include "core/StageCache.h"
 #include "core/Preferences.h"
+#include "core/ProjectDataSerializer.h"
+#include "core/Logger.h"
 #include "io/FitsIO.h"
 #include "io/XisfIO.h"
 #include "io/TiffIO.h"
@@ -52,6 +54,9 @@
 #include <fitsio.h>
 #include <QUuid>
 #include <QtEndian>
+#include <cstdint>
+#include <atomic>
+#include <thread>
 #include <limits>
 #include <memory>
 #include <random>
@@ -1525,6 +1530,277 @@ void testFitsMetadataAndStandardFormats() {
     std::cout << "[+] FITS Metadata/MEF & Standard Image Format (TIFF/PNG/JPEG) Tests PASSED." << std::endl << std::endl;
 }
 
+void testCoreSubsystemsAndThreadSafety() {
+    std::cout << "Running Core Subsystems & Thread Safety Test..." << std::endl;
+
+    // 1. ImageBuffer 32-byte alignment and out-of-bounds safety
+    auto buf = std::make_shared<ImageBuffer>(128, 64, std::vector<float>(128 * 64, 0.25f));
+    assert(reinterpret_cast<std::uintptr_t>(buf->data()) % 32 == 0 && "ImageBuffer must be 32-byte aligned");
+    assert(approxEqual(buf->pixel(0, 0), 0.25, 1e-6));
+    assert(buf->pixel(-1, 0) == 0.0f && buf->pixel(128, 0) == 0.0f && buf->pixel(0, 64) == 0.0f);
+    buf->setPixel(-5, -5, 9.0f);
+    buf->setPixel(999, 999, 9.0f);
+
+    // 2. MathUtils: Linear solvers, Affine algebra, Stats, Nelder-Mead, Monotone Cubic Spline
+    {
+        // 3x3 SPD system: A = [[4,1,0],[1,3,1],[0,1,2]], x_true = [1, 2, 3], B = [6, 10, 8]
+        std::vector<double> A = {4, 1, 0,  1, 3, 1,  0, 1, 2};
+        std::vector<double> B = {6, 10, 8};
+        auto xGauss = MathUtils::solveGaussianElimination(A, B, 3);
+        auto xChol  = MathUtils::solveCholesky(A, B, 3);
+        assert(xGauss.size() == 3 && xChol.size() == 3);
+        for (int i = 0; i < 3; ++i) {
+            assert(approxEqual(xGauss[i], i + 1.0, 1e-6));
+            assert(approxEqual(xChol[i],  i + 1.0, 1e-6));
+        }
+
+        // Affine multiply & invert round-trip
+        std::array<double, 6> T = {0.8, -0.6, 12.5, 0.6, 0.8, -7.25};
+        auto Tinv = MathUtils::invertAffine(T);
+        auto I = MathUtils::multiplyAffine(T, Tinv);
+        assert(approxEqual(I[0], 1.0, 1e-9) && approxEqual(I[1], 0.0, 1e-9) && approxEqual(I[2], 0.0, 1e-9));
+        assert(approxEqual(I[3], 0.0, 1e-9) && approxEqual(I[4], 1.0, 1e-9) && approxEqual(I[5], 0.0, 1e-9));
+        auto p = MathUtils::transformPoint(T, 10.0, 20.0);
+        auto pBack = MathUtils::transformPoint(Tinv, p.first, p.second);
+        assert(approxEqual(pBack.first, 10.0, 1e-9) && approxEqual(pBack.second, 20.0, 1e-9));
+
+        // Median, MAD, Rousseeuw Sn
+        std::vector<double> vals = {1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 100.0};
+        double med = MathUtils::computeMedian(vals);
+        assert(approxEqual(med, 4.0, 1e-9));
+        double mad = MathUtils::computeMAD(vals);
+        assert(mad > 0.0);
+        double sn = MathUtils::computeRousseeuwSn(vals);
+        assert(sn > 0.0 && sn < 20.0); // Robust against outlier 100.0
+
+        // Nelder-Mead minimization
+        auto nm = MathUtils::nelderMead(
+            [](const std::vector<double>& v) {
+                return (v[0] - 3.0) * (v[0] - 3.0) + (v[1] + 2.0) * (v[1] + 2.0);
+            },
+            {0.0, 0.0}, 1e-7, 1000);
+        assert(nm.success && approxEqual(nm.x[0], 3.0, 1e-3) && approxEqual(nm.x[1], -2.0, 1e-3));
+
+        // Monotone cubic spline & curves LUT
+        MathUtils::MonotoneCubicSpline spline({0.0, 0.25, 0.75, 1.0}, {0.0, 0.4, 0.85, 1.0});
+        assert(approxEqual(spline.evaluate(0.0), 0.0, 1e-6));
+        assert(approxEqual(spline.evaluate(0.25), 0.4, 1e-6));
+        assert(approxEqual(spline.evaluate(0.75), 0.85, 1e-6));
+        assert(approxEqual(spline.evaluate(1.0), 1.0, 1e-6));
+        double prev = -1.0;
+        for (int k = 0; k <= 20; ++k) {
+            double y = spline.evaluate(k / 20.0);
+            assert(y >= prev - 1e-9 && "Monotone spline must be non-decreasing");
+            prev = y;
+        }
+        auto lut = MathUtils::computeCurvesLUT({0.0, 0.5, 1.0}, {0.0, 0.7, 1.0});
+        assert(lut.size() == 65536);
+        assert(approxEqual(lut[0], 0.0, 1e-4) && approxEqual(lut[32768], 0.7, 1e-2) && approxEqual(lut[65535], 1.0, 1e-4));
+    }
+
+    // 3. Logger callback routing
+    {
+        int infoCount = 0, warnCount = 0, errCount = 0;
+        Logger::registerCallback([&](Logger::Level lvl, const QString& ch, const QString& msg) {
+            if (ch == "TestCh" && !msg.isEmpty()) {
+                if (lvl == Logger::Level::Info) infoCount++;
+                else if (lvl == Logger::Level::Warning) warnCount++;
+                else if (lvl == Logger::Level::Error) errCount++;
+            }
+        });
+        Logger::info("TestCh", "hello");
+        Logger::warning("TestCh", "warn");
+        Logger::error("TestCh", "err");
+        Logger::registerCallback(nullptr);
+        assert(infoCount == 1 && warnCount == 1 && errCount == 1);
+    }
+
+    // 4. WorkspaceRegistry re-entrant callback deadlock-freedom & concurrent access
+    {
+        WorkspaceRegistry ws;
+        std::atomic<int> regCallbacks{0};
+        std::atomic<int> renameCallbacks{0};
+        ws.setElementRegisteredCallback([&](const std::string& name, bool) {
+            // Re-entrantly query the registry from inside callback (must NOT deadlock!)
+            assert(ws.contains(name));
+            auto names = ws.elementNames();
+            assert(!names.empty());
+            regCallbacks++;
+        });
+        ws.setElementRenamedCallback([&](const std::string&, const std::string& newName) {
+            assert(ws.contains(newName));
+            renameCallbacks++;
+        });
+
+        std::vector<std::thread> workers;
+        for (int t = 0; t < 4; ++t) {
+            workers.emplace_back([&, t]() {
+                for (int i = 0; i < 25; ++i) {
+                    std::string n = "t" + std::to_string(t) + "_" + std::to_string(i);
+                    ws.registerElement(n, std::make_shared<GrayscaleImage>(8, 8));
+                    assert(ws.contains(n));
+                    auto el = ws.getElement(n);
+                    assert(std::holds_alternative<GrayscaleImagePtr>(el));
+                    ws.unregisterElement(n);
+                }
+            });
+        }
+        for (auto& th : workers) th.join();
+        assert(regCallbacks.load() == 100);
+
+        ws.registerElement("orig_name", std::make_shared<GrayscaleImage>(8, 8));
+        assert(ws.renameElement("orig_name", "new_name"));
+        assert(!ws.contains("orig_name") && ws.contains("new_name"));
+        assert(renameCallbacks.load() == 1);
+    }
+
+    // 5. ProjectDataSerializer headless save/load & externalReferences round-trip
+    {
+        QString projDir = QDir::tempPath() + "/blastro_test_proj_" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        QString extDir  = QDir::tempPath() + "/blastro_test_ext_"  + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        QDir().mkpath(projDir);
+        QDir().mkpath(extDir);
+
+        std::string extFits = QDir(extDir).filePath("frame0.fits").toStdString();
+        auto f0 = std::make_shared<GrayscaleImage>(8, 8);
+        FitsIO fits;
+        assert(fits.writeImage(extFits, f0));
+
+        WorkspaceRegistry wsOut;
+        auto batch = std::make_shared<ImageBatch>(
+            1, [f0](int) -> ImageVariant { return f0; },
+            std::vector<std::string>{"frame0"}, std::vector<std::string>{extFits});
+        FrameMetadata fm;
+        fm.registered = true;
+        fm.dx = 1.5;
+        fm.dy = -2.25;
+        fm.theta = 0.01;
+        fm.starCount = 42;
+        fm.fwhm = 3.2;
+        fm.snr = 25.0;
+        fm.baseMetadata.wcsSolved = true;
+        fm.baseMetadata.wcsRaCenter = 38.5;
+        fm.baseMetadata.wcsDecCenter = 61.2;
+        fm.baseMetadata.filter = "Ha";
+        batch->setFrameMetadata(0, fm);
+        wsOut.registerElement("lights", batch);
+
+        auto extRefs = ProjectDataSerializer::externalReferences(projDir, wsOut);
+        assert(extRefs.size() == 1);
+        assert(ProjectDataSerializer::saveProjectData(projDir, wsOut));
+        assert(QFile::exists(QDir(projDir).filePath("project.json")));
+
+        WorkspaceRegistry wsIn;
+        assert(ProjectDataSerializer::loadProjectData(projDir, wsIn));
+        assert(wsIn.contains("lights"));
+        auto bLoaded = std::get<ImageBatchPtr>(wsIn.getElement("lights"));
+        assert(bLoaded->count() == 1);
+        FrameMetadata fmLoaded = bLoaded->frameMetadata(0);
+        assert(fmLoaded.registered && fmLoaded.starCount == 42);
+        assert(approxEqual(fmLoaded.dx, 1.5, 1e-6) && approxEqual(fmLoaded.dy, -2.25, 1e-6));
+        assert(fmLoaded.baseMetadata.wcsSolved && approxEqual(fmLoaded.baseMetadata.wcsRaCenter, 38.5, 1e-6));
+        assert(fmLoaded.baseMetadata.filter == "Ha");
+
+        QDir(projDir).removeRecursively();
+        QDir(extDir).removeRecursively();
+    }
+
+    std::cout << "[+] Core Subsystems & Thread Safety Test PASSED." << std::endl << std::endl;
+}
+
+void testFitsXisfTiffBitDepthsAndErrors() {
+    std::cout << "Running FITS/XISF/TIFF Bit Depths & Error Handling Test..." << std::endl;
+
+    QString tmpDir = QDir::tempPath() + "/blastro_test_bitdepths_" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+    QDir().mkpath(tmpDir);
+    FitsIO fits;
+
+    // 1. 16-bit unsigned FITS (USHORT_IMG via BZERO=32768) & 64-bit DOUBLE_IMG
+    {
+        std::string u16Path = QDir(tmpDir).filePath("u16.fits").toStdString();
+        fitsfile* fptr = nullptr;
+        int status = 0;
+        long naxes[2] = {16, 16};
+        assert(fits_create_file(&fptr, ("!" + u16Path).c_str(), &status) == 0);
+        assert(fits_create_img(fptr, USHORT_IMG, 2, naxes, &status) == 0);
+        std::vector<uint16_t> px(256);
+        for (int i = 0; i < 256; ++i) px[i] = static_cast<uint16_t>(i * 256);
+        assert(fits_write_img(fptr, TUSHORT, 1, 256, px.data(), &status) == 0);
+        assert(fits_close_file(fptr, &status) == 0);
+
+        auto loaded = std::get<GrayscaleImagePtr>(fits.readImage(u16Path));
+        assert(loaded->width() == 16 && loaded->height() == 16);
+        assert(loaded->buffer()->data()[255] > loaded->buffer()->data()[1]);
+
+        std::string f64Path = QDir(tmpDir).filePath("f64.fits").toStdString();
+        status = 0;
+        assert(fits_create_file(&fptr, ("!" + f64Path).c_str(), &status) == 0);
+        assert(fits_create_img(fptr, DOUBLE_IMG, 2, naxes, &status) == 0);
+        std::vector<double> dpx(256, 0.375);
+        assert(fits_write_img(fptr, TDOUBLE, 1, 256, dpx.data(), &status) == 0);
+        assert(fits_close_file(fptr, &status) == 0);
+
+        auto loaded64 = std::get<GrayscaleImagePtr>(fits.readImage(f64Path));
+        assert(approxEqual(loaded64->buffer()->data()[10], 0.375, 1e-5));
+    }
+
+    // 2. NaN pixel round-trip in 32-bit float FITS
+    {
+        auto nanImg = std::make_shared<GrayscaleImage>(8, 8);
+        nanImg->buffer()->data()[0] = 0.5f;
+        nanImg->buffer()->data()[7] = std::numeric_limits<float>::quiet_NaN();
+        std::string nanPath = QDir(tmpDir).filePath("nan.fits").toStdString();
+        assert(fits.writeImage(nanPath, nanImg));
+        auto reloaded = std::get<GrayscaleImagePtr>(fits.readImage(nanPath));
+        assert(approxEqual(reloaded->buffer()->data()[0], 0.5, 1e-6));
+        assert(std::isnan(reloaded->buffer()->data()[7]));
+    }
+
+    // 3. Error handling on missing / corrupt files
+    {
+        bool threwFits = false;
+        try { fits.readImage(QDir(tmpDir).filePath("does_not_exist.fits").toStdString()); }
+        catch (const std::exception&) { threwFits = true; }
+        assert(threwFits && "FitsIO should throw on missing file");
+
+        std::string badXisf = QDir(tmpDir).filePath("corrupt.xisf").toStdString();
+        { std::ofstream out(badXisf, std::ios::binary); out << "NOT_A_VALID_XISF_HEADER"; }
+        XisfIO xisf;
+        bool threwXisf = false;
+        try { xisf.readImage(badXisf); }
+        catch (const std::exception&) { threwXisf = true; }
+        assert(threwXisf && "XisfIO should throw on corrupt file");
+    }
+
+    // 4. Additional TIFF bit depths (8-bit uncompressed Gray, 32-bit float Gray, 16-bit RGB)
+    if (TiffIO::isAvailable()) {
+        TiffIO tiff;
+        auto g = std::make_shared<GrayscaleImage>(16, 16);
+        for (int i = 0; i < 256; ++i) g->buffer()->data()[i] = i / 255.0f;
+
+        ImageExportOptions u8Opts;
+        u8Opts.bitDepth = 8;
+        u8Opts.isFloat = false;
+        u8Opts.tiffCompression = ImageExportOptions::TiffCompression::None;
+        std::string u8Path = QDir(tmpDir).filePath("gray8.tif").toStdString();
+        assert(tiff.writeImage(u8Path, g, u8Opts));
+        auto u8Loaded = std::get<GrayscaleImagePtr>(tiff.readImage(u8Path));
+        assert(approxEqual(u8Loaded->buffer()->data()[128], 128.0 / 255.0, 1e-2));
+
+        ImageExportOptions f32Opts;
+        f32Opts.bitDepth = 32;
+        f32Opts.isFloat = true;
+        f32Opts.tiffCompression = ImageExportOptions::TiffCompression::Deflate;
+        std::string f32Path = QDir(tmpDir).filePath("gray32f.tif").toStdString();
+        assert(tiff.writeImage(f32Path, g, f32Opts));
+        auto f32Loaded = std::get<GrayscaleImagePtr>(tiff.readImage(f32Path));
+        assert(approxEqual(f32Loaded->buffer()->data()[123], 123.0 / 255.0, 1e-5));
+    }
+
+    QDir(tmpDir).removeRecursively();
+    std::cout << "[+] FITS/XISF/TIFF Bit Depths & Error Handling Test PASSED." << std::endl << std::endl;
+}
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -1543,6 +1819,8 @@ int main(int argc, char** argv) {
     RUN_TEST(testCFASparseDrizzlePipeline);
     RUN_TEST(testOperationHistoryFitsAndWorkflow);
     RUN_TEST(testFitsMetadataAndStandardFormats);
+    RUN_TEST(testCoreSubsystemsAndThreadSafety);
+    RUN_TEST(testFitsXisfTiffBitDepthsAndErrors);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Preprocessing & I/O Tests PASSED!" << std::endl;

@@ -8,9 +8,9 @@
 
 - **Full Processing Pipeline:** Calibration, Debayering (including sparse CFA for native color integrity), Background Extraction & Normalization, Star Finding, Registration, Alignment (Bilinear, Bicubic, Lanczos, and mathematically rigorous Drizzle), Stacking, and an automated **Preprocessing Wizard (PPW)**.
 - **Advanced Image Processing:** Histogram Transform (HT), Generalized Hyperbolic Stretch (GHS), Monotone Cubic Spline Curves, Color Calibration (Automatic, Photometric via Gaia DR3/APASS DR9, Spectrophotometric/SPCC, and Manual), Astrometric Platesolving (`solve-field` / ASTAP), and ExprTk-based PixelMath.
-- **PixInsight PCL Compatibility:** A built-in `PCLBridge` dynamically loads and runs select compiled PixInsight PCL modules (`.so` / `.dll` / `.dylib`) directly inside BLastro, with ANSI console color parsing and a built-in repository package manager (`File -> PCL Repo Packages`).
-- **MDI Workspace & Projects:** Work with multiple images and frame batches simultaneously, with session auto-restore and portable project directories.
-- **FITS & Standard Image I/O:** Comprehensive FITS support via CCfits/cfitsio (including WCS metadata and multi-plane drizzle outputs) alongside standard image formats.
+- **RC-Astro CLI & Legacy PixInsight PCL Support:** Native integration with the `rc-astro` CLI (auto-discovered dynamic UI dialogs for BlurXTerminator, StarXTerminator, and NoiseXTerminator), plus a legacy `PCLBridge` that dynamically loads select PixInsight PCL modules (`.so` / `.dll` / `.dylib`) with ANSI console parsing and a repository package manager (`File -> PCL Repo Packages`).
+- **MDI Workspace, Presets & Workflows:** Work with multiple images and frame batches simultaneously, with session auto-restore, portable project directories, reusable presets, Operation History, and composable JSON workflow automation (`--run-workflow`).
+- **FITS, XISF, TIFF & Standard Image I/O:** Native 32-bit float FITS (via CCfits/cfitsio with WCS, MEF, `.fz`, drizzle planes, and lossless `BLASTRO_HISTORY`), PixInsight XISF (zlib/LZ4/Zstd), native `libtiff` (8/16/32-bit float TIFF), 16-bit PNG, JPEG, and BMP.
 
 ## Getting Started
 
@@ -21,6 +21,8 @@
 - Qt6 (`Core`, `Gui`, `Widgets`, `Network`)
 - OpenMP
 - CCfits & cfitsio
+- *(Optional build libraries)*: `libtiff` (native 8/16/32-bit float TIFF), `liblz4` & `libzstd` (compressed XISF)
+- *(Optional runtime tools)*: `solve-field` or `astap` (platesolving), `rc-astro` (RC-Astro CLI tools)
 
 ### Building from Source
 
@@ -45,12 +47,12 @@ cmake --build . -j$(nproc)
 ./build/blastro --no-restore
 ```
 
-Run `./build/blastro --help` for the full list of CLI flags (including batch automation options `--run-algo`, `--run-pcl`, `--opts`, and `--exit`).
+Run `./build/blastro --help` for the full list of CLI flags (including batch automation options `--run-algo`, `--run-pcl`, `--run-workflow`, `--opts`, `--process-dir`, `--clean-cache`, `-f/--fullscreen`, and `--exit`).
 
 ### Running Tests
 
 ```bash
-./build/test_algorithms
+ctest --test-dir build --output-on-failure -j$(nproc)
 ```
 
 ### Local Star Catalogs & SPCC Data (Optional)
@@ -86,7 +88,7 @@ All detailed user and developer documentation lives in [`docs/`](docs/) using th
 | [Preprocessing Pipeline](docs/preprocessing_pipeline.md) | Developers | Staged PPW execution, calibration matching, mutual stack alignment, and output naming. |
 | [UI Guidelines](docs/ui_guidelines.md) | Developers | MDI subwindow lifecycles, live LUT & manual preview recipes, and dialog layout rules. |
 | [PCL Bridge](docs/pcl_bridge.md) | Developers | Dynamic PCL C++ ABI loading, stub generation, ANSI console parsing, and package management. |
-| [Developer & CLI Tools](docs/tools.md) | Users & Developers | Reusable Python CLI utilities in `tools/` (`fits_inspect.py`, `download_siril_data.py`). |
+| [Developer & CLI Tools](docs/tools.md) | Users & Developers | Reusable Python CLI utilities in `tools/` (`fits_inspect.py`, `fits_crop.py`, `download_siril_data.py`, `siril_catalog_inspect.py`, `siril_spcc_inspect.py`). |
 | [Roadmap & Immediate Improvements](docs/roadmap.md) | Contributors | Tracked TODOs, planned features, and prioritized technical debt. |
 
 ## Contributing

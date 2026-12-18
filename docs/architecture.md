@@ -81,3 +81,13 @@ for (int i = 0; i < numPixels; ++i) {
 - **`XisfIO`** (`io/XisfIO.h/.cpp`): PixInsight XISF 1.0 reader (uncompressed, zlib, LZ4, Zstd, byte-shuffling) and 32-bit float XISF exporter.
 - **`TiffIO`** (`io/TiffIO.h/.cpp`): Native `libtiff` reader/writer supporting 8-bit, 16-bit, and 32-bit IEEE float grayscale & RGB TIFFs with LZW/Deflate/None compression and horizontal/floating-point predictors (falls back to `QtImageIO` if built without `libtiff`).
 - **`QtImageIO`** (`io/QtImageIO.h/.cpp`): High-bit-depth Qt image reader/writer (`QImageReader::setAllocationLimit(0)`) with OpenMP `scanLine()` loops, native 16-bit PNG read/write (`Format_Grayscale16` / `Format_RGBX64`), configurable JPEG quality (default 95%) & PNG compression, and optional sRGB ICC profile tagging.
+
+---
+
+## 5. Supporting Core Subsystems (`blastro_core`)
+
+- **`StageCache` & `TempDirectory`** (`core/StageCache.h/.cpp`, `core/TempDirectory.h/.cpp`): Deterministic SHA-256 stage fingerprinting and `cache_manifest.json` persistence for PPW intermediate reuse, plus unique temporary working directory creation and cleanup under `{workdir}/process`.
+- **`ParameterSchema` & `PresetRegistry`** (`core/ParameterSchema.h`, `core/PresetRegistry.h/.cpp`): Typed parameter schema definitions (`ParameterDef`) shared by algorithms, presets, and workflows; manages Global (`presets.json`), Project (`project.json`), and portable (`.blpresets.json`) presets.
+- **`ProjectDataSerializer`** (`core/ProjectDataSerializer.h/.cpp`): Serializes and restores workspace image/batch references, copied portable assets, and metadata independently of Qt Widgets.
+- **`Preferences` & `Logger`** (`core/Preferences.h/.cpp`, `core/Logger.h/.cpp`): `QSettings`-backed user configuration (catalogs, solver paths, RC-Astro/PCL paths, process directory templates) and callback-routed logging.
+- **`MathUtils`** (`core/MathUtils.h/.cpp`): Shared numerical kernels (Gaussian elimination, Cholesky decomposition, 2D affine algebra, median/MAD/Rousseeuw $S_n$, Nelder-Mead optimization, GHS protection, and Fritsch-Carlson monotone cubic splines).

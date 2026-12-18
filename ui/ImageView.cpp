@@ -641,26 +641,26 @@ void ImageView::runAutostretch() {
 
     if (m_channelsLinked || std::holds_alternative<GrayscaleImagePtr>(actImg)) {
         std::vector<float> samples;
-        samples.reserve(totalPixels / sampleStep);
+        samples.reserve(totalPixels / sampleStep + 1);
 
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                int linearIdx = y * width + x;
-                if (linearIdx % sampleStep == 0) {
-                    float val = 0.0f;
-                    if (std::holds_alternative<GrayscaleImagePtr>(actImg)) {
-                        val = std::get<GrayscaleImagePtr>(actImg)->buffer()->pixel(x, y);
-                        val = applyLivePreviewToGrayscale(val);
-                    } else {
-                        auto rgb = std::get<RGBImagePtr>(actImg);
-                        float r = rgb->r()->buffer()->pixel(x, y);
-                        float g = rgb->g()->buffer()->pixel(x, y);
-                        float b = rgb->b()->buffer()->pixel(x, y);
-                        applyLivePreviewToPixel(r, g, b);
-                        val = (r + g + b) / 3.0f;
-                    }
-                    if (!std::isnan(val)) samples.push_back(val);
-                }
+        if (std::holds_alternative<GrayscaleImagePtr>(actImg)) {
+            const float* src = std::get<GrayscaleImagePtr>(actImg)->buffer()->data();
+            for (int i = 0; i < totalPixels; i += sampleStep) {
+                float val = applyLivePreviewToGrayscale(src[i]);
+                if (!std::isnan(val)) samples.push_back(val);
+            }
+        } else {
+            auto rgb = std::get<RGBImagePtr>(actImg);
+            const float* rData = rgb->r()->buffer()->data();
+            const float* gData = rgb->g()->buffer()->data();
+            const float* bData = rgb->b()->buffer()->data();
+            for (int i = 0; i < totalPixels; i += sampleStep) {
+                float r = rData[i];
+                float g = gData[i];
+                float b = bData[i];
+                applyLivePreviewToPixel(r, g, b);
+                float val = (r + g + b) / 3.0f;
+                if (!std::isnan(val)) samples.push_back(val);
             }
         }
         
@@ -671,24 +671,22 @@ void ImageView::runAutostretch() {
         m_midpoint.fill(mp);
     } else {
         std::vector<float> rSamples, gSamples, bSamples;
-        rSamples.reserve(totalPixels / sampleStep);
-        gSamples.reserve(totalPixels / sampleStep);
-        bSamples.reserve(totalPixels / sampleStep);
+        rSamples.reserve(totalPixels / sampleStep + 1);
+        gSamples.reserve(totalPixels / sampleStep + 1);
+        bSamples.reserve(totalPixels / sampleStep + 1);
 
         auto rgb = std::get<RGBImagePtr>(actImg);
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                int linearIdx = y * width + x;
-                if (linearIdx % sampleStep == 0) {
-                    float r = rgb->r()->buffer()->pixel(x, y);
-                    float g = rgb->g()->buffer()->pixel(x, y);
-                    float b = rgb->b()->buffer()->pixel(x, y);
-                    applyLivePreviewToPixel(r, g, b);
-                    if (!std::isnan(r)) rSamples.push_back(r);
-                    if (!std::isnan(g)) gSamples.push_back(g);
-                    if (!std::isnan(b)) bSamples.push_back(b);
-                }
-            }
+        const float* rData = rgb->r()->buffer()->data();
+        const float* gData = rgb->g()->buffer()->data();
+        const float* bData = rgb->b()->buffer()->data();
+        for (int i = 0; i < totalPixels; i += sampleStep) {
+            float r = rData[i];
+            float g = gData[i];
+            float b = bData[i];
+            applyLivePreviewToPixel(r, g, b);
+            if (!std::isnan(r)) rSamples.push_back(r);
+            if (!std::isnan(g)) gSamples.push_back(g);
+            if (!std::isnan(b)) bSamples.push_back(b);
         }
         
         double medR, medG, medB;
@@ -730,35 +728,35 @@ std::vector<std::vector<int>> ImageView::getHistogram(int bins) const {
     int totalPixels = width * height;
     int sampleStep = std::max(1, totalPixels / 50000);
 
-    for (int y = 0; y < height; ++y) {
-        for (int x = 0; x < width; ++x) {
-            int linearIdx = y * width + x;
-            if (linearIdx % sampleStep == 0) {
-                if (std::holds_alternative<GrayscaleImagePtr>(actImg)) {
-                    float val = std::get<GrayscaleImagePtr>(actImg)->buffer()->pixel(x, y);
-                    val = applyLivePreviewToGrayscale(val);
-                    if (!std::isnan(val)) {
-                        int bin = std::max(0, std::min(bins - 1, static_cast<int>(val * (bins - 1))));
-                        hists[0][bin]++;
-                    }
-                } else {
-                    auto rgb = std::get<RGBImagePtr>(actImg);
-                    float r = rgb->r()->buffer()->pixel(x, y);
-                    float g = rgb->g()->buffer()->pixel(x, y);
-                    float b = rgb->b()->buffer()->pixel(x, y);
-                    applyLivePreviewToPixel(r, g, b);
-                    
-                    if (!std::isnan(r) && !std::isnan(g) && !std::isnan(b)) {
-                        int binR = std::max(0, std::min(bins - 1, static_cast<int>(r * (bins - 1))));
-                        int binG = std::max(0, std::min(bins - 1, static_cast<int>(g * (bins - 1))));
-                        int binB = std::max(0, std::min(bins - 1, static_cast<int>(b * (bins - 1))));
-                        int binL = std::max(0, std::min(bins - 1, static_cast<int>(((r+g+b)/3.0f) * (bins - 1))));
-                        hists[0][binL]++;
-                        hists[1][binR]++;
-                        hists[2][binG]++;
-                        hists[3][binB]++;
-                    }
-                }
+    if (std::holds_alternative<GrayscaleImagePtr>(actImg)) {
+        const float* src = std::get<GrayscaleImagePtr>(actImg)->buffer()->data();
+        for (int i = 0; i < totalPixels; i += sampleStep) {
+            float val = applyLivePreviewToGrayscale(src[i]);
+            if (!std::isnan(val)) {
+                int bin = std::max(0, std::min(bins - 1, static_cast<int>(val * (bins - 1))));
+                hists[0][bin]++;
+            }
+        }
+    } else {
+        auto rgb = std::get<RGBImagePtr>(actImg);
+        const float* rData = rgb->r()->buffer()->data();
+        const float* gData = rgb->g()->buffer()->data();
+        const float* bData = rgb->b()->buffer()->data();
+        for (int i = 0; i < totalPixels; i += sampleStep) {
+            float r = rData[i];
+            float g = gData[i];
+            float b = bData[i];
+            applyLivePreviewToPixel(r, g, b);
+            
+            if (!std::isnan(r) && !std::isnan(g) && !std::isnan(b)) {
+                int binR = std::max(0, std::min(bins - 1, static_cast<int>(r * (bins - 1))));
+                int binG = std::max(0, std::min(bins - 1, static_cast<int>(g * (bins - 1))));
+                int binB = std::max(0, std::min(bins - 1, static_cast<int>(b * (bins - 1))));
+                int binL = std::max(0, std::min(bins - 1, static_cast<int>(((r+g+b)/3.0f) * (bins - 1))));
+                hists[0][binL]++;
+                hists[1][binR]++;
+                hists[2][binG]++;
+                hists[3][binB]++;
             }
         }
     }
