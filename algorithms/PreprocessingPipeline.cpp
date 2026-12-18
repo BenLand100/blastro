@@ -306,6 +306,11 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
 
         bool strictDark = config.count("strict_dark") ? (config.at("strict_dark") == "true") : false;
         double expTolerance = config.count("exp_tolerance") ? std::stod(config.at("exp_tolerance")) : 0.5;
+        bool cosmeticCorrection = config.count("cosmetic_correction")
+            ? (config.at("cosmetic_correction") == "true" || config.at("cosmetic_correction") == "1")
+            : true;
+        std::string cosmeticHotSigma = config.count("hot_sigma") ? config.at("hot_sigma") : "5.0";
+        std::string cosmeticColdSigma = config.count("cold_sigma") ? config.at("cold_sigma") : "5.0";
         bool debayer = config.count("debayer") ? (config.at("debayer") == "true") : false;
         bool cfaDrizzle = config.count("cfa_drizzle") ? (config.at("cfa_drizzle") == "true") : false;
         std::string bayerPattern = config.count("bayer_pattern") ? config.at("bayer_pattern") : "RGGB";
@@ -683,7 +688,8 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                         {"visible", "false"},
                         {"bias_name", finalBias},
                         {"dark_name", finalDark},
-                        {"flat_name", ""} // No flat for flats
+                        {"flat_name", ""}, // No flat for flats
+                        {"cosmetic_correction", "false"}
                     }, [&]() {
                         if (keepIntermediate) {
                             relocateBatchFiles(workspace, calibBatchName, "flat_calib", outDir, true);
@@ -772,13 +778,18 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 calibInputSigs.push_back("dark=" + (finalDark.empty() ? std::string("none") : (masterFilePaths.count(finalDark) ? StageCache::fileSignature(masterFilePaths[finalDark]) : finalDark)));
                 calibInputSigs.push_back("flat=" + (flatMaster.empty() ? std::string("none") : (masterFilePaths.count(flatMaster) ? StageCache::fileSignature(masterFilePaths[flatMaster]) : flatMaster)));
 
+                std::string cosmeticCfaMode = (debayer || cfaDrizzle) ? "true" : "auto";
                 std::string calibStageDir = StageCache::stageDir(outDir, "calib_" + key);
                 // Note: bias/dark/flat file signatures are already hashed in calibInputSigs;
                 // avoid hashing prefixed workspace names so different out_prefix runs share Stage 1 cache.
                 std::string calibFp = StageCache::computeFingerprint("calibrate_light", calibInputSigs, {
                     {"has_bias", finalBias.empty() ? "0" : "1"},
                     {"has_dark", finalDark.empty() ? "0" : "1"},
-                    {"has_flat", flatMaster.empty() ? "0" : "1"}
+                    {"has_flat", flatMaster.empty() ? "0" : "1"},
+                    {"cosmetic_correction", cosmeticCorrection ? "1" : "0"},
+                    {"hot_sigma", cosmeticHotSigma},
+                    {"cold_sigma", cosmeticColdSigma},
+                    {"cosmetic_cfa", cosmeticCfaMode}
                 });
 
                 std::vector<CachedFrameEntry> cachedEntries;
@@ -798,7 +809,11 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                         {"visible", "false"},
                         {"bias_name", finalBias},
                         {"dark_name", finalDark},
-                        {"flat_name", flatMaster}
+                        {"flat_name", flatMaster},
+                        {"cosmetic_correction", cosmeticCorrection ? "true" : "false"},
+                        {"hot_sigma", cosmeticHotSigma},
+                        {"cold_sigma", cosmeticColdSigma},
+                        {"cosmetic_cfa", cosmeticCfaMode}
                     };
                     if (useCache) {
                         StageCache::resetStageDir(calibStageDir);

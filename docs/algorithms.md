@@ -112,4 +112,14 @@ For Gaia DR3 queries (`ColorCalibrationAlgorithm::fetchCatalogStars`), `SirilCat
   - `StretchingAlgorithm::computeAutoStretchParams()` / `computeAutoStretchParamsRGB()` power `StretchingAlgorithmWrapper` (`mode=autostretch`, `level=0|1|2`, `linked=true|false`) headlessly without requiring `ImageView` or `StretchingDialog`, using `1e-6` MTF `med`/`mp` clamps so deep linear stacks accurately reach their target sky median (`0.0625`, `0.125`, `0.25`).
   - `ColorCalibrationAlgorithm::execute()` supports `mode=automatic|auto|photometric|pcc|spectral|spcc|manual` and accepts `input_name` as an alias for `target`.
 
+---
+
+## 8. Dark-Based Cosmetic Correction (`CalibrationAlgorithm`)
+
+When a Master Dark is provided and `cosmetic_correction=true` (default), `CalibrationAlgorithm` builds a bad pixel map once per dark channel before calibrating frames:
+
+- **Amp-Glow-Immune Detection (`CalibrationAlgorithm::buildBadPixelMap`)**: Computes each pixel's residual against its local 3×3 (8-neighbor) median in the Master Dark, estimates the robust pixel-to-pixel scale $\sigma_{\text{dark}} = 1.4826 \times \text{MAD}(r)$ over an odd-stride sample (clamped to $\ge 10^{-6}$ for noiseless darks), and flags pixels exceeding `med + hot_sigma * sigma` (hot) or below `med - cold_sigma * sigma` (cold). Setting either threshold to `0` disables that polarity.
+- **Disjoint Lock-Free Replacement (`CalibrationAlgorithm::applyCosmeticCorrection`)**: Applied immediately *after* `(Input - Dark - Bias) / (Flat / FlatMean)` so replacement uses calibrated neighbors. Iterates strictly over flagged `badIndices` and replaces each bad pixel with the median of its unflagged neighbors (falling back to a radius-2 ring for bad-pixel clusters).
+- **CFA Awareness (`cosmetic_cfa=auto|true|false`)**: In `auto` mode, inspects FITS `BAYERPAT` metadata (`RGGB`, `BGGR`, `GRBG`, `GBRG`); when CFA is active, samples stride-2 neighbors (`±2 px`) to preserve exact Bayer sub-channel phase without cross-channel color bleeding before debayering or CFA Sparse Drizzle.
+
 

@@ -137,6 +137,9 @@ void PreprocessingWizardDialog::onRunCalibrationRegister() {
     config["open_light_masters"] = m_openLightMastersChk->isChecked() ? "true" : "false";
     config["strict_dark"] = m_strictDarkChk->isChecked() ? "true" : "false";
     config["exp_tolerance"] = QString::number(m_expToleranceSpin->value()).toStdString();
+    config["cosmetic_correction"] = m_cosmeticCorrectionChk->isChecked() ? "true" : "false";
+    config["hot_sigma"] = QString::number(m_cosmeticHotSigmaSpin->value(), 'f', 2).toStdString();
+    config["cold_sigma"] = QString::number(m_cosmeticColdSigmaSpin->value(), 'f', 2).toStdString();
     config["debayer"] = m_debayerChk->isChecked() ? "true" : "false";
     config["bayer_pattern"] = m_bayerPatternCombo->currentText().toStdString();
     config["debayer_method"] = m_debayerMethodCombo->currentText().toStdString();
@@ -668,6 +671,9 @@ void PreprocessingWizardDialog::updateStepsPlan(const std::string& dummyStage) {
     std::map<std::string, std::string> config;
     config["strict_dark"] = m_strictDarkChk->isChecked() ? "true" : "false";
     config["exp_tolerance"] = QString::number(m_expToleranceSpin->value()).toStdString();
+    config["cosmetic_correction"] = m_cosmeticCorrectionChk->isChecked() ? "true" : "false";
+    config["hot_sigma"] = QString::number(m_cosmeticHotSigmaSpin->value(), 'f', 2).toStdString();
+    config["cold_sigma"] = QString::number(m_cosmeticColdSigmaSpin->value(), 'f', 2).toStdString();
     config["debayer"] = m_debayerChk->isChecked() ? "true" : "false";
     
     std::vector<std::string> bias, dark, flat, light;

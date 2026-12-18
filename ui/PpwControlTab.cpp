@@ -209,6 +209,44 @@ QWidget* PreprocessingWizardDialog::createControlTab() {
         m_expToleranceSpin->setDecimals(2);
         form->addRow("Exposure Tolerance:", m_expToleranceSpin);
 
+        m_cosmeticCorrectionChk->setChecked(true);
+        m_cosmeticCorrectionChk->setToolTip("Detect hot/cold pixels from each matched Master Dark and replace them via neighbor median (CFA-aware for OSC) during Light calibration.");
+        form->addRow("", m_cosmeticCorrectionChk);
+
+        m_cosmeticHotSigmaSpin->setRange(0.0, 50.0);
+        m_cosmeticHotSigmaSpin->setSingleStep(0.5);
+        m_cosmeticHotSigmaSpin->setValue(5.0);
+        m_cosmeticHotSigmaSpin->setDecimals(1);
+        m_cosmeticHotSigmaSpin->setSpecialValueText("Off");
+        m_cosmeticHotSigmaSpin->setToolTip("Hot pixel threshold in sigma above local dark background (0 = Off).");
+
+        m_cosmeticColdSigmaSpin->setRange(0.0, 50.0);
+        m_cosmeticColdSigmaSpin->setSingleStep(0.5);
+        m_cosmeticColdSigmaSpin->setValue(5.0);
+        m_cosmeticColdSigmaSpin->setDecimals(1);
+        m_cosmeticColdSigmaSpin->setSpecialValueText("Off");
+        m_cosmeticColdSigmaSpin->setToolTip("Cold pixel threshold in sigma below local dark background (0 = Off).");
+
+        QWidget* cosmeticSigRow = new QWidget();
+        QHBoxLayout* cosmeticSigLayout = new QHBoxLayout(cosmeticSigRow);
+        cosmeticSigLayout->setContentsMargins(0, 0, 0, 0);
+        cosmeticSigLayout->setSpacing(6);
+        cosmeticSigLayout->addWidget(m_cosmeticHotSigmaSpin);
+        cosmeticSigLayout->addWidget(new QLabel("  /  "));
+        cosmeticSigLayout->addWidget(m_cosmeticColdSigmaSpin);
+        cosmeticSigLayout->addStretch(1);
+        form->addRow("Hot / Cold σ:", cosmeticSigRow);
+
+        auto updateCosmeticSigEnabled = [this]() {
+            bool enabled = m_cosmeticCorrectionChk->isChecked();
+            m_cosmeticHotSigmaSpin->setEnabled(enabled);
+            m_cosmeticColdSigmaSpin->setEnabled(enabled);
+        };
+        updateCosmeticSigEnabled();
+        connect(m_cosmeticCorrectionChk, &QCheckBox::toggled, this, [updateCosmeticSigEnabled](bool) {
+            updateCosmeticSigEnabled();
+        });
+
         form->addRow("", m_debayerChk);
 
         m_bayerPatternCombo->addItems({"RGGB", "BGGR", "GRBG", "GBRG"});
@@ -662,6 +700,9 @@ QJsonObject PreprocessingWizardDialog::serializeControlState() const {
     // Grouping
     obj["strict_dark"] = m_strictDarkChk->isChecked();
     obj["exp_tolerance"] = m_expToleranceSpin->value();
+    obj["cosmetic_correction"] = m_cosmeticCorrectionChk->isChecked();
+    obj["hot_sigma"] = m_cosmeticHotSigmaSpin->value();
+    obj["cold_sigma"] = m_cosmeticColdSigmaSpin->value();
     obj["debayer"] = m_debayerChk->isChecked();
     obj["bayer_pattern"] = m_bayerPatternCombo->currentText();
     obj["debayer_method"] = m_debayerMethodCombo->currentText();
@@ -745,6 +786,9 @@ void PreprocessingWizardDialog::restoreControlState(const QJsonObject& obj) {
     if (obj.contains("open_light_masters")) m_openLightMastersChk->setChecked(obj["open_light_masters"].toBool());
     if (obj.contains("strict_dark")) m_strictDarkChk->setChecked(obj["strict_dark"].toBool());
     if (obj.contains("exp_tolerance")) m_expToleranceSpin->setValue(obj["exp_tolerance"].toDouble());
+    if (obj.contains("cosmetic_correction")) m_cosmeticCorrectionChk->setChecked(obj["cosmetic_correction"].toBool());
+    if (obj.contains("hot_sigma")) m_cosmeticHotSigmaSpin->setValue(obj["hot_sigma"].toDouble());
+    if (obj.contains("cold_sigma")) m_cosmeticColdSigmaSpin->setValue(obj["cold_sigma"].toDouble());
     if (obj.contains("debayer")) m_debayerChk->setChecked(obj["debayer"].toBool());
     if (obj.contains("bayer_pattern")) {
         int idx = m_bayerPatternCombo->findText(obj["bayer_pattern"].toString());

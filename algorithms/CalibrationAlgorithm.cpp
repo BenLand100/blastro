@@ -16,13 +16,16 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "CalibrationAlgorithm.h"
+#include "algorithms/CalibrationAlgorithm.h"
 #include "core/GrayscaleImage.h"
 #include "core/RGBImage.h"
 #include "core/ImageBatch.h"
 #include "core/ImageBuffer.h"
+#include "core/MathUtils.h"
 #include "core/TempDirectory.h"
 #include "io/FitsIO.h"
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <stdexcept>
 #include <vector>
@@ -32,15 +35,219 @@
 #include <QElapsedTimer>
 #include <omp.h>
 #include "core/Preferences.h"
-#include "PreprocessingPipeline.h"
+#include "algorithms/PreprocessingPipeline.h"
 
 namespace blastro {
+
+static inline void insertionSortFloats(float* arr, int n) {
+    for (int i = 1; i < n; ++i) {
+        float key = arr[i];
+        int j = i - 1;
+        while (j >= 0 && arr[j] > key) {
+            arr[j + 1] = arr[j];
+            --j;
+        }
+        arr[j + 1] = key;
+    }
+}
+
+static inline float localNeighborMedian8(const float* data, int w, int h, int x, int y) {
+    float nb[8];
+    int n = 0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        int ny = y + dy;
+        if (ny < 0 || ny >= h) continue;
+        int rowOff = ny * w;
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx == 0 && dy == 0) continue;
+            int nx = x + dx;
+            if (nx < 0 || nx >= w) continue;
+            float v = data[rowOff + nx];
+            if (!std::isnan(v)) {
+                nb[n++] = v;
+            }
+        }
+    }
+    if (n == 0) return data[y * w + x];
+    insertionSortFloats(nb, n);
+    return (n % 2 == 1) ? nb[n / 2] : 0.5f * (nb[n / 2 - 1] + nb[n / 2]);
+}
+
+static bool detectCfaFromMetadata(const ImageMetadata& meta) {
+    auto it = meta.fitsKeywords.find("BAYERPAT");
+    if (it == meta.fitsKeywords.end()) return false;
+    std::string pat = it->second;
+    pat.erase(std::remove_if(pat.begin(), pat.end(), [](unsigned char c) {
+        return c == '\'' || c == '"' || std::isspace(c);
+    }), pat.end());
+    std::transform(pat.begin(), pat.end(), pat.begin(), [](unsigned char c) {
+        return static_cast<char>(std::toupper(c));
+    });
+    return pat == "RGGB" || pat == "BGGR" || pat == "GRBG" || pat == "GBRG";
+}
+
+CalibrationAlgorithm::BadPixelMap CalibrationAlgorithm::buildBadPixelMap(
+    const GrayscaleImagePtr& dark,
+    double hotSigma,
+    double coldSigma) {
+    BadPixelMap map;
+    if (!dark || (hotSigma <= 0.0 && coldSigma <= 0.0)) {
+        return map;
+    }
+
+    int w = dark->width();
+    int h = dark->height();
+    if (w < 3 || h < 3) {
+        return map;
+    }
+
+    int numPixels = w * h;
+    const float* darkData = dark->buffer()->data();
+
+    // Estimate dark pixel-to-pixel residual median and MAD on a dense odd-stride sample.
+    // Using local 3x3 neighbor-median residuals makes detection immune to smooth amp glow.
+    int step = std::max(1, numPixels / 200000);
+    if (step > 1 && (step % 2 == 0)) ++step;
+
+    std::vector<float> sampleResiduals;
+    sampleResiduals.reserve(static_cast<size_t>(std::min(numPixels, 220000)));
+    for (int i = 0; i < numPixels; i += step) {
+        float v = darkData[i];
+        if (std::isnan(v)) continue;
+        int y = i / w;
+        int x = i - y * w;
+        sampleResiduals.push_back(v - localNeighborMedian8(darkData, w, h, x, y));
+    }
+
+    if (sampleResiduals.empty()) {
+        return map;
+    }
+
+    float medR = MathUtils::computeMedian(sampleResiduals);
+    std::vector<float> absDev(sampleResiduals.size());
+    for (size_t i = 0; i < sampleResiduals.size(); ++i) {
+        absDev[i] = std::abs(sampleResiduals[i] - medR);
+    }
+    float madR = MathUtils::computeMedian(absDev);
+
+    double sigma = 1.4826 * static_cast<double>(madR);
+    double effSigma = std::max(sigma, 1e-6);
+    double hotThresh = static_cast<double>(medR) + hotSigma * effSigma;
+    double coldThresh = static_cast<double>(medR) - coldSigma * effSigma;
+
+    map.width = w;
+    map.height = h;
+    map.residualSigma = sigma;
+    map.mask.assign(static_cast<size_t>(numPixels), 0);
+
+    int hotCount = 0;
+    int coldCount = 0;
+    #pragma omp parallel for reduction(+:hotCount, coldCount)
+    for (int y = 0; y < h; ++y) {
+        int rowOff = y * w;
+        for (int x = 0; x < w; ++x) {
+            int idx = rowOff + x;
+            float v = darkData[idx];
+            if (std::isnan(v)) continue;
+            double r = static_cast<double>(v) - static_cast<double>(localNeighborMedian8(darkData, w, h, x, y));
+            if (hotSigma > 0.0 && r > hotThresh) {
+                map.mask[static_cast<size_t>(idx)] = 1;
+                ++hotCount;
+            } else if (coldSigma > 0.0 && r < coldThresh) {
+                map.mask[static_cast<size_t>(idx)] = 2;
+                ++coldCount;
+            }
+        }
+    }
+
+    map.hotCount = hotCount;
+    map.coldCount = coldCount;
+    map.badIndices.reserve(static_cast<size_t>(hotCount + coldCount));
+    for (int i = 0; i < numPixels; ++i) {
+        if (map.mask[static_cast<size_t>(i)] != 0) {
+            map.badIndices.push_back(i);
+        }
+    }
+
+    return map;
+}
+
+void CalibrationAlgorithm::applyCosmeticCorrection(ImageBuffer& buffer,
+                                                   const BadPixelMap& map,
+                                                   bool cfaAware) {
+    if (map.badIndices.empty()) return;
+    int w = buffer.width();
+    int h = buffer.height();
+    if (w != map.width || h != map.height) return;
+
+    float* data = buffer.data();
+    const uint8_t* mask = map.mask.data();
+    int stride = cfaAware ? 2 : 1;
+    int numBad = static_cast<int>(map.badIndices.size());
+
+    // Every read accesses mask[ni] == 0 and every write modifies mask[idx] != 0,
+    // so the read and write sets are strictly disjoint and lock-free in OpenMP.
+    #pragma omp parallel for if(numBad > 256)
+    for (int k = 0; k < numBad; ++k) {
+        int idx = map.badIndices[static_cast<size_t>(k)];
+        int y = idx / w;
+        int x = idx - y * w;
+
+        float nb[16];
+        int n = 0;
+        for (int dy = -1; dy <= 1; ++dy) {
+            int ny = y + dy * stride;
+            if (ny < 0 || ny >= h) continue;
+            int rowOff = ny * w;
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (dx == 0 && dy == 0) continue;
+                int nx = x + dx * stride;
+                if (nx < 0 || nx >= w) continue;
+                int ni = rowOff + nx;
+                if (mask[ni] == 0) {
+                    float v = data[ni];
+                    if (!std::isnan(v)) {
+                        nb[n++] = v;
+                    }
+                }
+            }
+        }
+
+        // Fallback ring at radius 2*stride for clustered bad pixels (still same CFA phase)
+        if (n == 0) {
+            for (int dy = -2; dy <= 2; ++dy) {
+                int ny = y + dy * stride;
+                if (ny < 0 || ny >= h) continue;
+                int rowOff = ny * w;
+                for (int dx = -2; dx <= 2; ++dx) {
+                    if (std::abs(dx) < 2 && std::abs(dy) < 2) continue;
+                    int nx = x + dx * stride;
+                    if (nx < 0 || nx >= w) continue;
+                    int ni = rowOff + nx;
+                    if (mask[ni] == 0) {
+                        float v = data[ni];
+                        if (!std::isnan(v)) {
+                            nb[n++] = v;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (n > 0) {
+            insertionSortFloats(nb, n);
+            data[idx] = (n % 2 == 1) ? nb[n / 2] : 0.5f * (nb[n / 2 - 1] + nb[n / 2]);
+        }
+    }
+}
 
 static GrayscaleImagePtr calibrateChannel(GrayscaleImagePtr input,
                                          GrayscaleImagePtr bias,
                                          GrayscaleImagePtr dark,
                                          GrayscaleImagePtr flat,
                                          float flatMean = 0.0f,
+                                         const CalibrationAlgorithm::BadPixelMap* badMap = nullptr,
+                                         bool cfaAware = false,
                                          std::function<void(int)> progressSub = nullptr) {
     if (!input) {
         throw std::runtime_error("Input channel is null");
@@ -129,6 +336,11 @@ static GrayscaleImagePtr calibrateChannel(GrayscaleImagePtr input,
         }
     }
 
+    // Apply dark-based cosmetic correction after dark/bias subtraction and flat division
+    if (badMap && !badMap->badIndices.empty()) {
+        CalibrationAlgorithm::applyCosmeticCorrection(*outBuffer, *badMap, cfaAware);
+    }
+
     // Ensure final 100% progress update is sent
     if (progressSub && lastPercent < 100) {
         progressSub(100);
@@ -146,9 +358,16 @@ void CalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
     std::string inputName = config.at("input_name");
     std::string outputName = config.at("output_name");
     
-    std::string biasName = config.at("bias_name");
-    std::string darkName = config.at("dark_name");
-    std::string flatName = config.at("flat_name");
+    std::string biasName = config.count("bias_name") ? config.at("bias_name") : "";
+    std::string darkName = config.count("dark_name") ? config.at("dark_name") : "";
+    std::string flatName = config.count("flat_name") ? config.at("flat_name") : "";
+
+    bool cosmeticCorrection = config.count("cosmetic_correction")
+        ? (config.at("cosmetic_correction") == "true" || config.at("cosmetic_correction") == "1")
+        : true;
+    double hotSigma = config.count("hot_sigma") ? std::stod(config.at("hot_sigma")) : 5.0;
+    double coldSigma = config.count("cold_sigma") ? std::stod(config.at("cold_sigma")) : 5.0;
+    std::string cosmeticCfaMode = config.count("cosmetic_cfa") ? config.at("cosmetic_cfa") : "auto";
 
     int threads = config.count("threads") ? std::stoi(config.at("threads")) : -1;
     if (threads <= 0) {
@@ -198,6 +417,52 @@ void CalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
             darkB = img->b();
         }
     }
+
+    // 2b. Precompute dark-based bad pixel map(s) once if cosmetic correction is enabled
+    BadPixelMap badMapR, badMapG, badMapB;
+    const BadPixelMap* badMapRPtr = nullptr;
+    const BadPixelMap* badMapGPtr = nullptr;
+    const BadPixelMap* badMapBPtr = nullptr;
+    if (cosmeticCorrection && darkR && (hotSigma > 0.0 || coldSigma > 0.0)) {
+        QElapsedTimer bpmTimer;
+        bpmTimer.start();
+        badMapR = buildBadPixelMap(darkR, hotSigma, coldSigma);
+        badMapRPtr = &badMapR;
+
+        if (darkG == darkR) {
+            badMapGPtr = badMapRPtr;
+        } else if (darkG) {
+            badMapG = buildBadPixelMap(darkG, hotSigma, coldSigma);
+            badMapGPtr = &badMapG;
+        }
+
+        if (darkB == darkR) {
+            badMapBPtr = badMapRPtr;
+        } else if (darkB) {
+            badMapB = buildBadPixelMap(darkB, hotSigma, coldSigma);
+            badMapBPtr = &badMapB;
+        }
+
+        double totalPixels = static_cast<double>(darkR->width()) * static_cast<double>(darkR->height());
+        double pct = (totalPixels > 0.0)
+            ? (100.0 * static_cast<double>(badMapR.badIndices.size()) / totalPixels)
+            : 0.0;
+        Logger::info("Calibration", QString("Dark cosmetic correction map built in %1 ms: %2 hot, %3 cold pixels (%4% of frame, dark sigma=%5, thresholds=+%6/-%7 sigma, cfa=%8)")
+                     .arg(bpmTimer.elapsed())
+                     .arg(badMapR.hotCount)
+                     .arg(badMapR.coldCount)
+                     .arg(pct, 0, 'f', 4)
+                     .arg(badMapR.residualSigma, 0, 'g', 4)
+                     .arg(hotSigma, 0, 'f', 1)
+                     .arg(coldSigma, 0, 'f', 1)
+                     .arg(QString::fromStdString(cosmeticCfaMode)));
+    }
+
+    auto resolveCfaAware = [&](const ImageMetadata& meta) -> bool {
+        if (cosmeticCfaMode == "true" || cosmeticCfaMode == "1") return true;
+        if (cosmeticCfaMode == "false" || cosmeticCfaMode == "0") return false;
+        return detectCfaFromMetadata(meta);
+    };
 
     // 3. Resolve optional Flat frame and pre-calculate channel means once
     GrayscaleImagePtr flatR = nullptr, flatG = nullptr, flatB = nullptr;
@@ -308,15 +573,16 @@ void CalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
             bool frameRGB = std::holds_alternative<RGBImagePtr>(frame);
             if (frameRGB) {
                 auto rgb = std::get<RGBImagePtr>(frame);
-                auto calR = calibrateChannel(rgb->r(), biasR, darkR, flatR, flatMeanR);
-                auto calG = calibrateChannel(rgb->g(), biasG, darkG, flatG, flatMeanG);
-                auto calB = calibrateChannel(rgb->b(), biasB, darkB, flatB, flatMeanB);
+                auto calR = calibrateChannel(rgb->r(), biasR, darkR, flatR, flatMeanR, badMapRPtr, false);
+                auto calG = calibrateChannel(rgb->g(), biasG, darkG, flatG, flatMeanG, badMapGPtr, false);
+                auto calB = calibrateChannel(rgb->b(), biasB, darkB, flatB, flatMeanB, badMapBPtr, false);
                 auto calRgb = std::make_shared<RGBImage>(calR, calG, calB);
                 calRgb->setMetadata(rgb->metadata());
                 calibratedFrame = calRgb;
             } else {
                 auto gray = std::get<GrayscaleImagePtr>(frame);
-                auto calGray = calibrateChannel(gray, biasR, darkR, flatR, flatMeanR);
+                bool cfaAware = resolveCfaAware(gray->metadata());
+                auto calGray = calibrateChannel(gray, biasR, darkR, flatR, flatMeanR, badMapRPtr, cfaAware);
                 calGray->setMetadata(gray->metadata());
                 calibratedFrame = calGray;
             }
@@ -381,15 +647,16 @@ void CalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
         bool isRGB = std::holds_alternative<RGBImagePtr>(inputElem);
         if (isRGB) {
             auto rgb = std::get<RGBImagePtr>(inputElem);
-            auto calR = calibrateChannel(rgb->r(), biasR, darkR, flatR, flatMeanR, [progress](int p) { if (progress) progress(p / 3); });
-            auto calG = calibrateChannel(rgb->g(), biasG, darkG, flatG, flatMeanG, [progress](int p) { if (progress) progress(33 + p / 3); });
-            auto calB = calibrateChannel(rgb->b(), biasB, darkB, flatB, flatMeanB, [progress](int p) { if (progress) progress(66 + p / 3); });
+            auto calR = calibrateChannel(rgb->r(), biasR, darkR, flatR, flatMeanR, badMapRPtr, false, [progress](int p) { if (progress) progress(p / 3); });
+            auto calG = calibrateChannel(rgb->g(), biasG, darkG, flatG, flatMeanG, badMapGPtr, false, [progress](int p) { if (progress) progress(33 + p / 3); });
+            auto calB = calibrateChannel(rgb->b(), biasB, darkB, flatB, flatMeanB, badMapBPtr, false, [progress](int p) { if (progress) progress(66 + p / 3); });
             auto calRGB = std::make_shared<RGBImage>(calR, calG, calB);
             calRGB->setMetadata(rgb->metadata());
             workspace.registerElement(outputName, calRGB, visible);
         } else {
             auto gray = std::get<GrayscaleImagePtr>(inputElem);
-            auto calGray = calibrateChannel(gray, biasR, darkR, flatR, flatMeanR, progress);
+            bool cfaAware = resolveCfaAware(gray->metadata());
+            auto calGray = calibrateChannel(gray, biasR, darkR, flatR, flatMeanR, badMapRPtr, cfaAware, progress);
             calGray->setMetadata(gray->metadata());
             workspace.registerElement(outputName, calGray, visible);
         }

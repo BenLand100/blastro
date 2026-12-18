@@ -129,6 +129,9 @@ private:
     // Control Tab — Grouping section
     QCheckBox* m_strictDarkChk;
     QDoubleSpinBox* m_expToleranceSpin;
+    QCheckBox* m_cosmeticCorrectionChk;
+    QDoubleSpinBox* m_cosmeticHotSigmaSpin;
+    QDoubleSpinBox* m_cosmeticColdSigmaSpin;
     QCheckBox* m_debayerChk;
     QComboBox* m_bayerPatternCombo;
     QComboBox* m_debayerMethodCombo;

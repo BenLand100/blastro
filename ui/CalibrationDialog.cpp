@@ -22,6 +22,7 @@
 #include <QVBoxLayout>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QMessageBox>
 
 namespace blastro {
@@ -85,6 +86,56 @@ CalibrationDialog::CalibrationDialog(WorkspaceRegistry& workspace, QWidget* pare
     formLayout->addRow("Dark Image (Optional):", m_darkCombo);
     formLayout->addRow("Flat Image (Optional):", m_flatCombo);
 
+    // Dark-based Cosmetic Correction controls
+    m_cosmeticChk = new QCheckBox("Dark Cosmetic Correction (Hot/Cold Pixels)", this);
+    m_cosmeticChk->setChecked(true);
+    m_cosmeticChk->setToolTip("Detect hot and cold pixels from the Master Dark and replace them using the median of good neighbors.");
+    formLayout->addRow("", m_cosmeticChk);
+
+    m_hotSigmaSpin = new QDoubleSpinBox(this);
+    m_hotSigmaSpin->setRange(0.0, 50.0);
+    m_hotSigmaSpin->setSingleStep(0.5);
+    m_hotSigmaSpin->setDecimals(1);
+    m_hotSigmaSpin->setValue(5.0);
+    m_hotSigmaSpin->setSpecialValueText("Off");
+    m_hotSigmaSpin->setToolTip("Hot pixel threshold in sigma above local dark background (0 = Off).");
+
+    m_coldSigmaSpin = new QDoubleSpinBox(this);
+    m_coldSigmaSpin->setRange(0.0, 50.0);
+    m_coldSigmaSpin->setSingleStep(0.5);
+    m_coldSigmaSpin->setDecimals(1);
+    m_coldSigmaSpin->setValue(5.0);
+    m_coldSigmaSpin->setSpecialValueText("Off");
+    m_coldSigmaSpin->setToolTip("Cold pixel threshold in sigma below local dark background (0 = Off).");
+
+    QWidget* sigRow = new QWidget(this);
+    QHBoxLayout* sigLayout = new QHBoxLayout(sigRow);
+    sigLayout->setContentsMargins(0, 0, 0, 0);
+    sigLayout->setSpacing(6);
+    sigLayout->addWidget(m_hotSigmaSpin);
+    sigLayout->addWidget(new QLabel(" / ", this));
+    sigLayout->addWidget(m_coldSigmaSpin);
+    sigLayout->addStretch(1);
+    formLayout->addRow("Hot / Cold σ:", sigRow);
+
+    m_cosmeticCfaCombo = new QComboBox(this);
+    m_cosmeticCfaCombo->addItem("Auto (Detect BAYERPAT)", "auto");
+    m_cosmeticCfaCombo->addItem("CFA (Bayer Stride-2)", "true");
+    m_cosmeticCfaCombo->addItem("Mono / RGB (Stride-1)", "false");
+    m_cosmeticCfaCombo->setToolTip("Neighbor sampling pattern for bad pixel replacement.");
+    formLayout->addRow("Cosmetic Mode:", m_cosmeticCfaCombo);
+
+    auto updateCosmeticEnabled = [this]() {
+        bool enabled = m_cosmeticChk->isChecked();
+        m_hotSigmaSpin->setEnabled(enabled);
+        m_coldSigmaSpin->setEnabled(enabled);
+        m_cosmeticCfaCombo->setEnabled(enabled);
+    };
+    connect(m_cosmeticChk, &QCheckBox::toggled, this, [updateCosmeticEnabled](bool) {
+        updateCosmeticEnabled();
+    });
+    updateCosmeticEnabled();
+
     mainLayout->addLayout(formLayout);
 
     mainLayout->addStretch(1); // Content top-justifies; buttons pin to bottom
@@ -126,6 +177,10 @@ std::map<std::string, std::string> CalibrationDialog::getConfig() const {
     config["bias_name"] = m_biasCombo->currentData().toString().toStdString();
     config["dark_name"] = m_darkCombo->currentData().toString().toStdString();
     config["flat_name"] = m_flatCombo->currentData().toString().toStdString();
+    config["cosmetic_correction"] = m_cosmeticChk->isChecked() ? "true" : "false";
+    config["hot_sigma"] = QString::number(m_hotSigmaSpin->value(), 'f', 2).toStdString();
+    config["cold_sigma"] = QString::number(m_coldSigmaSpin->value(), 'f', 2).toStdString();
+    config["cosmetic_cfa"] = m_cosmeticCfaCombo->currentData().toString().toStdString();
     return config;
 }
 
@@ -191,6 +246,10 @@ QJsonObject CalibrationDialog::serializeState() const {
     obj["bias_name"] = m_biasCombo->currentData().toString();
     obj["dark_name"] = m_darkCombo->currentData().toString();
     obj["flat_name"] = m_flatCombo->currentData().toString();
+    obj["cosmetic_correction"] = m_cosmeticChk->isChecked();
+    obj["hot_sigma"] = m_hotSigmaSpin->value();
+    obj["cold_sigma"] = m_coldSigmaSpin->value();
+    obj["cosmetic_cfa"] = m_cosmeticCfaCombo->currentData().toString();
     return obj;
 }
 
@@ -207,6 +266,19 @@ void CalibrationDialog::restoreState(const QJsonObject& obj) {
     if (obj.contains("flat_name")) {
         int idx = m_flatCombo->findData(obj["flat_name"].toString());
         if (idx >= 0) m_flatCombo->setCurrentIndex(idx);
+    }
+    if (obj.contains("cosmetic_correction")) {
+        m_cosmeticChk->setChecked(obj["cosmetic_correction"].toBool());
+    }
+    if (obj.contains("hot_sigma")) {
+        m_hotSigmaSpin->setValue(obj["hot_sigma"].toDouble());
+    }
+    if (obj.contains("cold_sigma")) {
+        m_coldSigmaSpin->setValue(obj["cold_sigma"].toDouble());
+    }
+    if (obj.contains("cosmetic_cfa")) {
+        int idx = m_cosmeticCfaCombo->findData(obj["cosmetic_cfa"].toString());
+        if (idx >= 0) m_cosmeticCfaCombo->setCurrentIndex(idx);
     }
 }
 

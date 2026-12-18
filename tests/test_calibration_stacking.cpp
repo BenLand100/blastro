@@ -608,6 +608,151 @@ void testDrizzlePixelRejection() {
 }
 
 
+void testDarkCosmeticCorrection() {
+    std::cout << "Running Dark Cosmetic Correction Test..." << std::endl;
+
+    const int W = 64, H = 64;
+    std::mt19937 rng(42);
+    std::normal_distribution<float> darkNoise(0.02f, 0.0005f);
+
+    // 1. Mono test with smooth amp glow + isolated hot pixel, cold pixel, and 2x2 hot cluster
+    auto dark = std::make_shared<GrayscaleImage>(W, H);
+    auto light = std::make_shared<GrayscaleImage>(W, H);
+    float* dData = dark->buffer()->data();
+    float* lData = light->buffer()->data();
+
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            // Smooth amp glow ramp in bottom-right corner (up to +0.06)
+            float gx = std::max(0.0f, (x - 32) / 32.0f);
+            float gy = std::max(0.0f, (y - 32) / 32.0f);
+            float ampGlow = 0.06f * gx * gx * gy * gy;
+            float dVal = darkNoise(rng) + ampGlow;
+            dData[y * W + x] = dVal;
+            lData[y * W + x] = 0.20f + dVal; // True calibrated sky = 0.20
+        }
+    }
+
+    // Inject hot pixel at (20, 20): saturated in light (1.0), hot in dark (+0.40)
+    // Pure subtraction leaves 1.0 - 0.42 = 0.58 instead of 0.20!
+    dData[20 * W + 20] += 0.40f;
+    lData[20 * W + 20] = 1.0f;
+
+    // Inject cold/dead pixel at (40, 40): depressed in dark (-0.018), dead in light (0.0)
+    dData[40 * W + 40] -= 0.018f;
+    lData[40 * W + 40] = 0.0f;
+
+    // Inject 2x2 hot pixel cluster at (10..11, 10..11)
+    for (int dy = 0; dy <= 1; ++dy) {
+        for (int dx = 0; dx <= 1; ++dx) {
+            dData[(10 + dy) * W + (10 + dx)] += 0.35f;
+            lData[(10 + dy) * W + (10 + dx)] = 1.0f;
+        }
+    }
+
+    auto bpm = CalibrationAlgorithm::buildBadPixelMap(dark, 5.0, 5.0);
+    std::cout << "  [mono bpm] hot=" << bpm.hotCount << ", cold=" << bpm.coldCount
+              << ", sigma=" << bpm.residualSigma << std::endl;
+    assert(bpm.mask[20 * W + 20] == 1 && "Isolated hot pixel not detected!");
+    assert(bpm.mask[40 * W + 40] == 2 && "Isolated cold pixel not detected!");
+    assert(bpm.mask[10 * W + 10] == 1 && bpm.mask[11 * W + 11] == 1 && "2x2 hot cluster not detected!");
+    // Amp glow corner pixel (60, 60) must NOT be falsely flagged
+    assert(bpm.mask[60 * W + 60] == 0 && "Smooth amp glow falsely flagged as bad pixel!");
+    assert(bpm.hotCount < 25 && bpm.coldCount < 25 && "Too many false positives in bad pixel map!");
+
+    WorkspaceRegistry ws;
+    ws.registerElement("master_dark", dark);
+    ws.registerElement("mono_light", light);
+
+    CalibrationAlgorithm calibrator;
+    calibrator.execute(ws, {
+        {"input_name", "mono_light"},
+        {"output_name", "mono_cal_on"},
+        {"bias_name", ""},
+        {"dark_name", "master_dark"},
+        {"flat_name", ""},
+        {"cosmetic_correction", "true"},
+        {"hot_sigma", "5.0"},
+        {"cold_sigma", "5.0"},
+        {"cosmetic_cfa", "false"}
+    });
+    calibrator.execute(ws, {
+        {"input_name", "mono_light"},
+        {"output_name", "mono_cal_off"},
+        {"bias_name", ""},
+        {"dark_name", "master_dark"},
+        {"flat_name", ""},
+        {"cosmetic_correction", "false"}
+    });
+
+    auto calOn = std::get<GrayscaleImagePtr>(ws.getElement("mono_cal_on"));
+    auto calOff = std::get<GrayscaleImagePtr>(ws.getElement("mono_cal_off"));
+
+    float hotOn = calOn->buffer()->pixel(20, 20);
+    float hotOff = calOff->buffer()->pixel(20, 20);
+    float coldOn = calOn->buffer()->pixel(40, 40);
+    float clusterOn = calOn->buffer()->pixel(10, 10);
+    std::cout << "  [mono cal] hot(on)=" << hotOn << ", hot(off)=" << hotOff
+              << ", cold(on)=" << coldOn << ", cluster(on)=" << clusterOn << std::endl;
+
+    assert(approxEqual(hotOn, 0.20, 0.005) && "Hot pixel was not repaired by cosmetic correction!");
+    assert(hotOff > 0.50f && "Cosmetic correction disabled should leave hot pixel residual!");
+    assert(approxEqual(coldOn, 0.20, 0.005) && "Cold pixel was not repaired by cosmetic correction!");
+    assert(approxEqual(clusterOn, 0.20, 0.005) && "2x2 hot cluster was not repaired!");
+
+    // 2. CFA-aware (RGGB) test: verify auto-detection from BAYERPAT uses stride-2 same-color neighbors
+    auto cfaLight = std::make_shared<GrayscaleImage>(W, H);
+    ImageMetadata meta;
+    meta.fitsKeywords["BAYERPAT"] = "RGGB";
+    cfaLight->setMetadata(meta);
+    float* cData = cfaLight->buffer()->data();
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            float sky = ((x % 2 == 0) && (y % 2 == 0)) ? 0.50f   // R
+                      : ((x % 2 == 1) && (y % 2 == 1)) ? 0.10f   // B
+                                                       : 0.15f;  // G
+            cData[y * W + x] = sky + dData[y * W + x];
+        }
+    }
+    // Hot pixel at R photosite (20, 20) is saturated in the CFA light
+    cData[20 * W + 20] = 1.0f;
+    ws.registerElement("cfa_light", cfaLight);
+
+    calibrator.execute(ws, {
+        {"input_name", "cfa_light"},
+        {"output_name", "cfa_cal_auto"},
+        {"bias_name", ""},
+        {"dark_name", "master_dark"},
+        {"flat_name", ""},
+        {"cosmetic_correction", "true"},
+        {"hot_sigma", "5.0"},
+        {"cold_sigma", "5.0"},
+        {"cosmetic_cfa", "auto"}
+    });
+    calibrator.execute(ws, {
+        {"input_name", "cfa_light"},
+        {"output_name", "cfa_cal_mono"},
+        {"bias_name", ""},
+        {"dark_name", "master_dark"},
+        {"flat_name", ""},
+        {"cosmetic_correction", "true"},
+        {"hot_sigma", "5.0"},
+        {"cold_sigma", "5.0"},
+        {"cosmetic_cfa", "false"}
+    });
+
+    auto cfaAuto = std::get<GrayscaleImagePtr>(ws.getElement("cfa_cal_auto"));
+    auto cfaMono = std::get<GrayscaleImagePtr>(ws.getElement("cfa_cal_mono"));
+    float rAuto = cfaAuto->buffer()->pixel(20, 20);
+    float rMono = cfaMono->buffer()->pixel(20, 20);
+    std::cout << "  [cfa cal] R@(20,20) auto(CFA)=" << rAuto << " (expected 0.50), mono=" << rMono << " (expected ~0.125)" << std::endl;
+    assert(approxEqual(rAuto, 0.50, 0.005) && "CFA-aware cosmetic correction failed to use same-color R neighbors!");
+    assert(rMono < 0.20f && "Mono mode should sample immediate G/B neighbors!");
+
+    std::cout << "[+] Dark Cosmetic Correction Test PASSED." << std::endl << std::endl;
+}
+
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     blastro_test::installSilentMessageHandler();
@@ -618,6 +763,7 @@ int main(int argc, char** argv) {
 
     RUN_TEST(testStackingMathematics);
     RUN_TEST(testCalibrationPipeline);
+    RUN_TEST(testDarkCosmeticCorrection);
     RUN_TEST(testStackingReferenceSelectionAndFrameMetrics);
     RUN_TEST(testDrizzlePixelRejection);
 

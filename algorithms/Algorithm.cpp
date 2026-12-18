@@ -82,12 +82,16 @@ ParameterSchema Algorithm::schemaForName(const std::string& name) {
     std::string canon = canonicalAlgorithmName(name);
 
     if (canon == "Calibration") {
-        return ParameterSchema("Calibration", "Subtracts Master Bias/Dark and divides by Master Flat.", {
+        return ParameterSchema("Calibration", "Subtracts Master Bias/Dark, applies optional dark-based cosmetic correction, and divides by Master Flat.", {
             P::makeWorkspaceRef("input_name", "Input", true, "Input image or batch name."),
             P::makeWorkspaceRef("output_name", "Output", true, "Output image or batch name."),
             P::makeWorkspaceRef("bias_name", "Master Bias", false, "Optional master bias image."),
             P::makeWorkspaceRef("dark_name", "Master Dark", false, "Optional master dark image."),
             P::makeWorkspaceRef("flat_name", "Master Flat", false, "Optional master flat image."),
+            P::makeBool("cosmetic_correction", "Dark Cosmetic Correction", true, "Detect hot/cold pixels from Master Dark and replace them via neighbor median."),
+            P::makeDouble("hot_sigma", "Hot Pixel Sigma", 5.0, true, 0.0, true, 50.0, "Hot pixel threshold in sigma above local dark background (0 disables)."),
+            P::makeDouble("cold_sigma", "Cold Pixel Sigma", 5.0, true, 0.0, true, 50.0, "Cold pixel threshold in sigma below local dark background (0 disables)."),
+            P::makeEnum("cosmetic_cfa", "Cosmetic CFA Mode", "auto", {"auto", "true", "false"}, "Neighbor sampling mode (auto detects BAYERPAT; true forces stride-2 CFA; false forces mono)."),
             P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = Preferences default).")
         });
     }

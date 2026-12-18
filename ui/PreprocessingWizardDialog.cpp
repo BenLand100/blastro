@@ -83,6 +83,9 @@ PreprocessingWizardDialog::PreprocessingWizardDialog(WorkspaceRegistry& workspac
       // Grouping
       m_strictDarkChk(new QCheckBox(this)),
       m_expToleranceSpin(new QDoubleSpinBox(this)),
+      m_cosmeticCorrectionChk(new QCheckBox("Dark Cosmetic Correction (Hot/Cold Pixels)", this)),
+      m_cosmeticHotSigmaSpin(new QDoubleSpinBox(this)),
+      m_cosmeticColdSigmaSpin(new QDoubleSpinBox(this)),
       m_debayerChk(new QCheckBox("Debayer raw lights (OSC)", this)),
       m_bayerPatternCombo(new QComboBox(this)),
       m_debayerMethodCombo(new QComboBox(this)),

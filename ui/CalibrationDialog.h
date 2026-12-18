@@ -18,7 +18,9 @@
 
 #pragma once
 #include "AlgorithmDialog.h"
+#include <QCheckBox>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QLineEdit>
 #include <QPushButton>
 
@@ -46,6 +48,10 @@ private:
     QComboBox* m_biasCombo;
     QComboBox* m_darkCombo;
     QComboBox* m_flatCombo;
+    QCheckBox* m_cosmeticChk;
+    QDoubleSpinBox* m_hotSigmaSpin;
+    QDoubleSpinBox* m_coldSigmaSpin;
+    QComboBox* m_cosmeticCfaCombo;
 };
 
 } // namespace blastro
