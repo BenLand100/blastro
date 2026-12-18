@@ -33,14 +33,20 @@ public:
     explicit PreferencesWindow(QWidget* parent = nullptr);
     ~PreferencesWindow() override = default;
 
+signals:
+    void preferencesSaved();
+    void pclPluginsCleared();
+
 private slots:
     void onSaveClicked();
     void onBrowseModule();
     void onBrowseLib();
     void onBrowseLibrary();
+    void onClearPclPlugins();
     void onBrowseTemp();
     void onBrowseAstap();
     void onBrowseSolveField();
+    void onBrowseRcAstro();
     void onAddRepo();
     void onRemoveRepo();
     void onResetCatalogMirrors();
@@ -58,6 +64,8 @@ private:
     QLineEdit* m_processFolderEdit;
     QLineEdit* m_astapPathEdit;
     QLineEdit* m_solveFieldPathEdit;
+    QLineEdit* m_rcAstroPathEdit;
+    QLineEdit* m_rcAstroDeviceEdit;
     QSpinBox* m_threadSpin;
     QSpinBox* m_ramSpin;
     QDoubleSpinBox* m_histLineWidthSpin;

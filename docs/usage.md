@@ -174,44 +174,38 @@ Open **Automation -> Preprocessing Wizard** to automate calibration, star detect
 
 ---
 
-## 11. Third-Party PCL Plugins Setup (DeepSNR & RC-Astro)
+## 11. RC-Astro CLI Tools & Legacy PCL Plugins
 
-BLastro includes a package installer and dynamic loader for PixInsight-compatible update repositories.
+### RC-Astro CLI Integration (Recommended)
+BLastro natively integrates with the **RC-Astro CLI** (`rc-astro`, schema versions up to v6, including `--host` identification, NDJSON progress streaming, and account-based licensing):
 
-### 1. Configure Repository Feeds
-Open **File -> Preferences** and go to the **Update Repositories** tab. Example repository URLs:
-- **DeepSNR**: `https://pixinsight.deepsnrastro.com/` (configured by default)
-- **BlurXTerminator**: `https://www.rc-astro.com/BlurXTerminator/PixInsight/`
-- **StarXTerminator**: `https://www.rc-astro.com/StarXTerminator/PixInsight/`
-- **TensorFlow CPU dependency**: `https://www.rc-astro.com/TensorFlow/PixInsight/CPU/` (required for RC-Astro neural networks)
+- **Auto-Detection & Configuration**: If `rc-astro` is available on your system `PATH`, BLastro discovers all available products (`BlurXTerminator`, `StarXTerminator`, `NoiseXTerminator`, etc.) automatically on startup. You can also set a custom binary path or default compute device (`auto`, `gpu`, `gpuN`, `cpu`) under **File -> Preferences -> General Settings -> RC-Astro CLI Tools**.
+- **Algorithms Menu**: Discovered RC-Astro tools appear in the **Algorithms** menu directly above the legacy PCL section, with their bundled SVG product icons.
+- **Dynamic Tool Dialogs**: Each tool opens a persistent MDI dialog (`RcAstroDialog`) dynamically built from `rc-astro <product> --json`, supporting grouped controls, linear/logarithmic sliders, mutually exclusive preset modes (e.g., *Correct Only*), conditional visibility/disabling (`visibleIf`/`disabledIf`), compute device and ML version selection, `PresetBar` presets, and Undo/History integration.
+- **Multi-Output Support**: Products that emit companion images (such as StarXTerminator with **Generate Star Image** enabled) automatically register the secondary image (e.g., `<output>_stars`) in the workspace.
+- **Licensing**: Click **License...** inside any RC-Astro tool dialog to view live account status, open your RC-Astro account page to mint an 8-letter activation code, or activate directly via `rc-astro license <code> --json`.
 
-### 2. Install Packages
-1. Open **File -> PCL Repo Packages**.
-2. Click **Check** to fetch and parse `updates.xri` manifests.
-3. Select the desired packages (e.g., `DeepSNR`, `BlurXTerminator`, `StarXTerminator`, `TensorFlow CPU`).
-4. Click **Download & Install**. Packages are extracted into `plugins/`:
-   - Shared library modules (`.so` / `.dll` / `.dylib`) -> `plugins/bin/`
-   - Auxiliary runtime libraries (e.g., TensorFlow) -> `plugins/lib/`
-   - Neural network models (`.pb`) -> `plugins/library/`
+### Legacy PixInsight PCL Plugins
+BLastro retains legacy support for loading PixInsight-compatible PCL modules (`.so` / `.dll` / `.dylib`) and repository feeds:
 
-### 3. Startup & Autoloading
-- In **File -> Preferences** (General Settings), enable **Preload all libraries in PCL lib folder on startup** so auxiliary libraries (such as TensorFlow) are loaded before dependent modules.
-- Restart BLastro. It scans `plugins/bin/` on startup, loads installed PCL modules, and registers them in the **Algorithms** menu.
+1. **Configure Repository Feeds**: Open **File -> Preferences -> PCL** (e.g., DeepSNR `https://pixinsight.deepsnrastro.com/`).
+2. **Install / Load Packages**: Use **File -> PCL Repo Packages** or **File -> Load PCL Module**.
+3. **Clear Installed PCL Plugins**: In **File -> Preferences -> PCL -> PCL Settings**, click **Clear Installed PCL Plugins...** to remove installed files from the PCL `bin`, `lib`, and `library` folders and clear PCL menu entries.
 
 ---
 
 ## 12. Presets & Composable Workflow Pipelines
 
 ### Saving and Sharing Presets
-- Every native algorithm window, PCL process interface, and the Preprocessing Wizard includes a compact **Preset** bar at the top.
-- Choose **Save** or **⋯ -> Save As New Preset…** to store settings in either your **Global** user library (`presets.json`, stored separately from application preferences) or the current **Project** (`project.json`).
+- Every native algorithm window, PCL process interface, and the Preprocessing Wizard includes a compact **down-arrow (`▾`) preset menu button** at the bottom-left corner.
+- Click the down-arrow button to switch between saved presets or choose **Save Preset…** / **Save As New Preset…** to store settings in either your **Global** user library (`presets.json`, stored separately from application preferences) or the current **Project** (`project.json`).
 - Use the top-level **Presets** menu to **Import**, **Export** (`.blpresets.json`), or **Manage** presets independently of image data.
 
 ### Composable `--run-workflow <json>` Pipelines
 In addition to the legacy `ppw` + `post_steps` workflow schema, `--run-workflow` accepts a general ordered `"steps"` array with optional `"presets_file"` and `"vars"`:
 - `load` / `save` / `unload` (FITS, XISF, PNG, or `format: "screenshot"`)
 - `ppw` (with optional `"preset"` and `"outputs"` list variable binding)
-- `algorithm` (any of the 11 built-in algorithms, supporting `"preset"` lookup + inline `"params"` overrides + `${var}` substitution; `Stretching` also accepts full 6-channel `stretch_state` JSON)
+- `algorithm` (any of the 12 built-in algorithms including `RcAstro`, supporting `"preset"` lookup + inline `"params"` overrides + `${var}` substitution; `Stretching` also accepts full 6-channel `stretch_state` JSON)
 - `pcl` (execute loaded PCL processes with optional `"preset"` / `"params"`)
 - `image_op` (`flip_vertical`, `mirror_horizontal`, `rotate_180`, `rotate_90_cw`, `rotate_90_ccw`, `crop`, `clone`)
 - `batch_apply` (iterate over selected frames of a workspace `ImageBatch`, applying inner `steps` in-place or to a new batch / output folder)

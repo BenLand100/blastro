@@ -58,6 +58,36 @@ QWidget* PreprocessingWizardDialog::createControlTab() {
     controlTabOuterLayout->setContentsMargins(0, 0, 0, 0);
     controlTabOuterLayout->setSpacing(0);
 
+    // Pinned top header bar (Control tab only): PresetBar on left, Expand/Collapse on right
+    QWidget* controlHeader = new QWidget(controlTab);
+    controlHeader->setStyleSheet("QWidget#ppwControlHeader { border-bottom: 1px solid #3a3a3a; }");
+    controlHeader->setObjectName("ppwControlHeader");
+    m_controlHeaderLayout = new QHBoxLayout(controlHeader);
+    m_controlHeaderLayout->setContentsMargins(12, 6, 12, 6);
+    m_controlHeaderLayout->setSpacing(8);
+
+    m_controlHeaderLayout->addStretch(1);
+
+    QPushButton* expandAllBtn = new QPushButton("Expand All", controlHeader);
+    expandAllBtn->setStyleSheet("QPushButton { padding: 3px 10px; font-size: 11px; }");
+    connect(expandAllBtn, &QPushButton::clicked, this, [this]() {
+        for (QPushButton* hdr : m_controlSectionHeaders) {
+            if (hdr && !hdr->isChecked()) hdr->setChecked(true);
+        }
+    });
+    m_controlHeaderLayout->addWidget(expandAllBtn);
+
+    QPushButton* collapseAllBtn = new QPushButton("Collapse All", controlHeader);
+    collapseAllBtn->setStyleSheet("QPushButton { padding: 3px 10px; font-size: 11px; }");
+    connect(collapseAllBtn, &QPushButton::clicked, this, [this]() {
+        for (QPushButton* hdr : m_controlSectionHeaders) {
+            if (hdr && hdr->isChecked()) hdr->setChecked(false);
+        }
+    });
+    m_controlHeaderLayout->addWidget(collapseAllBtn);
+
+    controlTabOuterLayout->addWidget(controlHeader);
+
     QScrollArea* controlScroll = new QScrollArea(controlTab);
     controlScroll->setWidgetResizable(true);
     controlScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
@@ -68,6 +98,8 @@ QWidget* PreprocessingWizardDialog::createControlTab() {
     controlLayout->setContentsMargins(12, 10, 12, 10);
     controlLayout->setSpacing(6);
 
+    m_controlSectionHeaders.clear();
+
     // Helper lambda to build a collapsible section
     // Returns {headerBtn, contentWidget, contentLayout}
     auto makeSectionHeader = [&](const QString& title, bool expanded) -> std::tuple<QPushButton*, QWidget*, QFormLayout*> {
@@ -77,6 +109,7 @@ QWidget* PreprocessingWizardDialog::createControlTab() {
         hdr->setChecked(expanded);
         hdr->setStyleSheet("QPushButton { text-align: left; }");
         hdr->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        m_controlSectionHeaders.push_back(hdr);
 
         QWidget* body = new QWidget(controlScrollContent);
         body->setVisible(expanded);
@@ -865,6 +898,14 @@ void PreprocessingWizardDialog::onAlignMethodChanged(int index) {
     m_drizzleScaleSpin->setEnabled(true);
     m_drizzleDropSizeSpin->setEnabled(isDrizzle);
     m_cfaDrizzleChk->setEnabled(isDrizzle);
+}
+
+void PreprocessingWizardDialog::attachPresetBar(QWidget* presetBar) {
+    if (!presetBar || !m_controlHeaderLayout) return;
+    QLabel* presetsLbl = new QLabel("Presets:", m_controlHeaderLayout->parentWidget());
+    presetsLbl->setStyleSheet("QLabel { color: #aaaaaa; font-size: 11px; }");
+    m_controlHeaderLayout->insertWidget(0, presetBar);
+    m_controlHeaderLayout->insertWidget(0, presetsLbl);
 }
 
 

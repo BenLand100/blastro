@@ -18,6 +18,7 @@
 
 #pragma once
 #include "core/WorkspaceRegistry.h"
+#include "algorithms/RcAstroClient.h"
 #include "WorkspaceArea.h"
 #include "ImageView.h"
 #include "pcl/PCLBridge.h"
@@ -50,6 +51,7 @@ class StarFindingDialog;
 class PreprocessingWizardDialog;
 class PlatesolveDialog;
 class ColorCalibrationDialog;
+class RcAstroDialog;
 }
 
 namespace blastro {
@@ -199,9 +201,11 @@ private slots:
     // Batch reload (invoked via QMetaObject by ProjectSerializer)
     Q_INVOKABLE void loadBatchPaths(const QStringList& paths, const QString& name);
     
-    // Plugins
+    // Plugins & external tools
     void onLoadPCLModule();
     void onCheckForUpdates();
+    void refreshRcAstroTools();
+    void clearLoadedPclPlugins();
 
 private slots:
     void updateWindowMenu();
@@ -256,9 +260,19 @@ private:
 
     std::unique_ptr<PCLBridge> m_pclBridge;
     std::unordered_map<QString, QMdiSubWindow*> m_openPCLInterfaces;
+    std::vector<QAction*> m_pclActions;
+
+    // RC-Astro CLI tools (discovered dynamically from rc-astro --json)
+    RcAstroProductsDoc m_rcAstroProducts;
+    std::string m_rcAstroBinaryPath;
+    QAction* m_rcAstroSeparator = nullptr;
+    std::vector<QAction*> m_rcAstroActions;
+    std::unordered_map<std::string, RcAstroDialog*> m_rcAstroDialogs;
+    std::unordered_map<std::string, QMdiSubWindow*> m_rcAstroSubWindows;
 
     void addPCLProcessToMenu(const QString& processId);
     void openPCLInterface(const QString& processId);
+    void openRcAstroTool(const std::string& productKey);
 
     // Persistent algorithm dialogs (owned by MainWindow)
     StretchingDialog*          m_stretchingDlg  = nullptr;

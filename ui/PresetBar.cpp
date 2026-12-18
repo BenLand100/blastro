@@ -19,7 +19,9 @@
 #include "ui/PresetBar.h"
 #include "core/Logger.h"
 
+#include <QActionGroup>
 #include <QApplication>
+#include <QBoxLayout>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QComboBox>
@@ -58,55 +60,42 @@ PresetBar::PresetBar(const std::string& targetType,
     , m_resetFn(std::move(resetFn)) {
 
     setObjectName("PresetBar");
-    auto* outer = new QVBoxLayout(this);
-    outer->setContentsMargins(0, 0, 0, 4);
-    outer->setSpacing(4);
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 
-    auto* row = new QHBoxLayout();
+    auto* row = new QHBoxLayout(this);
     row->setContentsMargins(0, 0, 0, 0);
-    row->setSpacing(4);
+    row->setSpacing(0);
 
-    auto* lbl = new QLabel("Preset:", this);
-    lbl->setStyleSheet("color: #aaaaaa; font-size: 11px;");
-    row->addWidget(lbl);
+    m_menuBtn = new QToolButton(this);
+    m_menuBtn->setArrowType(Qt::DownArrow);
+    m_menuBtn->setFixedSize(26, 26);
+    m_menuBtn->setPopupMode(QToolButton::InstantPopup);
+    m_menuBtn->setStyleSheet(
+        "QToolButton {"
+        "  background-color: #3a3a3a;"
+        "  color: #ffffff;"
+        "  border: 1px solid #555555;"
+        "  border-radius: 3px;"
+        "  padding: 0px;"
+        "}"
+        "QToolButton:hover { background-color: #4a4a4a; }"
+        "QToolButton:pressed, QToolButton:open { background-color: #007acc; border-color: #007acc; }"
+        "QToolButton:disabled { background-color: #161616; color: #4a4a4a; border-color: #2c2c2c; }"
+        "QToolButton::menu-indicator { image: none; }"
+    );
 
-    m_combo = new QComboBox(this);
-    m_combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    m_combo->setMinimumWidth(140);
-    m_combo->setToolTip("Select a saved preset for this tool");
-    row->addWidget(m_combo, 1);
+    m_menu = new QMenu(m_menuBtn);
+    m_menu->setStyleSheet(
+        "QMenu { background-color: #202020; color: #ffffff; border: 1px solid #555555; }"
+        "QMenu::item { padding: 4px 22px 4px 20px; }"
+        "QMenu::item:selected { background-color: #007acc; color: #ffffff; }"
+        "QMenu::item:disabled { color: #555555; background-color: transparent; }"
+        "QMenu::separator { height: 1px; background: #3a3a3a; margin: 4px 6px; }"
+    );
+    connect(m_menu, &QMenu::aboutToShow, this, &PresetBar::rebuildMenu);
+    m_menuBtn->setMenu(m_menu);
+    row->addWidget(m_menuBtn);
 
-    m_saveBtn = new QPushButton("Save", this);
-    m_saveBtn->setFixedHeight(24);
-    m_saveBtn->setToolTip("Save current settings to the active preset (or create a new preset)");
-    row->addWidget(m_saveBtn);
-
-    m_moreBtn = new QToolButton(this);
-    m_moreBtn->setText("...");
-    m_moreBtn->setFixedSize(26, 24);
-    m_moreBtn->setPopupMode(QToolButton::InstantPopup);
-    m_moreBtn->setToolTip("Preset actions");
-
-    auto* menu = new QMenu(m_moreBtn);
-    menu->addAction("Save As New Preset...", this, &PresetBar::onSaveAsClicked);
-    menu->addAction("Rename Preset...", this, &PresetBar::onRenameClicked);
-    menu->addAction("Delete Preset", this, &PresetBar::onDeleteClicked);
-    menu->addAction("Copy Between Project / Global", this, &PresetBar::onCopyScopeClicked);
-    menu->addSeparator();
-    menu->addAction("Reset to Defaults", this, &PresetBar::onResetDefaultsClicked);
-    menu->addAction("Copy as Workflow Step JSON", this, &PresetBar::onCopyWorkflowStepJson);
-    m_moreBtn->setMenu(menu);
-    row->addWidget(m_moreBtn);
-
-    outer->addLayout(row);
-
-    auto* divider = new QFrame(this);
-    divider->setFrameShape(QFrame::HLine);
-    divider->setStyleSheet("color: #3a3a3a;");
-    outer->addWidget(divider);
-
-    connect(m_combo, QOverload<int>::of(&QComboBox::activated), this, &PresetBar::onComboActivated);
-    connect(m_saveBtn, &QPushButton::clicked, this, &PresetBar::onSaveClicked);
     connect(&PresetRegistry::instance(), &PresetRegistry::presetsChanged,
             this, [this](const QString& tType, const QString& tId) {
                 if (tType.isEmpty() ||
@@ -118,6 +107,24 @@ PresetBar::PresetBar(const std::string& targetType,
     refreshPresets();
 }
 
+void PresetBar::attachToLayout(QBoxLayout* rootLayout) {
+    if (!rootLayout) return;
+    if (rootLayout->count() > 0) {
+        if (auto* lastItem = rootLayout->itemAt(rootLayout->count() - 1)) {
+            if (auto* bottomRow = qobject_cast<QHBoxLayout*>(lastItem->layout())) {
+                bottomRow->insertWidget(0, this, 0, Qt::AlignVCenter);
+                return;
+            }
+        }
+    }
+    auto* bottomRow = new QHBoxLayout();
+    bottomRow->setContentsMargins(0, 0, 0, 0);
+    bottomRow->setSpacing(6);
+    bottomRow->addWidget(this, 0, Qt::AlignVCenter);
+    bottomRow->addStretch(1);
+    rootLayout->addLayout(bottomRow);
+}
+
 void PresetBar::captureDefaultSnapshot() {
     if (!m_captureFn) return;
     auto snap = m_captureFn();
@@ -127,101 +134,122 @@ void PresetBar::captureDefaultSnapshot() {
 }
 
 void PresetBar::refreshPresets() {
-    std::string prevName;
-    PresetScope prevScope = PresetScope::Global;
-    bool hadSel = currentSelection(prevName, prevScope);
-
-    m_updatingCombo = true;
-    m_combo->clear();
-    m_combo->addItem("(Default)");
-    m_combo->setItemData(0, "", Qt::UserRole);
-
-    auto presets = PresetRegistry::instance().presetsForTarget(m_targetType, m_targetId);
-    int restoreIdx = 0;
-    for (const auto& p : presets) {
-        QString label = (p.scope == PresetScope::Project)
-                            ? QString("[Project] %1").arg(QString::fromStdString(p.name))
-                            : QString::fromStdString(p.name);
-        int idx = m_combo->count();
-        m_combo->addItem(label);
-        m_combo->setItemData(idx, QString::fromStdString(p.name), Qt::UserRole);
-        m_combo->setItemData(idx, static_cast<int>(p.scope), Qt::UserRole + 1);
-        if (hadSel && p.name == prevName && p.scope == prevScope) {
-            restoreIdx = idx;
+    if (m_hasSelection) {
+        auto existing = PresetRegistry::instance().findPreset(
+            m_targetType, m_targetId, m_selectedName, m_selectedScope);
+        if (!existing) {
+            m_hasSelection = false;
+            m_selectedName.clear();
+            m_modified = false;
         }
     }
-    m_combo->setCurrentIndex(restoreIdx);
-    m_modified = false;
-    m_updatingCombo = false;
-    updateActionStates();
+    updateButtonTooltip();
+    rebuildMenu();
 }
 
 void PresetBar::markModified(bool modified) {
-    if (m_updatingCombo || m_modified == modified) return;
+    if (m_applying || m_modified == modified) return;
     m_modified = modified;
-    int idx = m_combo->currentIndex();
-    if (idx > 0) {
-        QString base = m_combo->itemText(idx);
-        if (base.endsWith(" *")) base.chop(2);
-        m_combo->setItemText(idx, m_modified ? (base + " *") : base);
-    }
+    updateButtonTooltip();
 }
 
 bool PresetBar::currentSelection(std::string& outName, PresetScope& outScope) const {
-    if (!m_combo || m_combo->currentIndex() <= 0) return false;
-    QString name = m_combo->currentData(Qt::UserRole).toString();
-    if (name.isEmpty()) return false;
-    outName = name.toStdString();
-    outScope = static_cast<PresetScope>(m_combo->currentData(Qt::UserRole + 1).toInt());
+    if (!m_hasSelection || m_selectedName.empty()) return false;
+    outName = m_selectedName;
+    outScope = m_selectedScope;
     return true;
 }
 
-void PresetBar::updateActionStates() {
-    std::string name;
-    PresetScope scope;
-    bool hasSel = currentSelection(name, scope);
-    if (auto* menu = m_moreBtn->menu()) {
-        auto acts = menu->actions();
-        if (acts.size() >= 4) {
-            acts[1]->setEnabled(hasSel); // Rename
-            acts[2]->setEnabled(hasSel); // Delete
-            acts[3]->setEnabled(hasSel); // Copy scope
-            if (hasSel) {
-                acts[3]->setText(scope == PresetScope::Project ? "Promote to Global" : "Copy to Project");
-            }
-        }
-    }
-}
-
-void PresetBar::onComboActivated(int index) {
-    if (m_updatingCombo) return;
-    if (index <= 0) {
-        onResetDefaultsClicked();
-        updateActionStates();
+void PresetBar::updateButtonTooltip() {
+    if (!m_menuBtn) return;
+    if (!m_hasSelection) {
+        m_menuBtn->setToolTip("Presets: (Default)");
         return;
     }
+    QString label = (m_selectedScope == PresetScope::Project)
+                        ? QString("[Project] %1").arg(QString::fromStdString(m_selectedName))
+                        : QString::fromStdString(m_selectedName);
+    if (m_modified) label += " *";
+    m_menuBtn->setToolTip(QString("Presets: %1").arg(label));
+}
 
-    std::string name;
-    PresetScope scope;
-    if (!currentSelection(name, scope)) return;
+void PresetBar::rebuildMenu() {
+    if (!m_menu) return;
+    m_menu->clear();
+
+    auto* group = new QActionGroup(m_menu);
+    group->setExclusive(true);
+
+    QAction* defaultAct = m_menu->addAction("(Default)");
+    defaultAct->setCheckable(true);
+    defaultAct->setChecked(!m_hasSelection);
+    group->addAction(defaultAct);
+    connect(defaultAct, &QAction::triggered, this, &PresetBar::onResetDefaultsClicked);
+
+    auto presets = PresetRegistry::instance().presetsForTarget(m_targetType, m_targetId);
+    for (const auto& p : presets) {
+        bool isSelected = m_hasSelection && p.name == m_selectedName && p.scope == m_selectedScope;
+        QString label = (p.scope == PresetScope::Project)
+                            ? QString("[Project] %1").arg(QString::fromStdString(p.name))
+                            : QString::fromStdString(p.name);
+        if (isSelected && m_modified) label += " *";
+
+        QAction* act = m_menu->addAction(label);
+        act->setCheckable(true);
+        act->setChecked(isSelected);
+        group->addAction(act);
+        std::string pName = p.name;
+        PresetScope pScope = p.scope;
+        connect(act, &QAction::triggered, this, [this, pName, pScope]() {
+            applyPreset(pName, pScope);
+        });
+    }
+
+    m_menu->addSeparator();
+
+    QString saveLabel = m_hasSelection
+                            ? QString("Save '%1'").arg(QString::fromStdString(m_selectedName))
+                            : QString("Save Preset...");
+    m_menu->addAction(saveLabel, this, &PresetBar::onSaveClicked);
+    m_menu->addAction("Save As New Preset...", this, &PresetBar::onSaveAsClicked);
+
+    QAction* renameAct = m_menu->addAction("Rename Preset...", this, &PresetBar::onRenameClicked);
+    renameAct->setEnabled(m_hasSelection);
+
+    QAction* deleteAct = m_menu->addAction("Delete Preset", this, &PresetBar::onDeleteClicked);
+    deleteAct->setEnabled(m_hasSelection);
+
+    QString copyLabel = "Copy Between Project / Global";
+    if (m_hasSelection) {
+        copyLabel = (m_selectedScope == PresetScope::Project) ? "Promote to Global" : "Copy to Project";
+    }
+    QAction* copyScopeAct = m_menu->addAction(copyLabel, this, &PresetBar::onCopyScopeClicked);
+    copyScopeAct->setEnabled(m_hasSelection);
+
+    m_menu->addSeparator();
+
+    m_menu->addAction("Reset to Defaults", this, &PresetBar::onResetDefaultsClicked);
+    m_menu->addAction("Copy as Workflow Step JSON", this, &PresetBar::onCopyWorkflowStepJson);
+}
+
+void PresetBar::applyPreset(const std::string& name, PresetScope scope) {
+    if (m_applying) return;
 
     auto entry = PresetRegistry::instance().findPreset(m_targetType, m_targetId, name, scope);
     if (entry && m_applyFn) {
-        m_updatingCombo = true;
+        m_applying = true;
         m_applyFn(entry->params, entry->state);
+        m_hasSelection = true;
+        m_selectedName = name;
+        m_selectedScope = scope;
         m_modified = false;
-        QString txt = m_combo->itemText(index);
-        if (txt.endsWith(" *")) {
-            txt.chop(2);
-            m_combo->setItemText(index, txt);
-        }
-        m_updatingCombo = false;
+        m_applying = false;
+        updateButtonTooltip();
         Logger::info("Presets", QString("Applied %1 preset '%2' for %3")
                      .arg(scope == PresetScope::Project ? "Project" : "Global")
                      .arg(QString::fromStdString(name))
                      .arg(QString::fromStdString(m_targetId)));
     }
-    updateActionStates();
 }
 
 void PresetBar::onSaveClicked() {
@@ -241,8 +269,9 @@ void PresetBar::onSaveClicked() {
     entry.scope      = scope;
     entry.params     = std::move(snap.first);
     entry.state      = std::move(snap.second);
-    PresetRegistry::instance().savePreset(entry);
     m_modified = false;
+    PresetRegistry::instance().savePreset(entry);
+    updateButtonTooltip();
     Logger::info("Presets", QString("Saved preset '%1' for %2").arg(QString::fromStdString(name), QString::fromStdString(m_targetId)));
 }
 
@@ -281,17 +310,13 @@ void PresetBar::onSaveAsClicked() {
     entry.scope      = scope;
     entry.params     = std::move(snap.first);
     entry.state      = std::move(snap.second);
-    PresetRegistry::instance().savePreset(entry);
 
-    // Select the newly saved preset
-    for (int i = 1; i < m_combo->count(); ++i) {
-        if (m_combo->itemData(i, Qt::UserRole).toString() == presetName &&
-            static_cast<PresetScope>(m_combo->itemData(i, Qt::UserRole + 1).toInt()) == scope) {
-            m_combo->setCurrentIndex(i);
-            break;
-        }
-    }
-    updateActionStates();
+    m_hasSelection = true;
+    m_selectedName = entry.name;
+    m_selectedScope = scope;
+    m_modified = false;
+    PresetRegistry::instance().savePreset(entry);
+    updateButtonTooltip();
 }
 
 void PresetBar::onRenameClicked() {
@@ -304,8 +329,13 @@ void PresetBar::onRenameClicked() {
                                             QLineEdit::Normal, QString::fromStdString(oldName), &ok).trimmed();
     if (!ok || newName.isEmpty() || newName.toStdString() == oldName) return;
 
-    if (!PresetRegistry::instance().renamePreset(m_targetType, m_targetId, oldName, newName.toStdString(), scope)) {
+    std::string newNameStr = newName.toStdString();
+    m_selectedName = newNameStr;
+    if (!PresetRegistry::instance().renamePreset(m_targetType, m_targetId, oldName, newNameStr, scope)) {
+        m_selectedName = oldName;
         QMessageBox::warning(this, "Rename Preset", "A preset with that name already exists in this scope.");
+    } else {
+        updateButtonTooltip();
     }
 }
 
@@ -334,16 +364,17 @@ void PresetBar::onCopyScopeClicked() {
 }
 
 void PresetBar::onResetDefaultsClicked() {
+    m_applying = true;
     if (m_resetFn) {
         m_resetFn();
     } else if (m_hasDefaultSnapshot && m_applyFn) {
         m_applyFn(m_defaultParams, m_defaultState);
     }
-    m_updatingCombo = true;
-    m_combo->setCurrentIndex(0);
+    m_hasSelection = false;
+    m_selectedName.clear();
     m_modified = false;
-    m_updatingCombo = false;
-    updateActionStates();
+    m_applying = false;
+    updateButtonTooltip();
 }
 
 void PresetBar::onCopyWorkflowStepJson() {

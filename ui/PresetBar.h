@@ -26,15 +26,15 @@
 #include <map>
 #include <string>
 
-class QComboBox;
-class QPushButton;
+class QBoxLayout;
+class QMenu;
 class QToolButton;
 class QTableWidget;
 
 namespace blastro {
 
-/// Compact per-window preset bar embedded at the top of AlgorithmDialogs,
-/// PCL Process Interfaces, and PreprocessingWizardDialog.
+/// Compact per-window preset menu button (down arrow) placed at the bottom-left
+/// of AlgorithmDialogs, PCL Process Interfaces, and PreprocessingWizardDialog.
 class PresetBar : public QWidget {
     Q_OBJECT
 public:
@@ -49,10 +49,15 @@ public:
               ResetFn resetFn = nullptr,
               QWidget* parent = nullptr);
 
+    /// Places this preset menu button at the bottom-left of a dialog's root layout.
+    /// If the last item in rootLayout is an QHBoxLayout (standard bottom button bar),
+    /// inserts at index 0; otherwise appends a new bottom-left QHBoxLayout.
+    void attachToLayout(QBoxLayout* rootLayout);
+
     /// Captures the current dialog state as the clean default snapshot for "Reset to Defaults".
     void captureDefaultSnapshot();
 
-    /// Refreshes the dropdown from PresetRegistry.
+    /// Refreshes the preset menu from PresetRegistry.
     void refreshPresets();
 
     /// Marks the currently selected preset as modified (shows "*" indicator).
@@ -63,7 +68,7 @@ public:
     static void restoreWidgetState(QWidget* root, const QJsonObject& state);
 
 private slots:
-    void onComboActivated(int index);
+    void rebuildMenu();
     void onSaveClicked();
     void onSaveAsClicked();
     void onRenameClicked();
@@ -74,7 +79,8 @@ private slots:
 
 private:
     bool currentSelection(std::string& outName, PresetScope& outScope) const;
-    void updateActionStates();
+    void applyPreset(const std::string& name, PresetScope scope);
+    void updateButtonTooltip();
 
     std::string m_targetType;
     std::string m_targetId;
@@ -85,12 +91,14 @@ private:
     std::map<std::string, std::string> m_defaultParams;
     QJsonObject m_defaultState;
     bool m_hasDefaultSnapshot = false;
+    bool m_hasSelection = false;
+    std::string m_selectedName;
+    PresetScope m_selectedScope = PresetScope::Global;
     bool m_modified = false;
-    bool m_updatingCombo = false;
+    bool m_applying = false;
 
-    QComboBox* m_combo = nullptr;
-    QPushButton* m_saveBtn = nullptr;
-    QToolButton* m_moreBtn = nullptr;
+    QToolButton* m_menuBtn = nullptr;
+    QMenu* m_menu = nullptr;
 };
 
 /// Lightweight manager dialog accessible via Presets -> Manage Presets...

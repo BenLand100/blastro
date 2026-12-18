@@ -52,6 +52,7 @@
 #include "ui/ColorCalibrationDialog.h"
 #include "ui/HistoryDialog.h"
 #include "ui/WorkflowDialog.h"
+#include "ui/RcAstroDialog.h"
 #include "ui/PresetBar.h"
 #include "core/PresetRegistry.h"
 #include <QBoxLayout>
@@ -246,7 +247,12 @@ MainWindow::MainWindow(QWidget* parent)
         }, Qt::QueuedConnection);
     });
 
-    // Auto-load PCL modules from the PCL module folder on startup
+    // Discover RC-Astro CLI tools on startup (auto-detected on PATH or configured in Preferences)
+    QTimer::singleShot(100, this, [this]() {
+        refreshRcAstroTools();
+    });
+
+    // Auto-load legacy PCL modules from the PCL module folder on startup
     QTimer::singleShot(200, this, [this]() {
         Preferences& prefs = Preferences::instance();
         if (prefs.getPclPreloadLibDir()) {
@@ -343,7 +349,7 @@ MainWindow::MainWindow(QWidget* parent)
              m_pixelMathDlg, m_platesolveDlg, m_colorCalibDlg}) {
         if (dlg) dlg->installPresetBar();
     }
-    if (auto* ppwLayout = qobject_cast<QBoxLayout*>(m_ppwDlg->layout())) {
+    if (m_ppwDlg) {
         auto* ppwBar = new PresetBar(
             "ppw", "PPW",
             [this]() -> std::pair<std::map<std::string, std::string>, QJsonObject> {
@@ -354,7 +360,7 @@ MainWindow::MainWindow(QWidget* parent)
             },
             nullptr, m_ppwDlg);
         ppwBar->captureDefaultSnapshot();
-        ppwLayout->insertWidget(0, ppwBar);
+        m_ppwDlg->attachPresetBar(ppwBar);
     }
 
     // Wire persistent dialog signals
@@ -588,8 +594,6 @@ void MainWindow::createMenus() {
     m_pixelMathAct = new QAction("&Pixel Math", this);
     connect(m_pixelMathAct, &QAction::triggered, this, &MainWindow::onOpenPixelMath);
     m_algoMenu->addAction(m_pixelMathAct);
-
-    m_algoMenu->addSeparator();
 
     // Automation Menu
     QMenu* automationMenu = menuBar()->addMenu("&Automation");
@@ -1066,6 +1070,8 @@ void MainWindow::onOpenPreferences() {
     }
 
     PreferencesWindow* dlg = new PreferencesWindow(this);
+    connect(dlg, &PreferencesWindow::preferencesSaved, this, &MainWindow::refreshRcAstroTools);
+    connect(dlg, &PreferencesWindow::pclPluginsCleared, this, &MainWindow::clearLoadedPclPlugins);
     QMdiSubWindow* sub = m_workspaceArea->addSubWindow(dlg);
     sub->setAttribute(Qt::WA_DeleteOnClose);
     sub->show();

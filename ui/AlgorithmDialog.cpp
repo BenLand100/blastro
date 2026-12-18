@@ -91,7 +91,7 @@ PresetBar* AlgorithmDialog::installPresetBar() {
 
     m_presetBar = new PresetBar("algorithm", algName, std::move(captureFn), std::move(applyFn), nullptr, this);
     m_presetBar->captureDefaultSnapshot();
-    box->insertWidget(0, m_presetBar);
+    m_presetBar->attachToLayout(box);
     return m_presetBar;
 }
 

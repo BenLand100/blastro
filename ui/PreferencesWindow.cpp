@@ -30,6 +30,9 @@
 #include <QMainWindow>
 #include <QStatusBar>
 #include <QTabWidget>
+#include <QDir>
+#include <QFileInfo>
+#include <QScrollArea>
 
 namespace blastro {
 
@@ -66,46 +69,44 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     QTabWidget* tabWidget = new QTabWidget(this);
 
     // Tab 1: General Settings
+    QScrollArea* generalScroll = new QScrollArea(this);
+    generalScroll->setWidgetResizable(true);
+    generalScroll->setFrameShape(QFrame::NoFrame);
     QWidget* generalTab = new QWidget(this);
     QVBoxLayout* generalLayout = new QVBoxLayout(generalTab);
     generalLayout->setContentsMargins(10, 10, 10, 10);
     generalLayout->setSpacing(10);
 
-    // Group 1: PCL Settings
-    QGroupBox* pclGroup = new QGroupBox("PCL Settings", this);
-    QFormLayout* pclForm = new QFormLayout(pclGroup);
-    pclForm->setSpacing(8);
+    // Group 1: RC-Astro CLI Settings
+    QGroupBox* rcAstroGroup = new QGroupBox("RC-Astro CLI Tools", this);
+    QFormLayout* rcAstroForm = new QFormLayout(rcAstroGroup);
+    rcAstroForm->setSpacing(8);
 
-    m_moduleEdit = new QLineEdit(this);
-    QPushButton* btnBrowseModule = new QPushButton("Browse", this);
-    connect(btnBrowseModule, &QPushButton::clicked, this, &PreferencesWindow::onBrowseModule);
-    QHBoxLayout* layoutModule = new QHBoxLayout();
-    layoutModule->addWidget(m_moduleEdit, 1);
-    layoutModule->addWidget(btnBrowseModule);
-    pclForm->addRow("PCL Module Folder (bin):", layoutModule);
+    m_rcAstroPathEdit = new QLineEdit(this);
+    m_rcAstroPathEdit->setPlaceholderText("Auto-detect 'rc-astro' on PATH (leave blank for default)");
+    m_rcAstroPathEdit->setToolTip("Path to the rc-astro CLI binary. Leave empty to automatically detect 'rc-astro' on your system PATH.");
+    QPushButton* btnBrowseRcAstro = new QPushButton("Browse", this);
+    connect(btnBrowseRcAstro, &QPushButton::clicked, this, &PreferencesWindow::onBrowseRcAstro);
+    QHBoxLayout* layoutRcAstro = new QHBoxLayout();
+    layoutRcAstro->addWidget(m_rcAstroPathEdit, 1);
+    layoutRcAstro->addWidget(btnBrowseRcAstro);
+    rcAstroForm->addRow("RC-Astro CLI Binary:", layoutRcAstro);
 
-    m_libEdit = new QLineEdit(this);
-    QPushButton* btnBrowseLib = new QPushButton("Browse", this);
-    connect(btnBrowseLib, &QPushButton::clicked, this, &PreferencesWindow::onBrowseLib);
-    QHBoxLayout* layoutLib = new QHBoxLayout();
-    layoutLib->addWidget(m_libEdit, 1);
-    layoutLib->addWidget(btnBrowseLib);
-    pclForm->addRow("PCL Lib Folder (shared libs):", layoutLib);
+    m_rcAstroDeviceEdit = new QLineEdit(this);
+    m_rcAstroDeviceEdit->setPlaceholderText("auto");
+    m_rcAstroDeviceEdit->setToolTip("Default compute device designator for RC-Astro CLI runs: auto, gpu, gpu0, gpu1, ..., or cpu.");
+    rcAstroForm->addRow("Default Compute Device:", m_rcAstroDeviceEdit);
 
-    m_libraryEdit = new QLineEdit(this);
-    QPushButton* btnBrowseLibrary = new QPushButton("Browse", this);
-    connect(btnBrowseLibrary, &QPushButton::clicked, this, &PreferencesWindow::onBrowseLibrary);
-    QHBoxLayout* layoutLibrary = new QHBoxLayout();
-    layoutLibrary->addWidget(m_libraryEdit, 1);
-    layoutLibrary->addWidget(btnBrowseLibrary);
-    pclForm->addRow("PCL Library Folder (AI models):", layoutLibrary);
+    std::string detectedRc = Preferences::instance().resolveRcAstroBinaryPath();
+    QLabel* rcStatusLabel = new QLabel(
+        detectedRc.empty()
+            ? "Status: rc-astro not found on PATH or configured path."
+            : QString("Status: Detected at %1").arg(QString::fromStdString(detectedRc)),
+        this);
+    rcStatusLabel->setStyleSheet(detectedRc.empty() ? "color: #d4a056; font-size: 10px;" : "color: #7ec87e; font-size: 10px;");
+    rcAstroForm->addRow("", rcStatusLabel);
 
-    m_preloadChk = new QCheckBox("Preload all libraries in PCL lib folder on startup", this);
-    pclForm->addRow("", m_preloadChk);
-
-    m_tensorflowUrlEdit = new QLineEdit(this);
-    pclForm->addRow("TensorFlow Download URL:", m_tensorflowUrlEdit);
-    generalLayout->addWidget(pclGroup);
+    generalLayout->addWidget(rcAstroGroup);
 
     // Group 2: Path Configurations
     QGroupBox* pathsGroup = new QGroupBox("Path Configurations", this);
@@ -166,14 +167,57 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     sysForm->addRow("Histogram Trace Thickness:", m_histLineWidthSpin);
     
     generalLayout->addWidget(sysGroup);
+    generalLayout->addStretch(1);
+    generalScroll->setWidget(generalTab);
 
-    tabWidget->addTab(generalTab, "General Settings");
+    tabWidget->addTab(generalScroll, "General Settings");
 
-    // Tab 2: PCL Repositories
-    QWidget* reposTab = new QWidget(this);
-    QVBoxLayout* reposLayout = new QVBoxLayout(reposTab);
-    reposLayout->setContentsMargins(10, 10, 10, 10);
-    reposLayout->setSpacing(10);
+    // Tab 2: PCL
+    QWidget* pclTab = new QWidget(this);
+    QVBoxLayout* pclTabLayout = new QVBoxLayout(pclTab);
+    pclTabLayout->setContentsMargins(10, 10, 10, 10);
+    pclTabLayout->setSpacing(10);
+
+    QGroupBox* pclGroup = new QGroupBox("PCL Settings", this);
+    QFormLayout* pclForm = new QFormLayout(pclGroup);
+    pclForm->setSpacing(8);
+
+    m_moduleEdit = new QLineEdit(this);
+    QPushButton* btnBrowseModule = new QPushButton("Browse", this);
+    connect(btnBrowseModule, &QPushButton::clicked, this, &PreferencesWindow::onBrowseModule);
+    QHBoxLayout* layoutModule = new QHBoxLayout();
+    layoutModule->addWidget(m_moduleEdit, 1);
+    layoutModule->addWidget(btnBrowseModule);
+    pclForm->addRow("PCL Module Folder (bin):", layoutModule);
+
+    m_libEdit = new QLineEdit(this);
+    QPushButton* btnBrowseLib = new QPushButton("Browse", this);
+    connect(btnBrowseLib, &QPushButton::clicked, this, &PreferencesWindow::onBrowseLib);
+    QHBoxLayout* layoutLib = new QHBoxLayout();
+    layoutLib->addWidget(m_libEdit, 1);
+    layoutLib->addWidget(btnBrowseLib);
+    pclForm->addRow("PCL Lib Folder (shared libs):", layoutLib);
+
+    m_libraryEdit = new QLineEdit(this);
+    QPushButton* btnBrowseLibrary = new QPushButton("Browse", this);
+    connect(btnBrowseLibrary, &QPushButton::clicked, this, &PreferencesWindow::onBrowseLibrary);
+    QHBoxLayout* layoutLibrary = new QHBoxLayout();
+    layoutLibrary->addWidget(m_libraryEdit, 1);
+    layoutLibrary->addWidget(btnBrowseLibrary);
+    pclForm->addRow("PCL Library Folder (AI models):", layoutLibrary);
+
+    m_preloadChk = new QCheckBox("Preload all libraries in PCL lib folder on startup", this);
+    pclForm->addRow("", m_preloadChk);
+
+    m_tensorflowUrlEdit = new QLineEdit(this);
+    pclForm->addRow("TensorFlow Download URL:", m_tensorflowUrlEdit);
+
+    QPushButton* btnClearPcl = new QPushButton("Clear Installed PCL Plugins...", this);
+    btnClearPcl->setToolTip("Remove all installed files from the configured PCL bin, lib, and library folders and clear PCL menu entries.");
+    connect(btnClearPcl, &QPushButton::clicked, this, &PreferencesWindow::onClearPclPlugins);
+    pclForm->addRow("", btnClearPcl);
+
+    pclTabLayout->addWidget(pclGroup);
 
     QGroupBox* reposGroup = new QGroupBox("PCL Repositories List", this);
     QVBoxLayout* reposGroupLayout = new QVBoxLayout(reposGroup);
@@ -196,8 +240,8 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     addLayout->addWidget(btnRemoveRepo);
     reposGroupLayout->addLayout(addLayout);
 
-    reposLayout->addWidget(reposGroup, 1);
-    tabWidget->addTab(reposTab, "PCL Repositories");
+    pclTabLayout->addWidget(reposGroup, 1);
+    tabWidget->addTab(pclTab, "PCL");
 
     // Tab 3: Catalogs
     QWidget* catalogsTab = new QWidget(this);
@@ -327,6 +371,8 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     m_processFolderEdit->setText(QString::fromStdString(prefs.getProcessFolderName()));
     m_astapPathEdit->setText(QString::fromStdString(prefs.getAstapBinaryPath()));
     m_solveFieldPathEdit->setText(QString::fromStdString(prefs.getSolveFieldBinaryPath()));
+    m_rcAstroPathEdit->setText(QString::fromStdString(prefs.getRcAstroBinaryPath()));
+    m_rcAstroDeviceEdit->setText(QString::fromStdString(prefs.getRcAstroDevice()));
     m_threadSpin->setValue(prefs.getThreadCount());
     m_ramSpin->setValue(prefs.getMaxRamUsage());
     m_histLineWidthSpin->setValue(prefs.getHistogramLineWidth());
@@ -389,6 +435,85 @@ void PreferencesWindow::onBrowseSolveField() {
     }
 }
 
+void PreferencesWindow::onBrowseRcAstro() {
+    QString startDir = m_rcAstroPathEdit->text().trimmed();
+    if (startDir.isEmpty()) {
+        startDir = "/opt/rc-astro";
+    }
+    QString path = QFileDialog::getOpenFileName(this, "Select rc-astro CLI Binary", startDir);
+    if (!path.isEmpty()) {
+        m_rcAstroPathEdit->setText(path);
+    }
+}
+
+void PreferencesWindow::onClearPclPlugins() {
+    QStringList dirs = {
+        m_moduleEdit->text().trimmed(),
+        m_libEdit->text().trimmed(),
+        m_libraryEdit->text().trimmed()
+    };
+
+    QString summary;
+    for (const QString& d : dirs) {
+        if (!d.isEmpty()) {
+            summary += "  • " + d + "\n";
+        }
+    }
+
+    auto reply = QMessageBox::question(
+        this,
+        "Clear Installed PCL Plugins",
+        "This will permanently delete all installed PCL plugin files inside:\n\n" +
+            summary +
+            "\nPCL support will remain available if you install plugins again later.\n\nProceed?",
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::No);
+
+    if (reply != QMessageBox::Yes) {
+        return;
+    }
+
+    int removedCount = 0;
+    QStringList failedPaths;
+    for (const QString& dirPath : dirs) {
+        if (dirPath.isEmpty()) continue;
+        QDir dir(dirPath);
+        if (!dir.exists()) continue;
+
+        QFileInfoList entries = dir.entryInfoList(QDir::NoDotAndDotDot | QDir::AllEntries | QDir::Hidden);
+        for (const QFileInfo& info : entries) {
+            bool ok = false;
+            if (info.isDir() && !info.isSymLink()) {
+                QDir sub(info.absoluteFilePath());
+                ok = sub.removeRecursively();
+            } else {
+                ok = QFile::remove(info.absoluteFilePath());
+            }
+            if (ok) {
+                ++removedCount;
+            } else {
+                failedPaths.append(info.absoluteFilePath());
+            }
+        }
+    }
+
+    emit pclPluginsCleared();
+
+    if (failedPaths.isEmpty()) {
+        QMessageBox::information(
+            this,
+            "PCL Plugins Cleared",
+            QString("Removed %1 installed PCL plugin item(s).").arg(removedCount));
+    } else {
+        QMessageBox::warning(
+            this,
+            "PCL Plugins Partially Cleared",
+            QString("Removed %1 item(s), but failed to remove:\n%2")
+                .arg(removedCount)
+                .arg(failedPaths.join("\n")));
+    }
+}
+
 void PreferencesWindow::onSaveClicked() {
     Preferences& prefs = Preferences::instance();
     prefs.setPclModuleFolder(m_moduleEdit->text().trimmed().toStdString());
@@ -402,6 +527,9 @@ void PreferencesWindow::onSaveClicked() {
     prefs.setProcessFolderName(folderName.toStdString());
     prefs.setAstapBinaryPath(m_astapPathEdit->text().trimmed().toStdString());
     prefs.setSolveFieldBinaryPath(m_solveFieldPathEdit->text().trimmed().toStdString());
+    prefs.setRcAstroBinaryPath(m_rcAstroPathEdit->text().trimmed().toStdString());
+    QString rcDev = m_rcAstroDeviceEdit->text().trimmed();
+    prefs.setRcAstroDevice(rcDev.isEmpty() ? "auto" : rcDev.toStdString());
     prefs.setThreadCount(m_threadSpin->value());
     prefs.setMaxRamUsage(m_ramSpin->value());
     prefs.setHistogramLineWidth(m_histLineWidthSpin->value());
@@ -423,6 +551,7 @@ void PreferencesWindow::onSaveClicked() {
     prefs.setUpdateRepositories(repos);
 
     prefs.save();
+    emit preferencesSaved();
 
     // Find main window status bar to show a message
     QWidget* p = parentWidget();

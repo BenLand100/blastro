@@ -41,7 +41,7 @@ public:
     virtual std::string algorithmName() const = 0;
     virtual void refreshWorkspaceElements() {}
 
-    /// Installs a compact PresetBar at the top of this dialog's root layout.
+    /// Installs a compact PresetBar down-arrow menu button at the bottom-left of this dialog.
     PresetBar* installPresetBar();
     PresetBar* presetBar() const { return m_presetBar; }
 

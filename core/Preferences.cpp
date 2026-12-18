@@ -52,6 +52,8 @@ Preferences::Preferences() {
     m_updateRepositories = { "https://pixinsight.deepsnrastro.com/" };
     m_astapBinaryPath = "/usr/bin/astap";
     m_solveFieldBinaryPath = "/usr/bin/solve-field";
+    m_rcAstroBinaryPath = "";
+    m_rcAstroDevice = "auto";
     m_histogramLineWidth = 1.5f;
 
     m_apassPrimaryUrl = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
@@ -217,6 +219,47 @@ void Preferences::setSolveFieldBinaryPath(const std::string& path) {
     m_solveFieldBinaryPath = path;
 }
 
+std::string Preferences::getRcAstroBinaryPath() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_rcAstroBinaryPath;
+}
+
+void Preferences::setRcAstroBinaryPath(const std::string& path) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_rcAstroBinaryPath = path;
+}
+
+std::string Preferences::getRcAstroDevice() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_rcAstroDevice;
+}
+
+void Preferences::setRcAstroDevice(const std::string& device) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_rcAstroDevice = device.empty() ? "auto" : device;
+}
+
+std::string Preferences::resolveRcAstroBinaryPath() const {
+    std::string configured = getRcAstroBinaryPath();
+    QString qConfigured = QString::fromStdString(configured).trimmed();
+    if (!qConfigured.isEmpty()) {
+        QFileInfo fi(qConfigured);
+        if (fi.exists() && fi.isFile() && fi.isExecutable()) {
+            return fi.absoluteFilePath().toStdString();
+        }
+        QString found = QStandardPaths::findExecutable(qConfigured);
+        if (!found.isEmpty()) {
+            return found.toStdString();
+        }
+        return "";
+    }
+    QString found = QStandardPaths::findExecutable("rc-astro");
+    if (!found.isEmpty()) {
+        return found.toStdString();
+    }
+    return "";
+}
+
 float Preferences::getHistogramLineWidth() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_histogramLineWidth;
@@ -332,6 +375,9 @@ void Preferences::load() {
     m_maxRamUsage = settings.value("Preferences/MaxRamUsage", m_maxRamUsage).toInt();
     m_astapBinaryPath = settings.value("Preferences/AstapBinaryPath", QString::fromStdString(m_astapBinaryPath)).toString().toStdString();
     m_solveFieldBinaryPath = settings.value("Preferences/SolveFieldBinaryPath", QString::fromStdString(m_solveFieldBinaryPath)).toString().toStdString();
+    m_rcAstroBinaryPath = settings.value("Preferences/RcAstroBinaryPath", QString::fromStdString(m_rcAstroBinaryPath)).toString().toStdString();
+    m_rcAstroDevice = settings.value("Preferences/RcAstroDevice", QString::fromStdString(m_rcAstroDevice)).toString().toStdString();
+    if (m_rcAstroDevice.empty()) m_rcAstroDevice = "auto";
 
     m_apassPrimaryUrl = settings.value("Preferences/ApassPrimaryUrl", QString::fromStdString(m_apassPrimaryUrl)).toString().toStdString();
     m_apassBackupUrl = settings.value("Preferences/ApassBackupUrl", QString::fromStdString(m_apassBackupUrl)).toString().toStdString();
@@ -373,6 +419,8 @@ void Preferences::save() {
     settings.setValue("Preferences/MaxRamUsage", m_maxRamUsage);
     settings.setValue("astrometry/astap_binary", QString::fromStdString(m_astapBinaryPath));
     settings.setValue("astrometry/solve_field_binary", QString::fromStdString(m_solveFieldBinaryPath));
+    settings.setValue("Preferences/RcAstroBinaryPath", QString::fromStdString(m_rcAstroBinaryPath));
+    settings.setValue("Preferences/RcAstroDevice", QString::fromStdString(m_rcAstroDevice));
 
     settings.setValue("Preferences/ApassPrimaryUrl", QString::fromStdString(m_apassPrimaryUrl));
     settings.setValue("Preferences/ApassBackupUrl", QString::fromStdString(m_apassBackupUrl));

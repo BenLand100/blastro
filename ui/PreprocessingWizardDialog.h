@@ -43,6 +43,8 @@
 #include "StatsPlotWidget.h"
 #include <QJsonObject>
 
+class QHBoxLayout;
+
 namespace blastro {
 
 class PreprocessingWizardDialog : public QDialog {
@@ -57,6 +59,9 @@ public:
 
     // Called when CWD changes (project open/save) to refresh the resolved process dir label
     void updateProcessDirLabel();
+
+    // Attaches the PresetBar into the Control tab's pinned header bar
+    void attachPresetBar(QWidget* presetBar);
 
     // UI Automation hooks (used by WorkflowRunner)
     void setAutomatedMode(bool automated) { m_automatedMode = automated; }
@@ -262,6 +267,8 @@ private:
     bool m_autoUpdatedFocalLength = false;
     bool m_autoUpdatedPixelSize = false;
     bool m_isAutoUpdatingHints = false;
+    QHBoxLayout* m_controlHeaderLayout = nullptr;
+    std::vector<QPushButton*> m_controlSectionHeaders;
 
     void sampleLightFrameHints(const std::vector<QString>& newLightPaths = {});
 protected:

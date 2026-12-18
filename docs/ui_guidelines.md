@@ -82,7 +82,7 @@ All algorithm dialogs follow these sizing rules:
 
 ## 5. Algorithm & PCL Presets (`PresetBar` & `PresetRegistry`)
 
-- Every `AlgorithmDialog` (`installPresetBar()`), PCL Process Interface subwindow, and `PreprocessingWizardDialog` embeds a compact `PresetBar` at the top of its root `QVBoxLayout`.
+- Every `AlgorithmDialog` (`installPresetBar()`), PCL Process Interface subwindow, and `PreprocessingWizardDialog` places a compact `PresetBar` down-arrow menu button at the bottom-left (`attachToLayout()`, inserted at index 0 of the bottom `QHBoxLayout` or appended in a bottom-left row). Clicking the down arrow opens a popup menu containing saved preset selection (`(Default)` + Project/Global presets), **Save**, **Save As New Preset…**, **Rename**, **Delete**, **Promote to Global / Copy to Project**, **Reset to Defaults**, and **Copy as Workflow Step JSON**.
 - Presets are stored separately from `Preferences`:
   - **Global Library**: `~/.config/BLastro/presets.json`
   - **Project Scope**: `"presets"` array inside `project.json` (serialized independently of image data)

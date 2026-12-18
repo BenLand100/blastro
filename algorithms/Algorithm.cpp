@@ -24,6 +24,7 @@
 #include "algorithms/DebayerAlgorithm.h"
 #include "algorithms/PixelMathAlgorithm.h"
 #include "algorithms/PlatesolveAlgorithm.h"
+#include "algorithms/RcAstroAlgorithm.h"
 #include "algorithms/RegisterAlgorithm.h"
 #include "algorithms/StackingAlgorithm.h"
 #include "algorithms/StarFindingAlgorithm.h"
@@ -58,6 +59,7 @@ std::unique_ptr<Algorithm> Algorithm::createByName(const std::string& name) {
     if (canon == "Stretching") return std::make_unique<StretchingAlgorithmWrapper>();
     if (canon == "Platesolve") return std::make_unique<PlatesolveAlgorithm>();
     if (canon == "ColorCalibration") return std::make_unique<ColorCalibrationAlgorithm>();
+    if (canon == "RcAstro") return std::make_unique<RcAstroAlgorithm>();
     return nullptr;
 }
 
@@ -73,7 +75,8 @@ std::vector<std::string> Algorithm::registeredNames() {
         "Stretching",
         "ColorCalibration",
         "Platesolve",
-        "PixelMath"
+        "PixelMath",
+        "RcAstro"
     };
 }
 
@@ -261,6 +264,17 @@ ParameterSchema Algorithm::schemaForName(const std::string& name) {
             P::makeInt("width", "Fallback Width", 800, true, 1, true, 65536, "Output width when no image variables are referenced."),
             P::makeInt("height", "Fallback Height", 600, true, 1, true, 65536, "Output height when no image variables are referenced."),
             P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
+        });
+    }
+
+    if (canon == "RcAstro") {
+        return ParameterSchema("RcAstro", "Executes an RC-Astro CLI tool (BlurXTerminator, StarXTerminator, NoiseXTerminator, etc.) via rc-astro.", {
+            P::makeWorkspaceRef("input_name", "Input", true, "Input Grayscale or RGB image name."),
+            P::makeWorkspaceRef("output_name", "Output", false, "Output image name (defaults to in-place)."),
+            P::makeString("product", "Product Key", "", "RC-Astro CLI product subcommand (e.g. bxt, sxt, nxt)."),
+            P::makeString("device", "Compute Device", "auto", "Compute device designator (auto, gpu, gpuN, cpu)."),
+            P::makeString("ml_version", "ML Version", "", "Optional ML model version override (empty = latest)."),
+            P::makeString("mode", "Preset Mode", "", "Optional mutually-exclusive product mode name.")
         });
     }
 

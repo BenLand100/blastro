@@ -51,6 +51,7 @@
 #include "ui/PlatesolveDialog.h"
 #include "ui/ColorCalibrationDialog.h"
 #include "ui/WorkflowDialog.h"
+#include "ui/RcAstroDialog.h"
 #include "ui/PresetBar.h"
 #include <QBoxLayout>
 #include "ui/PreferencesWindow.h"
@@ -374,7 +375,7 @@ QMdiSubWindow* MainWindow::createPCLPluginSubWindow(QWidget* widget, const QStri
                 },
                 nullptr, widget);
             pclBar->captureDefaultSnapshot();
-            box->insertWidget(0, pclBar);
+            pclBar->attachToLayout(box);
         }
     }
     QMdiSubWindow* subWindow = m_workspaceArea->addSubWindow(widget);
@@ -411,6 +412,173 @@ void MainWindow::addPCLProcessToMenu(const QString& processId) {
     });
 
     m_algoMenu->addAction(act);
+    m_pclActions.push_back(act);
+}
+
+void MainWindow::clearLoadedPclPlugins() {
+    // Remove legacy PCL menu entries and separator
+    if (m_algoMenu) {
+        for (QAction* act : m_pclActions) {
+            m_algoMenu->removeAction(act);
+            delete act;
+        }
+        m_pclActions.clear();
+        if (m_pclSeparatorBelow) {
+            m_algoMenu->removeAction(m_pclSeparatorBelow);
+            delete m_pclSeparatorBelow;
+            m_pclSeparatorBelow = nullptr;
+        }
+    }
+
+    // Close and destroy any open PCL interface subwindows before unloading PCL bridge
+    auto openPcl = m_openPCLInterfaces;
+    m_openPCLInterfaces.clear();
+    for (auto& kv : openPcl) {
+        if (QMdiSubWindow* subWin = kv.second) {
+            m_workspaceArea->removeSubWindow(subWin);
+            delete subWin;
+        }
+    }
+    m_pclBridge.reset();
+    Logger::info("MainWindow", "Cleared legacy PCL plugins and menu entries.");
+}
+
+void MainWindow::refreshRcAstroTools() {
+    if (!m_algoMenu) return;
+
+    // Remove existing RC-Astro menu entries
+    for (QAction* act : m_rcAstroActions) {
+        m_algoMenu->removeAction(act);
+        delete act;
+    }
+    m_rcAstroActions.clear();
+    if (m_rcAstroSeparator) {
+        m_algoMenu->removeAction(m_rcAstroSeparator);
+        delete m_rcAstroSeparator;
+        m_rcAstroSeparator = nullptr;
+    }
+
+    // Close and clean up cached RC-Astro dialogs if binary changed or disappeared
+    std::string binPath = RcAstroClient::resolveBinaryPath();
+    if (binPath != m_rcAstroBinaryPath) {
+        for (auto& kv : m_rcAstroSubWindows) {
+            if (QMdiSubWindow* sub = kv.second) {
+                m_workspaceArea->removeSubWindow(sub);
+                delete sub;
+            }
+        }
+        m_rcAstroSubWindows.clear();
+        m_rcAstroDialogs.clear();
+        m_rcAstroBinaryPath = binPath;
+    }
+
+    m_rcAstroProducts = RcAstroProductsDoc{};
+    if (binPath.empty()) {
+        return;
+    }
+
+    std::string err;
+    if (!RcAstroClient::queryProducts(m_rcAstroProducts, &err, binPath)) {
+        Logger::warning("RC-Astro", QString("Failed to query RC-Astro CLI at %1: %2")
+                                        .arg(QString::fromStdString(binPath), QString::fromStdString(err)));
+        return;
+    }
+
+    if (m_rcAstroProducts.products.empty()) {
+        return;
+    }
+
+    // Insert RC-Astro entries ABOVE the legacy PCL section
+    QAction* insertBefore = m_pclSeparatorBelow;
+    if (insertBefore) {
+        m_rcAstroSeparator = m_algoMenu->insertSeparator(insertBefore);
+    } else {
+        m_rcAstroSeparator = m_algoMenu->addSeparator();
+    }
+
+    for (const auto& prod : m_rcAstroProducts.products) {
+        QAction* act = new QAction(QString::fromStdString(prod.displayName), this);
+        QString iconPath = RcAstroClient::resolveProductIconPath(binPath, prod.key);
+        if (!iconPath.isEmpty()) {
+            act->setIcon(QIcon(iconPath));
+        }
+        std::string key = prod.key;
+        connect(act, &QAction::triggered, this, [this, key]() {
+            openRcAstroTool(key);
+        });
+        if (insertBefore) {
+            m_algoMenu->insertAction(insertBefore, act);
+        } else {
+            m_algoMenu->addAction(act);
+        }
+        m_rcAstroActions.push_back(act);
+    }
+
+    Logger::info("RC-Astro",
+                 QString("Discovered %1 RC-Astro CLI tool(s) via %2 (v%3)")
+                     .arg(m_rcAstroProducts.products.size())
+                     .arg(QString::fromStdString(binPath), QString::fromStdString(m_rcAstroProducts.cliVersion)));
+}
+
+void MainWindow::openRcAstroTool(const std::string& productKey) {
+    auto subIt = m_rcAstroSubWindows.find(productKey);
+    if (subIt != m_rcAstroSubWindows.end() && subIt->second) {
+        if (auto dlgIt = m_rcAstroDialogs.find(productKey); dlgIt != m_rcAstroDialogs.end() && dlgIt->second) {
+            dlgIt->second->refreshWorkspaceElements();
+            dlgIt->second->show();
+        }
+        subIt->second->show();
+        subIt->second->raise();
+        m_workspaceArea->setActiveSubWindow(subIt->second);
+        return;
+    }
+
+    RcAstroProductSchema schema;
+    std::string err;
+    if (!RcAstroClient::queryProductSchema(productKey, schema, &err, m_rcAstroBinaryPath, m_rcAstroProducts.schemaVersion)) {
+        QMessageBox::critical(this, "RC-Astro Error",
+                              QString("Failed to query product schema for '%1':\n%2")
+                                  .arg(QString::fromStdString(productKey), QString::fromStdString(err)));
+        return;
+    }
+
+    // Merge mlVersions from the products discovery document
+    for (const auto& prod : m_rcAstroProducts.products) {
+        if (prod.key == productKey) {
+            schema.mlVersions = prod.mlVersions;
+            break;
+        }
+    }
+
+    RcAstroDialog* dlg = new RcAstroDialog(schema, m_workspace, this);
+    dlg->installPresetBar();
+    connect(dlg, &RcAstroDialog::algorithmExecuted, this, &MainWindow::executeAlgorithmSlot);
+    connect(dlg, &RcAstroDialog::licenseStatusChanged, this, [this]() {
+        RcAstroProductsDoc refreshed;
+        if (RcAstroClient::queryProducts(refreshed, nullptr, m_rcAstroBinaryPath)) {
+            m_rcAstroProducts = refreshed;
+            for (const auto& prod : refreshed.products) {
+                auto it = m_rcAstroDialogs.find(prod.key);
+                if (it != m_rcAstroDialogs.end() && it->second) {
+                    it->second->updateLicenseStatus(prod.license);
+                }
+            }
+        }
+    });
+
+    QMdiSubWindow* sub = m_workspaceArea->addSubWindow(dlg);
+    sub->setWindowTitle(QString::fromStdString(schema.displayName));
+    sub->setAttribute(Qt::WA_DeleteOnClose, false);
+    if (!dlg->windowIcon().isNull()) {
+        sub->setWindowIcon(dlg->windowIcon());
+    }
+    dlg->show();
+    sub->show();
+    sub->raise();
+    m_workspaceArea->setActiveSubWindow(sub);
+
+    m_rcAstroDialogs[productKey] = dlg;
+    m_rcAstroSubWindows[productKey] = sub;
 }
 
 void MainWindow::openPCLInterface(const QString& processId) {

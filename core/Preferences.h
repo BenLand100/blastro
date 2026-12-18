@@ -73,6 +73,16 @@ public:
     std::string getSolveFieldBinaryPath() const;
     void setSolveFieldBinaryPath(const std::string& path);
 
+    std::string getRcAstroBinaryPath() const;
+    void setRcAstroBinaryPath(const std::string& path);
+
+    std::string getRcAstroDevice() const;
+    void setRcAstroDevice(const std::string& device);
+
+    // Resolves the effective rc-astro CLI binary path: uses configured path if set
+    // (or searches PATH if it is a bare executable name), otherwise searches PATH for "rc-astro".
+    std::string resolveRcAstroBinaryPath() const;
+
     float getHistogramLineWidth() const;
     void setHistogramLineWidth(float width);
 
@@ -126,6 +136,8 @@ private:
     std::vector<std::string> m_updateRepositories;
     std::string m_astapBinaryPath;
     std::string m_solveFieldBinaryPath;
+    std::string m_rcAstroBinaryPath;
+    std::string m_rcAstroDevice;
     float m_histogramLineWidth;
 
     std::string m_apassPrimaryUrl;

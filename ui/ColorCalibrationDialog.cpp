@@ -340,16 +340,19 @@ ColorCalibrationDialog::ColorCalibrationDialog(WorkspaceRegistry& workspace, QWi
     mainLayout->addWidget(m_tabWidget);
 
     // Bottom Options & Action Bar
+    QHBoxLayout* optionsLayout = new QHBoxLayout();
     m_preserveBgChk = new QCheckBox("Preserve Background Median Level", this);
     m_preserveBgChk->setChecked(true);
     m_preserveBgChk->setToolTip("Restores the original sky background median after color balancing so the background is not subtracted to zero.");
-    mainLayout->addWidget(m_preserveBgChk);
+    optionsLayout->addWidget(m_preserveBgChk);
+    optionsLayout->addStretch(1);
 
-    QHBoxLayout* bottomLayout = new QHBoxLayout();
     m_previewChk = new QCheckBox("Live Preview", this);
     m_previewChk->setChecked(true);
-    bottomLayout->addWidget(m_previewChk);
+    optionsLayout->addWidget(m_previewChk);
+    mainLayout->addLayout(optionsLayout);
 
+    QHBoxLayout* bottomLayout = new QHBoxLayout();
     bottomLayout->addStretch(1);
 
     QPushButton* resetBtn = new QPushButton("Reset", this);

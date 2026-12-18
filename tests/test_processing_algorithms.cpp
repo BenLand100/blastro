@@ -31,6 +31,7 @@
 #include "algorithms/StretchingAlgorithm.h"
 #include "algorithms/PreprocessingPipeline.h"
 #include "algorithms/PlatesolveAlgorithm.h"
+#include "algorithms/RcAstroClient.h"
 #include "algorithms/PixelMathAlgorithm.h"
 #include "algorithms/ColorCalibrationAlgorithm.h"
 #include "algorithms/SirilCatalogReader.h"
@@ -912,11 +913,11 @@ void testSirilSpccDatabase() {
 void testParameterSchemaAndAutoHelpers() {
     std::cout << "=== Running Parameter Schema & Core Automated Helpers Test ===" << std::endl;
 
-    // 1. Verify all 11 built-in algorithms are creatable and expose valid schemas
+    // 1. Verify all 12 built-in algorithms are creatable and expose valid schemas
     auto names = Algorithm::registeredNames();
-    assert(names.size() == 11);
+    assert(names.size() == 12);
     auto schemas = Algorithm::allSchemas();
-    assert(schemas.size() == 11);
+    assert(schemas.size() == 12);
 
     for (const auto& name : names) {
         auto alg = Algorithm::createByName(name);
@@ -1101,6 +1102,124 @@ void testCloneImageMetadataPreservation() {
     std::cout << "[+] Clone Image Metadata Preservation Test PASSED." << std::endl << std::endl;
 }
 
+void testRcAstroClientSchemaAndArgs() {
+    std::cout << "Running RC-Astro Client Schema & Args Test..." << std::endl;
+
+    // 1. Boolean condition expression evaluator
+    std::map<std::string, bool> bools = {{"ansp", true}, {"csep", false}, {"fsep", true}, {"stars", false}};
+    std::map<std::string, double> nums = {{"ansp", 1.0}, {"csep", 0.0}, {"fsep", 1.0}, {"stars", 0.0}, {"ss", 0.5}};
+    assert(RcAstroClient::evaluateCondition("ansp", bools, nums));
+    assert(!RcAstroClient::evaluateCondition("!ansp", bools, nums));
+    assert(RcAstroClient::evaluateCondition("!csep && fsep", bools, nums));
+    assert(!RcAstroClient::evaluateCondition("csep && fsep", bools, nums));
+    assert(RcAstroClient::evaluateCondition("(csep || fsep) && !stars", bools, nums));
+    assert(RcAstroClient::evaluateCondition("ss", bools, nums));
+    assert(!RcAstroClient::evaluateCondition("unknown_param", bools, nums));
+    assert(RcAstroClient::evaluateCondition("!unknown_param", bools, nums));
+
+    // 2. Product schema JSON parsing and CLI argument generation
+    const char* sampleJson = R"({
+        "schemaVersion": 6,
+        "cliVersion": "2.7.0",
+        "key": "bxt",
+        "name": "RC-Astro BlurXTerminator",
+        "displayName": "BlurXTerminator",
+        "mlVersion": 4,
+        "license": { "status": "permanent", "valid": true, "message": "Permanently licensed." },
+        "activationUrl": "https://www.rc-astro.com/account",
+        "devices": [
+            { "id": "auto", "kind": "auto", "device": "gpu", "name": "Test GPU" },
+            { "id": "gpu", "kind": "gpu", "name": "Test GPU" },
+            { "id": "cpu", "kind": "cpu" }
+        ],
+        "parameters": [
+            { "label": "Sharpen Stars", "name": "ss", "flag": "--ss", "type": "float", "precision": 2, "default": 0.5, "min": 0.0, "max": 0.7 },
+            { "label": "Automatic PSF", "name": "ansp", "flag": "--ansp", "type": "bool", "default": true },
+            { "label": "PSF Diameter", "name": "nsd", "flag": "--nsd", "type": "float", "precision": 1, "default": 0.0, "min": 0.0, "max": 8.0, "disabledIf": "ansp", "disabledValue": 0.0 },
+            { "label": "UI Toggle", "name": "ui_only", "guiOnly": true, "type": "bool", "default": false }
+        ],
+        "modes": [
+            { "flag": "--correct-only", "name": "correctOnlyMode", "label": "Correct Only", "pins": { "ss": 0.0, "ansp": true, "nsd": 0.0 } }
+        ]
+    })";
+
+    RcAstroProductSchema schema;
+    std::string err;
+    assert(RcAstroClient::parseProductSchemaDocument(QByteArray(sampleJson), schema, &err));
+    assert(schema.schemaVersion == 6);
+    assert(schema.key == "bxt");
+    assert(schema.displayName == "BlurXTerminator");
+    assert(schema.parameters.size() == 4);
+    assert(schema.modes.size() == 1);
+
+    // Default config: should omit at-default flags, include --host for schemaVersion 6
+    std::map<std::string, std::string> cfgDefault = {
+        {"product", "bxt"},
+        {"device", "auto"}
+    };
+    QStringList argsDef = RcAstroClient::buildRunArguments(schema, "/in.fits", "/out.fits", cfgDefault, 6);
+    assert(argsDef.contains("bxt"));
+    assert(argsDef.contains("--json"));
+    assert(argsDef.contains("--host"));
+    assert(!argsDef.contains("--ss"));
+    assert(!argsDef.contains("--ansp"));
+    assert(!argsDef.contains("--device"));
+
+    // Custom values: disable ansp (emits --ansp=false), set nsd (now enabled!), set ss, set device=cpu, set guiOnly (must NOT emit)
+    std::map<std::string, std::string> cfgCustom = {
+        {"product", "bxt"},
+        {"device", "cpu"},
+        {"ml_version", "2"},
+        {"param_ss", "0.35"},
+        {"param_ansp", "false"},
+        {"param_nsd", "2.5"},
+        {"param_ui_only", "true"}
+    };
+    QStringList argsCustom = RcAstroClient::buildRunArguments(schema, "/in.fits", "/out.fits", cfgCustom, 6);
+    assert(argsCustom.contains("--device"));
+    assert(argsCustom.contains("cpu"));
+    assert(argsCustom.contains("--ml-version"));
+    assert(argsCustom.contains("2"));
+    assert(argsCustom.contains("--ss"));
+    assert(argsCustom.contains("0.35"));
+    assert(argsCustom.contains("--ansp=false"));
+    assert(argsCustom.contains("--nsd"));
+    assert(argsCustom.contains("2.5"));
+    assert(!argsCustom.contains("ui_only"));
+
+    // Engaged mode: emits --correct-only and omits pinned params (--ss, --ansp, --nsd)
+    std::map<std::string, std::string> cfgMode = {
+        {"product", "bxt"},
+        {"mode", "correctOnlyMode"},
+        {"param_ss", "0.70"},
+        {"param_ansp", "false"},
+        {"param_nsd", "3.0"}
+    };
+    QStringList argsMode = RcAstroClient::buildRunArguments(schema, "/in.fits", "/out.fits", cfgMode, 5);
+    assert(argsMode.contains("--correct-only"));
+    assert(!argsMode.contains("--ss"));
+    assert(!argsMode.contains("--ansp"));
+    assert(!argsMode.contains("--ansp=false"));
+    assert(!argsMode.contains("--nsd"));
+    // schemaVersion 5 must NOT pass --host
+    assert(!argsMode.contains("--host"));
+
+    // 3. Live discovery test when rc-astro is installed on PATH
+    std::string liveBin = RcAstroClient::resolveBinaryPath();
+    if (!liveBin.empty()) {
+        RcAstroProductsDoc prodDoc;
+        assert(RcAstroClient::queryProducts(prodDoc, &err, liveBin));
+        assert(prodDoc.schemaVersion >= 1);
+        assert(!prodDoc.products.empty());
+        RcAstroProductSchema liveSchema;
+        assert(RcAstroClient::queryProductSchema(prodDoc.products.front().key, liveSchema, &err, liveBin, prodDoc.schemaVersion));
+        assert(liveSchema.key == prodDoc.products.front().key);
+        assert(!liveSchema.parameters.empty());
+    }
+
+    std::cout << "[+] RC-Astro Client Schema & Args Test PASSED." << std::endl << std::endl;
+}
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -1124,6 +1243,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testParameterSchemaAndAutoHelpers);
     RUN_TEST(testPresetRegistryPersistenceAndScoping);
     RUN_TEST(testCloneImageMetadataPreservation);
+    RUN_TEST(testRcAstroClientSchemaAndArgs);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Processing Algorithm Tests PASSED!" << std::endl;
