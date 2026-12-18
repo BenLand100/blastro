@@ -407,21 +407,28 @@ MainWindow::MainWindow(QWidget* parent)
 
 void MainWindow::createMenus() {
     m_fileMenu = menuBar()->addMenu("&File");
-    
+
+    // Work Folder
+    m_setWorkFolderAct = new QAction("Set Work Folder", this);
+    connect(m_setWorkFolderAct, &QAction::triggered, this, &MainWindow::onSetWorkFolder);
+    m_fileMenu->addAction(m_setWorkFolderAct);
+
+    m_fileMenu->addSeparator();
+
     // Image Group
     m_openAct = new QAction("&Open Image", this);
     m_openAct->setShortcut(QKeySequence::Open);
     connect(m_openAct, &QAction::triggered, this, &MainWindow::onOpenImage);
     m_fileMenu->addAction(m_openAct);
 
-    m_saveAct = new QAction("&Save Active Image...", this);
+    m_saveAct = new QAction("&Save Active Image", this);
     m_saveAct->setShortcut(QKeySequence::Save);
     m_saveAct->setToolTip("Save active image in BLastro's native lossless FITS format");
     connect(m_saveAct, &QAction::triggered, this, &MainWindow::onSaveActiveImage);
     m_saveAct->setEnabled(false); // Grayed out by default
     m_fileMenu->addAction(m_saveAct);
 
-    m_exportAct = new QAction("&Export Active Image...", this);
+    m_exportAct = new QAction("&Export Active Image", this);
     m_exportAct->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E));
     m_exportAct->setToolTip("Export active image to TIFF, PNG, JPEG, PixInsight XISF, or BMP");
     connect(m_exportAct, &QAction::triggered, this, &MainWindow::onExportActiveImage);
@@ -448,15 +455,12 @@ void MainWindow::createMenus() {
     m_fileMenu->addSeparator();
 
     // Project Group
-    m_newProjectAct = new QAction("New Project", this);
-    connect(m_newProjectAct, &QAction::triggered, this, &MainWindow::onNewProject);
-    m_fileMenu->addAction(m_newProjectAct);
-
     m_openProjectAct = new QAction("Open Project", this);
     connect(m_openProjectAct, &QAction::triggered, this, &MainWindow::onOpenProject);
     m_fileMenu->addAction(m_openProjectAct);
 
     m_saveProjectAct = new QAction("Save Project", this);
+    m_saveProjectAct->setEnabled(false); // Enabled only after opening or saving a project
     connect(m_saveProjectAct, &QAction::triggered, this, &MainWindow::onSaveProject);
     m_fileMenu->addAction(m_saveProjectAct);
 
@@ -496,7 +500,7 @@ void MainWindow::createMenus() {
     connect(m_redoAct, &QAction::triggered, this, &MainWindow::onRedo);
     m_imageMenu->addAction(m_redoAct);
 
-    QAction* historyAct = new QAction("&History...", this);
+    QAction* historyAct = new QAction("&History", this);
     historyAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_H));
     connect(historyAct, &QAction::triggered, this, &MainWindow::onOpenHistory);
     m_imageMenu->addAction(historyAct);
@@ -611,17 +615,17 @@ void MainWindow::createMenus() {
 
     automationMenu->addSeparator();
 
-    QAction* wfBuilderAct = new QAction("&Workflow Builder && Runner...", this);
+    QAction* wfBuilderAct = new QAction("&Workflow Builder && Runner", this);
     connect(wfBuilderAct, &QAction::triggered, this, &MainWindow::onOpenWorkflow);
     automationMenu->addAction(wfBuilderAct);
 
-    QAction* runWfFileAct = new QAction("&Run Workflow from File...", this);
+    QAction* runWfFileAct = new QAction("&Run Workflow from File", this);
     connect(runWfFileAct, &QAction::triggered, this, &MainWindow::onRunWorkflowFromFile);
     automationMenu->addAction(runWfFileAct);
 
     // Window Menu
     m_presetsMenu = menuBar()->addMenu("&Presets");
-    QAction* importPresetsAct = m_presetsMenu->addAction("&Import Presets...");
+    QAction* importPresetsAct = m_presetsMenu->addAction("&Import Presets");
     connect(importPresetsAct, &QAction::triggered, this, [this]() {
         QString path = QFileDialog::getOpenFileName(this, "Import Presets", QString(),
                                                     "BLastro Presets (*.blpresets.json *.json);;All Files (*)");
@@ -633,7 +637,7 @@ void MainWindow::createMenus() {
             showStatusMessage(QString("Imported %1 preset(s).").arg(n), 5000);
         }
     });
-    QAction* exportPresetsAct = m_presetsMenu->addAction("&Export Presets...");
+    QAction* exportPresetsAct = m_presetsMenu->addAction("&Export Presets");
     connect(exportPresetsAct, &QAction::triggered, this, [this]() {
         QString path = QFileDialog::getSaveFileName(this, "Export Presets", "blastro_presets.blpresets.json",
                                                     "BLastro Presets (*.blpresets.json *.json);;All Files (*)");
@@ -645,7 +649,7 @@ void MainWindow::createMenus() {
         }
     });
     m_presetsMenu->addSeparator();
-    QAction* managePresetsAct = m_presetsMenu->addAction("&Manage Presets...");
+    QAction* managePresetsAct = m_presetsMenu->addAction("&Manage Presets");
     connect(managePresetsAct, &QAction::triggered, this, [this]() {
         PresetManagerDialog dlg(this);
         dlg.exec();

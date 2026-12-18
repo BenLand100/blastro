@@ -491,14 +491,17 @@ bool MainWindow::openProject(const QString& projectDir) {
         QMessageBox::critical(this, "Open Project", "Cannot change working directory to:\n" + projectDir);
         return false;
     }
-    m_projectPath = projectDir;
-    setWindowTitle(QString("BLastro — %1").arg(QDir(projectDir).dirName()));
 
     bool ok = ProjectUISerializer::loadProject(projectDir,
                                               m_workspace,
                                               m_workspaceArea,
                                               this,
                                               buildDialogSet());
+    if (ok) {
+        m_projectPath = projectDir;
+        if (m_saveProjectAct) m_saveProjectAct->setEnabled(true);
+        setWindowTitle(QString("BLastro — %1").arg(QDir(projectDir).dirName()));
+    }
     // Update PPW process folder label
     if (m_ppwDlg) m_ppwDlg->updateProcessDirLabel();
     return ok;
@@ -538,15 +541,19 @@ bool MainWindow::saveProjectAs(const QString& dir) {
     }
 
     QDir::setCurrent(projectDir);
-    m_projectPath = projectDir;
-    setWindowTitle(QString("BLastro — %1").arg(QDir(projectDir).dirName()));
     if (m_ppwDlg) m_ppwDlg->updateProcessDirLabel();
     saveWorkspaceSingleImages(projectDir);
-    return ProjectUISerializer::saveProject(projectDir,
-                                          m_workspace,
-                                          m_workspaceArea,
-                                          buildDialogSet(),
-                                          this);
+    bool ok = ProjectUISerializer::saveProject(projectDir,
+                                              m_workspace,
+                                              m_workspaceArea,
+                                              buildDialogSet(),
+                                              this);
+    if (ok) {
+        m_projectPath = projectDir;
+        if (m_saveProjectAct) m_saveProjectAct->setEnabled(true);
+        setWindowTitle(QString("BLastro — %1").arg(QDir(projectDir).dirName()));
+    }
+    return ok;
 }
 
 void MainWindow::saveWorkspaceSingleImages(const QString& projectDir) {
@@ -626,14 +633,19 @@ void MainWindow::saveWorkspaceSingleImages(const QString& projectDir) {
     }
 }
 
-void MainWindow::onNewProject() {
-    QString projectDir = QFileDialog::getExistingDirectory(this,
-        "Select New Project Folder", QDir::currentPath());
-    if (projectDir.isEmpty()) return;
-    QDir::setCurrent(projectDir);
-    m_projectPath = projectDir;
-    setWindowTitle(QString("BLastro — %1").arg(QDir(projectDir).dirName()));
+void MainWindow::onSetWorkFolder() {
+    QString workDir = QFileDialog::getExistingDirectory(this,
+        "Select Work Folder", QDir::currentPath());
+    if (workDir.isEmpty()) return;
+    if (!QDir::setCurrent(workDir)) {
+        QMessageBox::critical(this, "Set Work Folder", "Cannot change working directory to:\n" + workDir);
+        return;
+    }
+    if (m_projectPath.isEmpty()) {
+        setWindowTitle(QString("BLastro — %1").arg(QDir(workDir).dirName()));
+    }
     if (m_ppwDlg) m_ppwDlg->updateProcessDirLabel();
+    showStatusMessage("Work folder set to " + workDir, 4000);
 }
 
 void MainWindow::onOpenProject() {

@@ -101,7 +101,7 @@ private:
     QMenu* m_menu = nullptr;
 };
 
-/// Lightweight manager dialog accessible via Presets -> Manage Presets...
+/// Lightweight manager dialog accessible via Presets -> Manage Presets
 class PresetManagerDialog : public QDialog {
     Q_OBJECT
 public:

@@ -194,7 +194,7 @@ private slots:
     void executeAlgorithmSlot(const std::string& name, const std::map<std::string, std::string>& config);
 
     // Project / session
-    void onNewProject();
+    void onSetWorkFolder();
     void onOpenProject();
     void onSaveProject();
     void onSaveProjectAs();
@@ -344,7 +344,7 @@ private:
     QAction* m_colorCalibAct;
     QAction* m_platesolveAct;
     QAction* m_stretchAct;
-    QAction* m_newProjectAct    = nullptr;
+    QAction* m_setWorkFolderAct = nullptr;
     QAction* m_openProjectAct   = nullptr;
     QAction* m_saveProjectAct   = nullptr;
     QAction* m_saveProjectAsAct = nullptr;

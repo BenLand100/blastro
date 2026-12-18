@@ -209,11 +209,11 @@ void PresetBar::rebuildMenu() {
 
     QString saveLabel = m_hasSelection
                             ? QString("Save '%1'").arg(QString::fromStdString(m_selectedName))
-                            : QString("Save Preset...");
+                            : QString("Save Preset");
     m_menu->addAction(saveLabel, this, &PresetBar::onSaveClicked);
-    m_menu->addAction("Save As New Preset...", this, &PresetBar::onSaveAsClicked);
+    m_menu->addAction("Save As New Preset", this, &PresetBar::onSaveAsClicked);
 
-    QAction* renameAct = m_menu->addAction("Rename Preset...", this, &PresetBar::onRenameClicked);
+    QAction* renameAct = m_menu->addAction("Rename Preset", this, &PresetBar::onRenameClicked);
     renameAct->setEnabled(m_hasSelection);
 
     QAction* deleteAct = m_menu->addAction("Delete Preset", this, &PresetBar::onDeleteClicked);

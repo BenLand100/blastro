@@ -171,7 +171,8 @@ In the **Export Options** dialog, check **Apply current display stretch** to bak
 
 ## 10. Project Management & Session Persistence
 
-- **Projects (`File -> Save Project` / `Open Project`)**: Stored as a directory containing `project.json` (window layout, dialog parameters, image references) and optional copied image files for portability. Opening or saving a project sets the working directory (`CWD`), directing intermediate `{CWD}/process` outputs into the project folder.
+- **Work Folder (`File -> Set Work Folder`)**: Changes the current working directory (`{workdir}`), which controls where relative paths and `{workdir}/process` intermediates/caches resolve without creating or overwriting a project.
+- **Projects (`File -> Open Project` / `Save Project` / `Save Project As`)**: Stored as a directory containing `project.json` (window layout, dialog parameters, image references) and optional copied image files for portability. **Save Project** stays disabled until a project has been opened or saved via **Save Project As**. Opening or saving a project also sets the working directory (`{workdir}`), directing intermediate `{workdir}/process` outputs into the project folder.
 - **Session Auto-Restore**: Closing BLastro saves window geometry and dialog settings to `~/.config/BLastro/last_session.json` and restores them on the next launch (bypass with `--no-restore`).
 
 ---
@@ -227,7 +228,7 @@ BLastro retains legacy support for loading PixInsight-compatible PCL modules (`.
 
 ### Saving and Sharing Presets
 - Every native algorithm window, PCL process interface, and the Preprocessing Wizard includes a compact **down-arrow (`▾`) preset menu button** at the bottom-left corner.
-- Click the down-arrow button to switch between saved presets or choose **Save Preset…** / **Save As New Preset…** to store settings in either your **Global** user library (`presets.json`, stored separately from application preferences) or the current **Project** (`project.json`).
+- Click the down-arrow button to switch between saved presets or choose **Save Preset** / **Save As New Preset** to store settings in either your **Global** user library (`presets.json`, stored separately from application preferences) or the current **Project** (`project.json`).
 - Use the top-level **Presets** menu to **Import**, **Export** (`.blpresets.json`), or **Manage** presets independently of image data.
 
 ### Composable `--run-workflow <json>` Pipelines
@@ -242,7 +243,7 @@ In addition to the legacy `ppw` + `post_steps` workflow schema, `--run-workflow`
 - `if` (branch on `is_rgb:<name>`, `is_gray:<name>`, `has_wcs:<name>`, `exists:<name>`, `!` negation, `${var} == value`, `${var} != value`, or truthy variable evaluation)
 
 ### Operation History & Converting History to Workflows
-- **Operation History (`Image -> History...`, `Ctrl+H`)**: Every algorithm, PCL process, stretch, and image transform applied to an image is recorded alongside Undo/Redo with its exact parameters. Double-click any entry (within the in-memory snapshot window) to jump directly to that state, or inspect its parameters in the details pane.
+- **Operation History (`Image -> History`, `Ctrl+H`)**: Every algorithm, PCL process, stretch, and image transform applied to an image is recorded alongside Undo/Redo with its exact parameters. Double-click any entry (within the in-memory snapshot window) to jump directly to that state, or inspect its parameters in the details pane.
 - **FITS & Project Persistence**: Saving an image to FITS writes concise human-readable `HISTORY BLastro: ...` cards to the Primary HDU (preserving upstream `HISTORY` cards) and embeds the lossless JSON history in a standard `BLASTRO_HISTORY` extension HDU. Reopening that FITS file—or reopening a saved BLastro project—restores its operation history in the History Explorer.
-- **Turn History into a Workflow**: Check the desired operations in **Operation History** and click **Create Workflow...** to open **Automation -> Workflow Builder & Runner...** (or **Export JSON...** to save a `.blworkflow.json` file). From the Workflow Builder, you can reorder steps, edit parameters, save/load `.blworkflow.json` files (compatible with `--run-workflow`), and run the pipeline on a **Single Image**, **Multiple Images**, a workspace **Image Batch**, or **Files on Disk**.
+- **Turn History into a Workflow**: Check the desired operations in **Operation History** and click **Create Workflow...** to open **Automation -> Workflow Builder & Runner** (or **Export JSON...** to save a `.blworkflow.json` file). From the Workflow Builder, you can reorder steps, edit parameters, save/load `.blworkflow.json` files (compatible with `--run-workflow`), and run the pipeline on a **Single Image**, **Multiple Images**, a workspace **Image Batch**, or **Files on Disk**.
 
