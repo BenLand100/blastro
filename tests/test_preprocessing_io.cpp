@@ -1730,7 +1730,69 @@ void testFitsXisfTiffBitDepthsAndErrors() {
 
         auto loaded = std::get<GrayscaleImagePtr>(fits.readImage(u16Path));
         assert(loaded->width() == 16 && loaded->height() == 16);
-        assert(loaded->buffer()->data()[255] > loaded->buffer()->data()[1]);
+        assert(approxEqual(loaded->buffer()->data()[0], 0.0, 1e-6));
+        assert(approxEqual(loaded->buffer()->data()[1], 256.0 / 65535.0, 1e-5));
+        assert(approxEqual(loaded->buffer()->data()[255], (255.0 * 256.0) / 65535.0, 1e-5));
+        assert(loaded->buffer()->data()[255] <= 1.0f);
+
+        // 8-bit unsigned FITS (BYTE_IMG)
+        std::string u8FitsPath = QDir(tmpDir).filePath("u8.fits").toStdString();
+        status = 0;
+        assert(fits_create_file(&fptr, ("!" + u8FitsPath).c_str(), &status) == 0);
+        assert(fits_create_img(fptr, BYTE_IMG, 2, naxes, &status) == 0);
+        std::vector<uint8_t> u8px(256);
+        for (int i = 0; i < 256; ++i) u8px[i] = static_cast<uint8_t>(i);
+        assert(fits_write_img(fptr, TBYTE, 1, 256, u8px.data(), &status) == 0);
+        assert(fits_close_file(fptr, &status) == 0);
+
+        auto loadedU8 = std::get<GrayscaleImagePtr>(fits.readImage(u8FitsPath));
+        assert(approxEqual(loadedU8->buffer()->data()[0], 0.0, 1e-6));
+        assert(approxEqual(loadedU8->buffer()->data()[128], 128.0 / 255.0, 1e-5));
+        assert(approxEqual(loadedU8->buffer()->data()[255], 1.0, 1e-6));
+
+        // 16-bit signed FITS (SHORT_IMG, no BZERO)
+        std::string s16Path = QDir(tmpDir).filePath("s16.fits").toStdString();
+        status = 0;
+        assert(fits_create_file(&fptr, ("!" + s16Path).c_str(), &status) == 0);
+        assert(fits_create_img(fptr, SHORT_IMG, 2, naxes, &status) == 0);
+        std::vector<int16_t> s16px(256, 16384);
+        assert(fits_write_img(fptr, TSHORT, 1, 256, s16px.data(), &status) == 0);
+        assert(fits_close_file(fptr, &status) == 0);
+
+        auto loadedS16 = std::get<GrayscaleImagePtr>(fits.readImage(s16Path));
+        assert(approxEqual(loadedS16->buffer()->data()[0], 16384.0 / 65535.0, 1e-5));
+
+        // 16-bit unsigned 3D RGB FITS (USHORT_IMG, NAXIS=3)
+        std::string u16RgbPath = QDir(tmpDir).filePath("u16_rgb.fits").toStdString();
+        status = 0;
+        long naxes3[3] = {16, 16, 3};
+        assert(fits_create_file(&fptr, ("!" + u16RgbPath).c_str(), &status) == 0);
+        assert(fits_create_img(fptr, USHORT_IMG, 3, naxes3, &status) == 0);
+        std::vector<uint16_t> rgbPx(16 * 16 * 3);
+        for (int i = 0; i < 256; ++i) {
+            rgbPx[i] = 10000;
+            rgbPx[256 + i] = 32768;
+            rgbPx[512 + i] = 50000;
+        }
+        assert(fits_write_img(fptr, TUSHORT, 1, 16 * 16 * 3, rgbPx.data(), &status) == 0);
+        assert(fits_close_file(fptr, &status) == 0);
+
+        auto loadedU16Rgb = std::get<RGBImagePtr>(fits.readImage(u16RgbPath));
+        assert(approxEqual(loadedU16Rgb->r()->buffer()->data()[0], 10000.0 / 65535.0, 1e-5));
+        assert(approxEqual(loadedU16Rgb->g()->buffer()->data()[0], 32768.0 / 65535.0, 1e-5));
+        assert(approxEqual(loadedU16Rgb->b()->buffer()->data()[0], 50000.0 / 65535.0, 1e-5));
+
+        // 32-bit unsigned FITS (ULONG_IMG via BZERO=2147483648)
+        std::string u32Path = QDir(tmpDir).filePath("u32.fits").toStdString();
+        status = 0;
+        assert(fits_create_file(&fptr, ("!" + u32Path).c_str(), &status) == 0);
+        assert(fits_create_img(fptr, ULONG_IMG, 2, naxes, &status) == 0);
+        std::vector<uint32_t> u32px(256, 2147483648u);
+        assert(fits_write_img(fptr, TUINT, 1, 256, u32px.data(), &status) == 0);
+        assert(fits_close_file(fptr, &status) == 0);
+
+        auto loaded32 = std::get<GrayscaleImagePtr>(fits.readImage(u32Path));
+        assert(approxEqual(loaded32->buffer()->data()[0], 0.5, 1e-4));
 
         std::string f64Path = QDir(tmpDir).filePath("f64.fits").toStdString();
         status = 0;
@@ -1801,6 +1863,91 @@ void testFitsXisfTiffBitDepthsAndErrors() {
     std::cout << "[+] FITS/XISF/TIFF Bit Depths & Error Handling Test PASSED." << std::endl << std::endl;
 }
 
+void testRealReferenceFitsNormalization() {
+    std::cout << "=== Test: Real Reference FITS Normalization & Metadata ===" << std::endl;
+    QString refRoot = QString::fromUtf8(BLASTRO_SOURCE_DIR) + "/tests/reference";
+    QString oscLight = refRoot + "/sh2_190_osc/Light/2026-11-10_Sh2-190_Heart_Nebula_Light_001.fits";
+    QString monoLight = refRoot + "/sh2_261_mono/Light/Ha/2026-12-11_Sh2-261_Light_Ha_001.fits";
+    QString darkMaster = refRoot + "/sh2_190_osc/dark_master.fit";
+    QString flatMaster = refRoot + "/sh2_190_osc/flat_master.fit";
+    QString rgbStack = refRoot + "/sh2_190_osc_crop_1024.fits";
+
+    if (!QFile::exists(oscLight)) {
+        std::cout << "  [SKIP] Reference datasets not present under tests/reference/" << std::endl << std::endl;
+        return;
+    }
+
+    FitsIO fits;
+    auto checkNormalizedPlane = [](const float* data, size_t n, double minMed, double maxMed, double maxValLimit, const char* label) {
+        std::vector<float> sample;
+        size_t step = std::max<size_t>(1, n / 20000);
+        sample.reserve(n / step + 1);
+        float minV = std::numeric_limits<float>::infinity();
+        float maxV = -std::numeric_limits<float>::infinity();
+        for (size_t i = 0; i < n; ++i) {
+            float v = data[i];
+            assert(std::isfinite(v) && "Reference FITS pixel must be finite");
+            if (v < minV) minV = v;
+            if (v > maxV) maxV = v;
+            if (i % step == 0) sample.push_back(v);
+        }
+        std::nth_element(sample.begin(), sample.begin() + sample.size() / 2, sample.end());
+        float med = sample[sample.size() / 2];
+        std::cout << "  " << label << ": min=" << minV << " med=" << med << " max=" << maxV << std::endl;
+        assert(minV >= 0.0f && maxV <= maxValLimit && "Pixel range must be normalized into [0, 1]");
+        assert(med >= minMed && med <= maxMed && "Median outside expected normalized astronomical range");
+    };
+
+    // 1. Real 16-bit unsigned OSC camera light (BITPIX=16, BZERO=32768 -> USHORT_IMG)
+    {
+        auto img = std::get<GrayscaleImagePtr>(fits.readImage(oscLight.toStdString()));
+        assert(img && img->width() == 1024 && img->height() == 1024);
+        checkNormalizedPlane(img->buffer()->data(), 1024u * 1024u, 0.005, 0.15, 1.0, "OSC 16-bit light");
+        assert(img->metadata().exposureTime > 0.0);
+        assert(img->metadata().fitsKeywords.count("BAYERPAT") > 0);
+
+        // Verify readImagePatch matches readImage pixel-for-pixel on a 16-bit unsigned FITS
+        auto patch = std::get<GrayscaleImagePtr>(fits.readImagePatch(oscLight.toStdString(), 100, 120, 32, 32));
+        assert(patch && patch->width() == 32 && patch->height() == 32);
+        for (int y = 0; y < 32; ++y) {
+            for (int x = 0; x < 32; ++x) {
+                float fullPx = img->buffer()->data()[(120 + y) * 1024 + (100 + x)];
+                float patchPx = patch->buffer()->data()[y * 32 + x];
+                assert(approxEqual(fullPx, patchPx, 1e-6));
+            }
+        }
+    }
+
+    // 2. Real 16-bit unsigned Mono camera light
+    if (QFile::exists(monoLight)) {
+        auto img = std::get<GrayscaleImagePtr>(fits.readImage(monoLight.toStdString()));
+        assert(img && img->width() == 1024 && img->height() == 1024);
+        checkNormalizedPlane(img->buffer()->data(), 1024u * 1024u, 0.005, 0.15, 1.0, "Mono 16-bit light");
+        assert(img->metadata().exposureTime > 0.0);
+    }
+
+    // 3. Real 32-bit float masters
+    if (QFile::exists(darkMaster)) {
+        auto img = std::get<GrayscaleImagePtr>(fits.readImage(darkMaster.toStdString()));
+        checkNormalizedPlane(img->buffer()->data(), static_cast<size_t>(img->width()) * img->height(), 0.001, 0.1, 1.0, "Dark master (32f)");
+    }
+    if (QFile::exists(flatMaster)) {
+        auto img = std::get<GrayscaleImagePtr>(fits.readImage(flatMaster.toStdString()));
+        checkNormalizedPlane(img->buffer()->data(), static_cast<size_t>(img->width()) * img->height(), 0.05, 0.9, 1.0, "Flat master (32f)");
+    }
+
+    // 4. Real 32-bit float 3D RGB stack
+    if (QFile::exists(rgbStack)) {
+        auto img = std::get<RGBImagePtr>(fits.readImage(rgbStack.toStdString()));
+        assert(img && img->width() == 1024 && img->height() == 1024);
+        checkNormalizedPlane(img->r()->buffer()->data(), 1024u * 1024u, 0.001, 0.1, 1.0, "RGB stack R (32f)");
+        checkNormalizedPlane(img->g()->buffer()->data(), 1024u * 1024u, 0.001, 0.1, 1.0, "RGB stack G (32f)");
+        checkNormalizedPlane(img->b()->buffer()->data(), 1024u * 1024u, 0.001, 0.1, 1.0, "RGB stack B (32f)");
+    }
+
+    std::cout << "[+] Real Reference FITS Normalization & Metadata Test PASSED." << std::endl << std::endl;
+}
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -1821,6 +1968,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testFitsMetadataAndStandardFormats);
     RUN_TEST(testCoreSubsystemsAndThreadSafety);
     RUN_TEST(testFitsXisfTiffBitDepthsAndErrors);
+    RUN_TEST(testRealReferenceFitsNormalization);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Preprocessing & I/O Tests PASSED!" << std::endl;

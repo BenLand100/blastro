@@ -51,12 +51,15 @@ target_link_libraries(test_pcl_bridge PRIVATE
 )
 add_test(NAME test_pcl_bridge COMMAND test_pcl_bridge)
 
-# End-to-end UI workflow integration tests (OSC + MONO)
+# End-to-end UI workflow integration tests (OSC + MONO + ImageView offscreen rendering)
 add_executable(test_ui_workflows test_ui_workflows.cpp)
 target_link_libraries(test_ui_workflows PRIVATE
     blastro_core
     blastro_io
+    blastro_ui
     Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
     ${CCFITS_LIBRARY}
     ${CFITSIO_LIBRARY}
 )

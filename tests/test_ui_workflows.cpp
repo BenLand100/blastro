@@ -19,17 +19,22 @@
 #include "core/GrayscaleImage.h"
 #include "core/ImageMetadata.h"
 #include "io/FitsIO.h"
+#include "ui/ImageView.h"
 
-#include <QCoreApplication>
+#include <QApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QGraphicsPixmapItem>
+#include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
 #include <QProcessEnvironment>
 
+#include <fitsio.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -351,7 +356,10 @@ void runAndVerifyWorkflow(const QString& blastroBin,
 } // namespace
 
 int main(int argc, char** argv) {
-    QCoreApplication app(argc, argv);
+    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) {
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+    }
+    QApplication app(argc, argv);
 
     QString blastroBin = (argc > 1) ? QString::fromLocal8Bit(argv[1])
                                     : QDir(QCoreApplication::applicationDirPath()).filePath("blastro");
@@ -688,6 +696,112 @@ int main(int argc, char** argv) {
         }
         assert(ok && proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0);
         assert(!QFile::exists(dummyCacheFile) && "--clean-cache should have removed cache directory");
+        std::cout << "PASSED" << std::endl;
+    }
+
+    // -------------------------------------------------------------------------
+    // Scenario 6: Offscreen ImageView rendering regression (16-bit unsigned + real reference FITS)
+    // Catches normalization/LUT bugs where images open as pure white or pure black.
+    // -------------------------------------------------------------------------
+    {
+        std::cout << "  [6/6] Running ImageView offscreen rendering regression (16-bit unsigned & real FITS)... " << std::flush;
+
+        auto extractRenderedImage = [](ImageView& view) -> QImage {
+            view.resize(128, 128);
+            view.fitToWindow();
+            QApplication::processEvents();
+            return view.viewport()->grab().toImage().convertToFormat(QImage::Format_RGB888);
+        };
+
+        auto checkRenderedNotWhiteOrBlack = [&](ImageView& view, const ImageVariant& var,
+                                                int maxNormalMedian, int minAutoMedian, int maxAutoMedian) {
+            view.setImage(var);
+            view.setDisplayMode(ImageView::Normal);
+            QImage normImg = extractRenderedImage(view);
+            assert(!normImg.isNull() && normImg.width() > 0 && normImg.height() > 0);
+
+            std::vector<int> normLuma;
+            int whiteCount = 0;
+            int totalSamples = 0;
+            int maxLuma = 0;
+            const int stepY = std::max(1, normImg.height() / 64);
+            const int stepX = std::max(1, normImg.width() / 64);
+            for (int y = 0; y < normImg.height(); y += stepY) {
+                const uchar* row = normImg.constScanLine(y);
+                for (int x = 0; x < normImg.width(); x += stepX) {
+                    int luma = (row[3 * x] + row[3 * x + 1] + row[3 * x + 2]) / 3;
+                    normLuma.push_back(luma);
+                    if (luma >= 254) ++whiteCount;
+                    if (luma > maxLuma) maxLuma = luma;
+                    ++totalSamples;
+                }
+            }
+            std::nth_element(normLuma.begin(), normLuma.begin() + normLuma.size() / 2, normLuma.end());
+            int normMed = normLuma[normLuma.size() / 2];
+            assert(normMed <= maxNormalMedian && "Normal mode rendered too bright (possible unnormalized FITS -> pure white)");
+            assert(whiteCount < totalSamples / 10 && "Normal mode clipped to pure white");
+            assert(maxLuma > 0 && "Normal mode rendered pure black");
+
+            view.setDisplayMode(ImageView::Autostretch);
+            QImage autoImg = extractRenderedImage(view);
+            assert(!autoImg.isNull());
+            std::vector<int> autoLuma;
+            int autoWhiteCount = 0;
+            for (int y = 0; y < autoImg.height(); y += stepY) {
+                const uchar* row = autoImg.constScanLine(y);
+                for (int x = 0; x < autoImg.width(); x += stepX) {
+                    int luma = (row[3 * x] + row[3 * x + 1] + row[3 * x + 2]) / 3;
+                    autoLuma.push_back(luma);
+                    if (luma >= 254) ++autoWhiteCount;
+                }
+            }
+            std::nth_element(autoLuma.begin(), autoLuma.begin() + autoLuma.size() / 2, autoLuma.end());
+            int autoMed = autoLuma[autoLuma.size() / 2];
+            assert(autoMed >= minAutoMedian && autoMed <= maxAutoMedian && "Autostretch median out of expected midtone range");
+            assert(autoWhiteCount < totalSamples / 4 && "Autostretch clipped to pure white");
+        };
+
+        // 6a. Synthetic 16-bit unsigned camera FITS (USHORT_IMG / BZERO=32768)
+        QString synthU16Path = QString::fromStdString((tmpRoot / "synth_u16_sky.fits").string());
+        {
+            fitsfile* fptr = nullptr;
+            int status = 0;
+            long naxes[2] = {128, 128};
+            assert(fits_create_file(&fptr, ("!" + synthU16Path.toStdString()).c_str(), &status) == 0);
+            assert(fits_create_img(fptr, USHORT_IMG, 2, naxes, &status) == 0);
+            std::vector<uint16_t> px(128 * 128);
+            std::mt19937 rng(12345);
+            std::normal_distribution<double> noise(950.0, 25.0);
+            for (int y = 0; y < 128; ++y) {
+                for (int x = 0; x < 128; ++x) {
+                    double v = std::clamp(noise(rng), 0.0, 65535.0);
+                    double dx = x - 64.0, dy = y - 64.0;
+                    v += 25000.0 * std::exp(-(dx * dx + dy * dy) / 6.0);
+                    px[y * 128 + x] = static_cast<uint16_t>(std::clamp(v, 0.0, 65535.0));
+                }
+            }
+            assert(fits_write_img(fptr, TUSHORT, 1, 128 * 128, px.data(), &status) == 0);
+            assert(fits_close_file(fptr, &status) == 0);
+        }
+
+        FitsIO fits;
+        ImageView view;
+        checkRenderedNotWhiteOrBlack(view, fits.readImage(synthU16Path.toStdString()),
+                                     /*maxNormalMedian=*/20, /*minAutoMedian=*/8, /*maxAutoMedian=*/120);
+
+        // 6b. Real cropped reference FITS files when present on disk
+        QString refRoot = QString::fromUtf8(BLASTRO_SOURCE_DIR) + "/tests/reference";
+        QString oscRef = refRoot + "/sh2_190_osc/Light/2026-11-10_Sh2-190_Heart_Nebula_Light_001.fits";
+        QString rgbRef = refRoot + "/sh2_190_osc_crop_1024.fits";
+        if (QFile::exists(oscRef)) {
+            checkRenderedNotWhiteOrBlack(view, fits.readImage(oscRef.toStdString()),
+                                         /*maxNormalMedian=*/40, /*minAutoMedian=*/8, /*maxAutoMedian=*/120);
+        }
+        if (QFile::exists(rgbRef)) {
+            checkRenderedNotWhiteOrBlack(view, fits.readImage(rgbRef.toStdString()),
+                                         /*maxNormalMedian=*/40, /*minAutoMedian=*/8, /*maxAutoMedian=*/120);
+        }
+
         std::cout << "PASSED" << std::endl;
     }
 

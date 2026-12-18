@@ -541,12 +541,14 @@ static void writeHistoryExtension(CCfits::FITS* pOutfile, const ImageMetadata& m
 
 static float determineScaleFactor(int bitpix) {
     float scaleFactor = 1.0f;
-    if (bitpix == 8) {
+    if (bitpix == BYTE_IMG || bitpix == SBYTE_IMG) {
         scaleFactor = 255.0f;
-    } else if (bitpix == 16) {
+    } else if (bitpix == SHORT_IMG || bitpix == USHORT_IMG) {
         scaleFactor = 65535.0f;
-    } else if (bitpix == 32) {
+    } else if (bitpix == LONG_IMG || bitpix == ULONG_IMG) {
         scaleFactor = 4294967295.0f;
+    } else if (bitpix == LONGLONG_IMG || bitpix == ULONGLONG_IMG) {
+        scaleFactor = static_cast<float>(std::numeric_limits<uint64_t>::max());
     }
     // bitpix < 0 means floating-point FITS (FLOAT_IMG / DOUBLE_IMG).
     // Values are stored as true floats — no integer-range normalisation needed.
