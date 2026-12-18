@@ -130,7 +130,7 @@ public:
     bool bgeMode() const { return m_bgeMode; }
     void setBgeMode(bool enabled);
     std::vector<std::pair<double, double>> getBgeControlPoints() const;
-    void setBgeControlPoints(const std::vector<std::pair<double, double>>& pts);
+    void setBgeControlPoints(const std::vector<std::pair<double, double>>& pts, bool notify = true);
     bool showBgeControlPoints() const { return m_showBgeControlPoints; }
     void setShowBgeControlPoints(bool show, bool manual = false);
 
@@ -140,6 +140,7 @@ signals:
     void mousePosChanged(int x, int y, bool isRGB, const std::vector<float>& values);
     void selectionChanged();
     void bgeControlPointsVisibilityChanged();
+    void bgeControlPointsChanged();
 
 protected:
     void wheelEvent(QWheelEvent* event) override;

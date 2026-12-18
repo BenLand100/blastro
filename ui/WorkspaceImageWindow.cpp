@@ -477,6 +477,7 @@ void WorkspaceImageWindow::onStretchParamsChangedInView(const std::array<double,
 void WorkspaceImageWindow::onFrameChanged(int index) {
     m_currentFrame = index;
     updateHistogram();
+    emit frameChanged(index);
 }
 
 void WorkspaceImageWindow::updateHistogram() {
@@ -712,8 +713,23 @@ void WorkspaceImageWindow::setElement(const WorkspaceElement& element, bool pres
         } else if (std::holds_alternative<RGBImagePtr>(element)) {
             iv->setImage(std::get<RGBImagePtr>(element), false, preserveZoom);
         }
+        notifyImageUpdated();
+    } else if (auto bw = qobject_cast<BatchImageWidget*>(m_viewportWidget)) {
+        if (std::holds_alternative<ImageBatchPtr>(element)) {
+            bw->setBatch(std::get<ImageBatchPtr>(element), preserveZoom);
+        }
+        if (m_imageView) {
+            if (m_imageView->displayMode() == ImageView::Autostretch) {
+                m_imageView->runAutostretch();
+            } else {
+                m_imageView->setDisplayMode(m_imageView->displayMode());
+            }
+        }
+        updateHistogram();
+        emit imageUpdated();
+    } else {
+        notifyImageUpdated();
     }
-    notifyImageUpdated();
 }
 
 void WorkspaceImageWindow::syncHistoryToElementMetadata() {
@@ -729,6 +745,11 @@ void WorkspaceImageWindow::syncHistoryToElementMetadata() {
 }
 
 void WorkspaceImageWindow::saveUndoState(const OperationRecord& record) {
+    if (std::holds_alternative<ImageBatchPtr>(m_element)) {
+        m_history.push(record);
+        emit undoRedoStateChanged();
+        return;
+    }
     UndoState state;
     state.image = ImageOperations::cloneImageVariant(currentImage());
     m_undoStack.push_back(state);
@@ -742,6 +763,11 @@ void WorkspaceImageWindow::saveUndoState(const OperationRecord& record) {
 }
 
 void WorkspaceImageWindow::rollbackUndoState(bool restoreImage) {
+    if (std::holds_alternative<ImageBatchPtr>(m_element)) {
+        m_history.rollbackLast();
+        emit undoRedoStateChanged();
+        return;
+    }
     if (m_undoStack.empty()) return;
     UndoState lastState = m_undoStack.back();
     m_undoStack.pop_back();

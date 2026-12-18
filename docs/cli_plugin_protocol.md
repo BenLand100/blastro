@@ -311,7 +311,7 @@ Because BLastro's RC-Astro integration already implements this exact protocol, t
 | `RcAstroClient` | `CliPluginClient` | Accept any binary path (not just `Preferences::resolveRcAstroBinaryPath()`); treat `license`, `devices`, and `mlVersions` as optional. |
 | `RcAstroAlgorithm` | `CliPluginAlgorithm` (keep `"RcAstro"` alias for backward compatibility) | Accept `plugin` (binary id/path) + `product` (tool key); reuse exact same FITS I/O, NDJSON loop, `ROWORDER` guard, and multi-output registration. |
 | `RcAstroDialog` | `CliPluginDialog` | Hide the license banner/button when the schema has no `license` object, hide the device combo when `devices` is empty, and hide the ML version combo when `mlVersions` is empty. |
-| `Preferences` / `MainWindow` | Plugin registry | Store a list of configured CLI plugin binaries + scan `<AppConfigLocation>/cli_plugins/`; populate the **Algorithms** menu dynamically per discovered plugin. |
+| `Preferences` / `MainWindow` | Plugin registry | Store a list of configured CLI plugin binaries + scan `<AppConfigLocation>/cli_plugins/`; populate the **Postprocessing** menu dynamically per discovered plugin. |
 
 ### Limitations vs. Custom-UI Plugins
 - **Best fit**: Parameter-driven tools (AI denoisers, star removers, deconvolution, filters, stretches, color/calibration tools, wrappers around StarNet2/GraXpert).

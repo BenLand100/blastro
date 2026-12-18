@@ -570,61 +570,63 @@ void MainWindow::createMenus() {
     m_cropAct->setEnabled(false);
     m_showBgeControlPointsAct->setEnabled(false);
 
-    m_algoMenu = menuBar()->addMenu("&Algorithms");
-    
+    m_preprocMenu = menuBar()->addMenu("P&reprocessing");
+
     m_calibrationAct = new QAction("&Calibration", this);
     connect(m_calibrationAct, &QAction::triggered, this, &MainWindow::onOpenCalibration);
-    m_algoMenu->addAction(m_calibrationAct);
+    m_preprocMenu->addAction(m_calibrationAct);
 
     m_debayerAct = new QAction("&Debayering", this);
     connect(m_debayerAct, &QAction::triggered, this, &MainWindow::onOpenDebayer);
-    m_algoMenu->addAction(m_debayerAct);
+    m_preprocMenu->addAction(m_debayerAct);
 
     m_starFindingAct = new QAction("Star &Finding", this);
     connect(m_starFindingAct, &QAction::triggered, this, &MainWindow::onOpenStarFinding);
-    m_algoMenu->addAction(m_starFindingAct);
+    m_preprocMenu->addAction(m_starFindingAct);
 
     m_registerAct = new QAction("Star &Registration", this);
     connect(m_registerAct, &QAction::triggered, this, &MainWindow::onOpenRegister);
-    m_algoMenu->addAction(m_registerAct);
-
-    m_alignAct = new QAction("&Alignment", this);
-    connect(m_alignAct, &QAction::triggered, this, &MainWindow::onOpenAlign);
-    m_algoMenu->addAction(m_alignAct);
-
-    m_stackingAct = new QAction("&Stacking", this);
-    connect(m_stackingAct, &QAction::triggered, this, &MainWindow::onOpenStacking);
-    m_algoMenu->addAction(m_stackingAct);
-
-    m_platesolveAct = new QAction("Platesolving", this);
-    connect(m_platesolveAct, &QAction::triggered, this, &MainWindow::onOpenPlatesolve);
-    m_algoMenu->addAction(m_platesolveAct);
-
-    m_algoMenu->addSeparator();
+    m_preprocMenu->addAction(m_registerAct);
 
     m_backgroundAct = new QAction("&Background Extraction", this);
     connect(m_backgroundAct, &QAction::triggered, this, &MainWindow::onOpenBackgroundExtraction);
-    m_algoMenu->addAction(m_backgroundAct);
+    m_preprocMenu->addAction(m_backgroundAct);
+
+    m_alignAct = new QAction("&Alignment", this);
+    connect(m_alignAct, &QAction::triggered, this, &MainWindow::onOpenAlign);
+    m_preprocMenu->addAction(m_alignAct);
+
+    m_stackingAct = new QAction("&Stacking", this);
+    connect(m_stackingAct, &QAction::triggered, this, &MainWindow::onOpenStacking);
+    m_preprocMenu->addAction(m_stackingAct);
+
+    m_postprocMenu = menuBar()->addMenu("P&ostprocessing");
+
+    m_postprocMenu->addAction(m_backgroundAct);
+
+    m_platesolveAct = new QAction("&Platesolving", this);
+    connect(m_platesolveAct, &QAction::triggered, this, &MainWindow::onOpenPlatesolve);
+    m_postprocMenu->addAction(m_platesolveAct);
 
     m_colorCalibAct = new QAction("&Color Calibration", this);
     connect(m_colorCalibAct, &QAction::triggered, this, &MainWindow::onOpenColorCalibration);
-    m_algoMenu->addAction(m_colorCalibAct);
+    m_postprocMenu->addAction(m_colorCalibAct);
 
-    m_scnrAct = new QAction("SC&NR (Chromatic Noise Reduction)", this);
+    m_scnrAct = new QAction("Chromatic &Noise Reduction", this);
     connect(m_scnrAct, &QAction::triggered, this, &MainWindow::onOpenSCNR);
-    m_algoMenu->addAction(m_scnrAct);
+    m_postprocMenu->addAction(m_scnrAct);
 
     m_channelOpsAct = new QAction("Channel S&plit && Combine", this);
     connect(m_channelOpsAct, &QAction::triggered, this, &MainWindow::onOpenChannelOperations);
-    m_algoMenu->addAction(m_channelOpsAct);
+    m_postprocMenu->addAction(m_channelOpsAct);
 
     m_stretchAct = new QAction("&Stretching", this);
     connect(m_stretchAct, &QAction::triggered, this, &MainWindow::onOpenGhs);
-    m_algoMenu->addAction(m_stretchAct);
+    m_postprocMenu->addAction(m_stretchAct);
 
     m_pixelMathAct = new QAction("&Pixel Math", this);
     connect(m_pixelMathAct, &QAction::triggered, this, &MainWindow::onOpenPixelMath);
-    m_algoMenu->addAction(m_pixelMathAct);
+    m_postprocMenu->addAction(m_pixelMathAct);
 
     // Automation Menu
     QMenu* automationMenu = menuBar()->addMenu("&Automation");

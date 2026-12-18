@@ -52,7 +52,7 @@ Basic image mutations apply to the **active single-image MDI window** (`Image` m
 
 ## 4. Stretching (Histogram Transform, GHS & Curves)
 
-Open **Algorithms -> Stretching** to access three mutually exclusive stretching modes with live LUT preview:
+Open **Postprocessing -> Stretching** to access three mutually exclusive stretching modes with live LUT preview:
 
 - **Histogram Transform (HT) & Generalized Hyperbolic Stretch (GHS)**:
   - **Adjust Parameters**: Left-click and drag any vertical marker line (e.g., Black Point, Midpoint, Symmetry Point).
@@ -68,17 +68,18 @@ Open **Algorithms -> Stretching** to access three mutually exclusive stretching 
 
 ## 5. Background Extraction
 
-Open **Algorithms -> Background Extraction** to model and remove sky gradients (light pollution, vignetting):
+Open **Preprocessing -> Background Extraction** or **Postprocessing -> Background Extraction** to model and remove sky gradients (light pollution, vignetting):
 
 1. **Place Control Points**: With the dialog open, use **Ctrl + Left Click** on pure sky background regions (avoid stars, nebulosity, and galaxies). Use **Ctrl + Right Click** near an existing point to remove it. Standard left-click drag still pans the viewport.
-2. **Execute**: Fits a 2D polynomial or RBF surface to the sample points and subtracts it.
-3. **Verify**: Because the viewport auto-stretches previews around the background median, check corner pixel readouts before/after subtraction and re-apply auto-stretch to observe improved target contrast.
+2. **Batch Processing**: When the active window is an `ImageBatch`, **Share Control Points Across Batch** is enabled by default so all frames share the same control points (automatically projected via registration transforms when frames are registered) and update live as you browse frames. Clicking **Apply** runs background extraction across every selected frame in the batch, refitting the surface model on each frame before correcting. Uncheck **Share Control Points Across Batch** to place independent per-frame points (or auto-generate a separate grid per frame).
+3. **Execute**: Fits a 2D polynomial or RBF surface to the sample points and applies Subtraction or Division.
+4. **Verify**: Because the viewport auto-stretches previews around the background median, check corner pixel readouts before/after subtraction and re-apply auto-stretch to observe improved target contrast.
 
 ---
 
 ## 6. Color Calibration (Automatic, Photometric, Spectral & Manual)
 
-Open **Algorithms -> Color Calibration** to neutralize sky background offsets and balance RGB channel gains:
+Open **Postprocessing -> Color Calibration** to neutralize sky background offsets and balance RGB channel gains:
 
 - **Automatic Tab**:
   - Uses iterative $\sigma$-clipping on non-star background pixels to estimate per-channel sky offsets ($R_{\text{shift}}, G_{\text{shift}}, B_{\text{shift}}$).
@@ -123,7 +124,7 @@ To configure or change these paths in the GUI, open **File -> Preferences -> Cat
 
 ## 7. Astrometry & Platesolving
 
-Open **Algorithms -> Platesolving** to solve WCS coordinates on an image or frame batch:
+Open **Postprocessing -> Platesolving** to solve WCS coordinates on an image or frame batch:
 
 - **Solver Setup**: Configure executable paths for **ASTAP** or **solve-field** in **File -> Preferences** (General Settings).
 - **Hints**: Providing focal length, pixel size, and approximate RA/Dec (degrees) constrains the search radius for faster solving.
@@ -204,7 +205,7 @@ In the **Export Options** dialog, check **Apply current display stretch** to bak
 BLastro natively supports schema-driven CLI plugins (wire-compatible with the **RC-Astro CLI** v6 JSON schema & NDJSON streaming protocol — see [`docs/cli_plugin_protocol.md`](cli_plugin_protocol.md)):
 
 - **Auto-Detection & Configuration**: BLastro automatically discovers `rc-astro` on `PATH`, any executable placed in **CLI Plugins Folder** (`~/.config/BLastro/cli_plugins/` on Linux), and any explicitly added binaries under **File -> Preferences -> General Settings -> RC-Astro CLI Tools**.
-- **Algorithms Menu**: Discovered tools appear in the **Algorithms** menu directly above the legacy PCL section, with their bundled `rsc/<key>.svg` icons.
+- **Postprocessing Menu**: Discovered tools appear in the **Postprocessing** menu directly above the legacy PCL section, with their bundled `rsc/<key>.svg` icons.
 - **Dynamic Tool Dialogs**: Each tool opens a persistent MDI dialog (`RcAstroDialog`) dynamically built from `<plugin> <key> --json`, supporting grouped controls, linear/logarithmic sliders, mutually exclusive preset modes, conditional visibility/disabling (`visibleIf`/`disabledIf`, including enum `==`/`!=`), optional compute device / ML version / licensing controls, `PresetBar` presets, and Undo/History integration.
 - **Multi-Output Support**: Tools emitting companion images (e.g., StarXTerminator **Generate Star Image**) automatically register secondary images (e.g., `<output>_stars`) in the workspace.
 - **Licensing**: For commercial plugins declaring a `license` object (such as RC-Astro), click **License...** inside the dialog to view live account status or activate an 8-letter code.
@@ -213,7 +214,7 @@ BLastro natively supports schema-driven CLI plugins (wire-compatible with the **
 If installed on `PATH`, in platform-standard install locations (including `/Applications/GraXpert.app` on macOS), or configured in **File -> Preferences -> General Settings**:
 - **StarNet Star Removal (`StarNet`)**: Auto-probes `starnet2` (native 32-bit FITS, `--linear`, `--upsample`, `-m` star mask, `-n` unscreen star layer, `--machine-progress` JSONL) and falls back cleanly to legacy `starnet++` (16-bit uncompressed TIFF, reversible auto-MTF pre/post-stretch, CWD weight lookup, and in-memory star-layer synthesis).
 - **GraXpert AI (`GraXpert`)**: Supports `-cmd background-extraction` (`-smoothing`, `-correction Subtraction|Division`, `-bg` background model), `-cmd denoising`, and v3.1+ `-cmd deconv-obj` / `-cmd deconv-stellar`, with configurable GPU acceleration (`-gpu`).
-- Both appear in the **Algorithms** menu when detected and work headlessly via `--run-algo StarNet`, `--run-algo GraXpert`, and `--run-workflow`.
+- Both appear in the **Postprocessing** menu when detected and work headlessly via `--run-algo StarNet`, `--run-algo GraXpert`, and `--run-workflow`.
 
 ### Legacy PixInsight PCL Plugins
 BLastro retains legacy support for loading PixInsight-compatible PCL modules (`.so` / `.dll` / `.dylib`) and repository feeds:

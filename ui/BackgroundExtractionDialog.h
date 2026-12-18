@@ -28,6 +28,7 @@
 #include <QCheckBox>
 #include <QPushButton>
 #include <QComboBox>
+#include <QFormLayout>
 #include <QThread>
 
 namespace blastro {
@@ -63,6 +64,8 @@ private slots:
 private:
     void updateBgeModes();
     void disableAllBgeModes();
+    void updateBatchControls();
+    WorkspaceImageWindow* resolveTargetWindow() const;
 
     QComboBox* m_methodCombo;
     QComboBox* m_correctionCombo;
@@ -74,11 +77,13 @@ private:
     QCheckBox* m_normalizeChk;
 
     // Grid Generation controls
+    QFormLayout* m_gridForm = nullptr;
     QSpinBox* m_gridColsSpin;
     QSpinBox* m_gridRowsSpin;
     QCheckBox* m_autoExcludeChk;
     QDoubleSpinBox* m_maxDeviationSpin;
     QDoubleSpinBox* m_maxStructureSpin;
+    QCheckBox* m_shareBatchPointsChk = nullptr;
 
     QCheckBox* m_previewChk;
     QPushButton* m_updatePreviewBtn;
@@ -88,6 +93,7 @@ private:
     int m_threads = -1;
 
     QPointer<QMdiSubWindow> m_currentTrackedSub;
+    QMetaObject::Connection m_frameChangedConn;
     bool m_busy = false; // true while an apply or preview thread is running
 };
 

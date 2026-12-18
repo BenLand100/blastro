@@ -33,7 +33,7 @@ namespace blastro {
 SCNRDialog::SCNRDialog(WorkspaceRegistry& workspace, QWidget* parent)
     : AlgorithmDialog(workspace, parent) {
 
-    setWindowTitle("SCNR — Subtractive Chromatic Noise Reduction");
+    setWindowTitle("Chromatic Noise Reduction");
 
     QVBoxLayout* mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(15, 15, 15, 15);

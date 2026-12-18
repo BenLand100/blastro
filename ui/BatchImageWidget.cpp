@@ -201,6 +201,13 @@ BatchImageWidget::BatchImageWidget(ImageBatchPtr batch, QWidget* parent)
         dlg->deleteLater();
     });
     
+    // Sync manual/generated BGE control point edits back to the shared batch points
+    connect(m_imageView, &ImageView::bgeControlPointsChanged, this, [this]() {
+        if (m_batch && m_batch->shareBgeControlPoints()) {
+            m_batch->setBgeControlPoints(m_imageView->getBgeControlPoints(), m_currentIndex);
+        }
+    });
+
     // Initialize with the first image
     onIndexChanged(0);
 }
@@ -233,9 +240,14 @@ void BatchImageWidget::onIndexChanged(int index) {
     m_infoLabel->setText(QString("Frame: %1 / %2").arg(m_currentIndex + 1).arg(m_batch->count()));
     
     try {
+        bool wasShowingBge = m_imageView->showBgeControlPoints();
         ImageVariant img = m_batch->getImage(m_currentIndex);
         m_imageView->setImage(img, !m_firstLoad, !m_firstLoad);
         m_firstLoad = false;
+        syncBgeControlPointsToView();
+        if (wasShowingBge && !m_imageView->getBgeControlPoints().empty()) {
+            m_imageView->setShowBgeControlPoints(true);
+        }
         updateBottomBarReadout();
         updateStarOverlay();
         emit frameChanged(index);
@@ -365,6 +377,48 @@ void BatchImageWidget::updateStarOverlay() {
         m_imageView->setStars(meta.stars);
     } else {
         m_imageView->setStars({});
+    }
+}
+
+void BatchImageWidget::setBatch(ImageBatchPtr batch, bool preserveZoom) {
+    if (!batch || batch->count() <= 0) return;
+    m_batch = batch;
+    if (m_currentIndex < 0) m_currentIndex = 0;
+    if (m_currentIndex >= m_batch->count()) m_currentIndex = m_batch->count() - 1;
+
+    m_spinBox->blockSignals(true);
+    m_spinBox->setRange(1, m_batch->count());
+    m_spinBox->setValue(m_currentIndex + 1);
+    m_spinBox->blockSignals(false);
+
+    updateComboBoxItems();
+
+    m_checkBox->blockSignals(true);
+    m_checkBox->setChecked(m_batch->isFrameSelected(m_currentIndex));
+    m_checkBox->setEnabled(true);
+    m_checkBox->blockSignals(false);
+
+    m_imageView->setFrameSelectedStatus(m_batch->isFrameSelected(m_currentIndex));
+    m_infoLabel->setText(QString("Frame: %1 / %2").arg(m_currentIndex + 1).arg(m_batch->count()));
+
+    try {
+        ImageVariant img = m_batch->getImage(m_currentIndex);
+        m_imageView->setImage(img, true, preserveZoom);
+        m_firstLoad = false;
+        syncBgeControlPointsToView();
+        updateBottomBarReadout();
+        updateStarOverlay();
+        emit frameChanged(m_currentIndex);
+    } catch (const std::exception& e) {
+        m_infoLabel->setText(QString("Error loading frame %1: %2").arg(m_currentIndex + 1).arg(e.what()));
+    }
+}
+
+void BatchImageWidget::syncBgeControlPointsToView() {
+    if (!m_batch || !m_imageView) return;
+    if (m_batch->shareBgeControlPoints()) {
+        auto pts = m_batch->bgeControlPointsForFrame(m_currentIndex);
+        m_imageView->setBgeControlPoints(pts, /*notify=*/false);
     }
 }
 

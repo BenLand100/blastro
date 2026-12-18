@@ -129,6 +129,8 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
     int    order      = config.count("order")       ? std::stoi(config.at("order"))       : 3;
     bool   normalize  = config.count("normalize")   ? (config.at("normalize") == "true")  : true;
     int gridSize = config.count("grid_size") ? std::stoi(config.at("grid_size")) : 10;
+    int gridCols = config.count("grid_cols") ? std::stoi(config.at("grid_cols")) : gridSize;
+    int gridRows = config.count("grid_rows") ? std::stoi(config.at("grid_rows")) : gridSize;
     double huberDelta = config.count("huber_delta") ? std::stod(config.at("huber_delta")) : 5.0;
     std::string method = config.count("method") ? config.at("method") : "Polynomial";
     std::string correctionMode = config.count("correction_mode") ? config.at("correction_mode") : "Subtraction";
@@ -165,52 +167,84 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
         auto inputBatch = std::get<ImageBatchPtr>(inputElem);
         int count = inputBatch->count();
 
-        // 1. Identify Reference Frame
+        bool sharedPoints = config.count("shared_points")
+            ? (config.at("shared_points") == "true")
+            : inputBatch->shareBgeControlPoints();
+
+        std::vector<std::pair<double, double>> refPts;
+        FrameMetadata refMeta;
         int refFrameIdx = -1;
-        if (config.count("ref_frame_index") && !config.at("ref_frame_index").empty()) {
-            refFrameIdx = std::stoi(config.at("ref_frame_index"));
-        }
-        if (refFrameIdx < 0 || refFrameIdx >= count) {
-            for (int i = 0; i < count; ++i) {
-                if (inputBatch->isFrameSelected(i)) {
-                    auto meta = inputBatch->frameMetadata(i);
-                    if (meta.registered && std::abs(meta.dx) < 1e-5 && std::abs(meta.dy) < 1e-5 && std::abs(meta.theta) < 1e-5) {
+
+        if (sharedPoints) {
+            // 1. Identify Reference Frame
+            if (inputBatch->bgeRefFrameIndex() >= 0 && inputBatch->bgeRefFrameIndex() < count &&
+                !inputBatch->bgeControlPoints().empty()) {
+                refFrameIdx = inputBatch->bgeRefFrameIndex();
+            }
+            if ((refFrameIdx < 0 || refFrameIdx >= count) &&
+                config.count("ref_frame_index") && !config.at("ref_frame_index").empty()) {
+                refFrameIdx = std::stoi(config.at("ref_frame_index"));
+            }
+            if (refFrameIdx < 0 || refFrameIdx >= count) {
+                for (int i = 0; i < count; ++i) {
+                    if (inputBatch->isFrameSelected(i)) {
+                        auto meta = inputBatch->frameMetadata(i);
+                        if (meta.registered && std::abs(meta.dx) < 1e-5 && std::abs(meta.dy) < 1e-5 && std::abs(meta.theta) < 1e-5) {
+                            refFrameIdx = i;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (refFrameIdx < 0 || refFrameIdx >= count) {
+                for (int i = 0; i < count; ++i) {
+                    if (inputBatch->isFrameSelected(i)) {
                         refFrameIdx = i;
                         break;
                     }
                 }
             }
-        }
-        if (refFrameIdx < 0 || refFrameIdx >= count) {
-            for (int i = 0; i < count; ++i) {
-                if (inputBatch->isFrameSelected(i)) {
-                    refFrameIdx = i;
-                    break;
-                }
+            if (refFrameIdx < 0 || refFrameIdx >= count) {
+                throw std::runtime_error("No valid frames selected in the batch");
             }
-        }
-        if (refFrameIdx < 0 || refFrameIdx >= count) {
-            throw std::runtime_error("No valid frames selected in the batch");
-        }
 
-        Logger::info("BackgroundExtraction", QString("Selected reference frame index %1 for sample points").arg(refFrameIdx));
+            Logger::info("BackgroundExtraction", QString("Selected reference frame index %1 for shared sample points").arg(refFrameIdx));
+            refMeta = inputBatch->frameMetadata(refFrameIdx);
 
-        // 2. Establish sample points on reference frame
-        ImageVariant refFrame = inputBatch->getImage(refFrameIdx);
-        auto refMeta = inputBatch->frameMetadata(refFrameIdx);
-        auto refChannel = getExtractionChannel(refFrame, bayerPattern);
-        if (!refChannel) {
-            throw std::runtime_error("Failed to extract reference channel from reference frame");
+            // 2. Establish shared sample points (batch-level first, then reference frame buffer, then auto-grid)
+            refPts = inputBatch->bgeControlPoints();
+            if (refPts.empty()) {
+                ImageVariant refFrame = inputBatch->getImage(refFrameIdx);
+                if (std::holds_alternative<GrayscaleImagePtr>(refFrame)) {
+                    auto gray = std::get<GrayscaleImagePtr>(refFrame);
+                    if (gray && gray->buffer()) refPts = gray->buffer()->bgeControlPoints();
+                } else if (std::holds_alternative<RGBImagePtr>(refFrame)) {
+                    auto rgb = std::get<RGBImagePtr>(refFrame);
+                    if (rgb && rgb->g() && rgb->g()->buffer()) refPts = rgb->g()->buffer()->bgeControlPoints();
+                    else if (rgb && rgb->r() && rgb->r()->buffer()) refPts = rgb->r()->buffer()->bgeControlPoints();
+                }
+                if (refPts.empty()) {
+                    auto refChannel = getExtractionChannel(refFrame, bayerPattern);
+                    if (!refChannel) {
+                        throw std::runtime_error("Failed to extract reference channel from reference frame");
+                    }
+                    Logger::info("BackgroundExtraction", "No manual control points on batch/reference frame. Auto-generating shared sample grid...");
+                    refPts = BackgroundExtractor::generateGridPoints(refChannel, gridCols, gridRows, effectiveMaxDeviation, effectiveMaxStructure);
+                }
+                inputBatch->clearCache(refFrameIdx);
+            }
+
+            Logger::info("BackgroundExtraction", QString("Established %1 shared sample points for batch").arg(refPts.size()));
+        } else {
+            bool anySelected = false;
+            for (int i = 0; i < count; ++i) {
+                if (inputBatch->isFrameSelected(i)) { anySelected = true; break; }
+            }
+            if (!anySelected) {
+                throw std::runtime_error("No valid frames selected in the batch");
+            }
+            Logger::info("BackgroundExtraction", "Per-frame sample points mode enabled (each frame uses its own points or auto-grid)");
         }
-
-        std::vector<std::pair<double, double>> refPts = refChannel->buffer()->bgeControlPoints();
-        if (refPts.empty()) {
-            Logger::info("BackgroundExtraction", "No manual control points on reference frame. Auto-generating sample grid...");
-            refPts = BackgroundExtractor::generateGridPoints(refChannel, gridSize, gridSize, effectiveMaxDeviation, effectiveMaxStructure);
-        }
-
-        Logger::info("BackgroundExtraction", QString("Established %1 sample points on reference frame").arg(refPts.size()));
-        inputBatch->clearCache(refFrameIdx);
 
         std::string tempDir = (config.count("output_dir") && !config.at("output_dir").empty())
             ? TempDirectory::ensureDir(config.at("output_dir"))
@@ -247,17 +281,29 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
                 ImageVariant frame = inputBatch->getImage(i);
                 auto meta = inputBatch->frameMetadata(i);
 
-                // Transform sample points if registered, otherwise reuse as-is
+                // Determine sample points for this frame (shared vs per-frame)
                 std::vector<std::pair<double, double>> targetPts;
-                if (meta.registered) {
-                    auto invTrans = MathUtils::invertAffine(meta.transform);
-                    auto tRefToTarget = MathUtils::multiplyAffine(invTrans, refMeta.transform);
-                    for (const auto& pt : refPts) {
-                        auto transPt = MathUtils::transformPoint(tRefToTarget, pt.first, pt.second);
-                        targetPts.push_back(transPt);
+                if (sharedPoints) {
+                    if (meta.registered && refMeta.registered) {
+                        auto invTrans = MathUtils::invertAffine(meta.transform);
+                        auto tRefToTarget = MathUtils::multiplyAffine(invTrans, refMeta.transform);
+                        targetPts.reserve(refPts.size());
+                        for (const auto& pt : refPts) {
+                            targetPts.push_back(MathUtils::transformPoint(tRefToTarget, pt.first, pt.second));
+                        }
+                    } else {
+                        targetPts = refPts;
                     }
                 } else {
-                    targetPts = refPts;
+                    if (std::holds_alternative<GrayscaleImagePtr>(frame)) {
+                        auto gray = std::get<GrayscaleImagePtr>(frame);
+                        if (gray && gray->buffer()) targetPts = gray->buffer()->bgeControlPoints();
+                    } else if (std::holds_alternative<RGBImagePtr>(frame)) {
+                        auto rgb = std::get<RGBImagePtr>(frame);
+                        if (rgb && rgb->g() && rgb->g()->buffer()) targetPts = rgb->g()->buffer()->bgeControlPoints();
+                        else if (rgb && rgb->r() && rgb->r()->buffer()) targetPts = rgb->r()->buffer()->bgeControlPoints();
+                    }
+                    // If targetPts is still empty, BackgroundExtractor will auto-generate a grid on this frame
                 }
 
                 ImageVariant extracted;
@@ -340,8 +386,6 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
         }
 
         bool visible = config.count("visible") ? (config.at("visible") == "true") : true;
-        if (workspace.contains(outputName))
-            workspace.unregisterElement(outputName);
         workspace.registerElement(outputName, outBatch, visible);
 
         Logger::success("BackgroundExtraction", QString("Finished batch BGE (%1 frames) in %2 ms. Registered output: %3")
@@ -373,8 +417,6 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
     }
 
     bool visible = config.count("visible") ? (config.at("visible") == "true") : true;
-    if (workspace.contains(outputName))
-        workspace.unregisterElement(outputName);
     workspace.registerElement(outputName, outputElem, visible);
 
     if (progress) progress(100);

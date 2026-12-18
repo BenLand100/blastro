@@ -36,12 +36,14 @@ public:
     ~BatchImageWidget() override = default;
 
     ImageBatchPtr batch() const { return m_batch; }
+    void setBatch(ImageBatchPtr batch, bool preserveZoom = false);
     int currentIndex() const { return m_currentIndex; }
     ImageVariant currentImage() const;
     ImageView* imageView() const { return m_imageView; }
     void addFrame(const std::string& name, const std::string& filepath, ImageVariant image);
     void notifyBatchUpdated();
     void setCurrentIndex(int index);
+    void syncBgeControlPointsToView();
 
 signals:
     void frameChanged(int index);

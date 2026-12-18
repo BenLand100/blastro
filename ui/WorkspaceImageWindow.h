@@ -90,6 +90,7 @@ signals:
     void closeRequested(const QString& name);
     void undoRedoStateChanged();
     void imageUpdated();
+    void frameChanged(int index);
 
 private slots:
     void onModeButtonClicked(int id);

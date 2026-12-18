@@ -192,8 +192,21 @@ void MainWindow::executeAlgorithmSlot(const std::string& name, const std::map<st
                         WorkspaceElement updatedElem = m_workspace.getElement(targetName);
                         WorkspaceImageWindow* win = m_workspaceArea->getImageWindow(qTarget);
                         if (win) {
-                            win->setElement(updatedElem);
-                            win->notifyImageUpdated();
+                            auto sameElement = [](const WorkspaceElement& a, const WorkspaceElement& b) -> bool {
+                                if (a.index() != b.index()) return false;
+                                if (std::holds_alternative<GrayscaleImagePtr>(a))
+                                    return std::get<GrayscaleImagePtr>(a).get() == std::get<GrayscaleImagePtr>(b).get();
+                                if (std::holds_alternative<RGBImagePtr>(a))
+                                    return std::get<RGBImagePtr>(a).get() == std::get<RGBImagePtr>(b).get();
+                                if (std::holds_alternative<ImageBatchPtr>(a))
+                                    return std::get<ImageBatchPtr>(a).get() == std::get<ImageBatchPtr>(b).get();
+                                return false;
+                            };
+                            if (!sameElement(win->element(), updatedElem)) {
+                                win->setElement(updatedElem, true);
+                            } else {
+                                win->notifyImageUpdated();
+                            }
                         }
                     }
                     updateImageMenuState();
@@ -247,7 +260,9 @@ void MainWindow::executeAlgorithmSlot(const std::string& name, const std::map<st
                 m_inPlaceUndoSaved.erase(targetName);
                 if (auto* win = m_workspaceArea->getImageWindow(QString::fromStdString(targetName))) {
                     win->rollbackUndoState(true);
-                    m_workspace.registerElement(targetName, win->element());
+                    if (!std::holds_alternative<ImageBatchPtr>(win->element())) {
+                        m_workspace.registerElement(targetName, win->element());
+                    }
                 }
                 updateImageMenuState();
             }
@@ -395,18 +410,18 @@ QMdiSubWindow* MainWindow::createPCLPluginSubWindow(QWidget* widget, const QStri
 }
 
 void MainWindow::addPCLProcessToMenu(const QString& processId) {
-    if (!m_algoMenu) return;
+    if (!m_postprocMenu) return;
 
     // Prevent duplicates
-    for (QAction* action : m_algoMenu->actions()) {
+    for (QAction* action : m_postprocMenu->actions()) {
         if (action->text() == processId) {
             return;
         }
     }
 
-    // Append a separator before the first PCL process in the Algorithms menu
+    // Append a separator before the first PCL process in the Postprocessing menu
     if (!m_pclSeparatorBelow) {
-        m_pclSeparatorBelow = m_algoMenu->addSeparator();
+        m_pclSeparatorBelow = m_postprocMenu->addSeparator();
     }
 
     QAction* act = new QAction(processId, this);
@@ -414,20 +429,20 @@ void MainWindow::addPCLProcessToMenu(const QString& processId) {
         openPCLInterface(processId);
     });
 
-    m_algoMenu->addAction(act);
+    m_postprocMenu->addAction(act);
     m_pclActions.push_back(act);
 }
 
 void MainWindow::clearLoadedPclPlugins() {
     // Remove legacy PCL menu entries and separator
-    if (m_algoMenu) {
+    if (m_postprocMenu) {
         for (QAction* act : m_pclActions) {
-            m_algoMenu->removeAction(act);
+            m_postprocMenu->removeAction(act);
             delete act;
         }
         m_pclActions.clear();
         if (m_pclSeparatorBelow) {
-            m_algoMenu->removeAction(m_pclSeparatorBelow);
+            m_postprocMenu->removeAction(m_pclSeparatorBelow);
             delete m_pclSeparatorBelow;
             m_pclSeparatorBelow = nullptr;
         }
@@ -447,16 +462,16 @@ void MainWindow::clearLoadedPclPlugins() {
 }
 
 void MainWindow::refreshRcAstroTools() {
-    if (!m_algoMenu) return;
+    if (!m_postprocMenu) return;
 
     // Remove existing CLI plugin menu entries
     for (QAction* act : m_rcAstroActions) {
-        m_algoMenu->removeAction(act);
+        m_postprocMenu->removeAction(act);
         delete act;
     }
     m_rcAstroActions.clear();
     if (m_rcAstroSeparator) {
-        m_algoMenu->removeAction(m_rcAstroSeparator);
+        m_postprocMenu->removeAction(m_rcAstroSeparator);
         delete m_rcAstroSeparator;
         m_rcAstroSeparator = nullptr;
     }
@@ -494,9 +509,9 @@ void MainWindow::refreshRcAstroTools() {
     QAction* insertBefore = m_pclSeparatorBelow;
     auto insertMenuAction = [&](QAction* act) {
         if (insertBefore) {
-            m_algoMenu->insertAction(insertBefore, act);
+            m_postprocMenu->insertAction(insertBefore, act);
         } else {
-            m_algoMenu->addAction(act);
+            m_postprocMenu->addAction(act);
         }
         m_rcAstroActions.push_back(act);
     };
@@ -516,9 +531,9 @@ void MainWindow::refreshRcAstroTools() {
 
         if (!m_rcAstroSeparator) {
             if (insertBefore) {
-                m_rcAstroSeparator = m_algoMenu->insertSeparator(insertBefore);
+                m_rcAstroSeparator = m_postprocMenu->insertSeparator(insertBefore);
             } else {
-                m_rcAstroSeparator = m_algoMenu->addSeparator();
+                m_rcAstroSeparator = m_postprocMenu->addSeparator();
             }
         }
 
@@ -550,8 +565,8 @@ void MainWindow::refreshRcAstroTools() {
     // Surface optional built-in external CLI integrations (StarNet & GraXpert) when detected
     auto ensureSep = [&]() {
         if (!m_rcAstroSeparator) {
-            m_rcAstroSeparator = insertBefore ? m_algoMenu->insertSeparator(insertBefore)
-                                              : m_algoMenu->addSeparator();
+            m_rcAstroSeparator = insertBefore ? m_postprocMenu->insertSeparator(insertBefore)
+                                              : m_postprocMenu->addSeparator();
         }
     };
     if (!starNetBin.empty()) {

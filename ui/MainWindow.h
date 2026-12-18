@@ -319,7 +319,8 @@ private:
     // Menus
     QMenu* m_fileMenu;
     QMenu* m_imageMenu;
-    QMenu* m_algoMenu;
+    QMenu* m_preprocMenu;
+    QMenu* m_postprocMenu;
     QMenu* m_presetsMenu = nullptr;
     QMenu* m_windowMenu;
 

@@ -1606,7 +1606,7 @@ std::vector<std::pair<double, double>> ImageView::getBgeControlPoints() const {
     return {};
 }
 
-void ImageView::setBgeControlPoints(const std::vector<std::pair<double, double>>& pts) {
+void ImageView::setBgeControlPoints(const std::vector<std::pair<double, double>>& pts, bool notify) {
     // Always write to the base image (m_currentImage), not activeImage().
     if (std::holds_alternative<GrayscaleImagePtr>(m_currentImage)) {
         if (auto img = std::get<GrayscaleImagePtr>(m_currentImage)) {
@@ -1623,6 +1623,9 @@ void ImageView::setBgeControlPoints(const std::vector<std::pair<double, double>>
         m_showBgeControlPoints = false;
         m_bgeControlPointsManuallyToggled = false;
         emit bgeControlPointsVisibilityChanged();
+    }
+    if (notify) {
+        emit bgeControlPointsChanged();
     }
     viewport()->update();
 }

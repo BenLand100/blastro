@@ -133,7 +133,7 @@ To uphold BLastro's strict dependency hierarchy (`core` -> none; `algorithms`/`i
 | :--- | :--- | :--- |
 | `core/` | `Preferences` additions | `starNetBinaryPath`, `graXpertBinaryPath`, `graXpertUseGpu`, plus `resolveStarNetBinaryPath()` / `resolveGraXpertBinaryPath()` with macOS `.app` bundle resolution. |
 | `algorithms/` | `StarNetClient`, `StarNetAlgorithm`, `GraXpertClient`, `GraXpertAlgorithm` | Capability probing, CLI arg construction, `QTemporaryDir` + `FitsIO`/`TiffIO` I/O, `QProcess` execution, JSONL/regex progress callbacks, `ROWORDER` + `ImageMetadata` preservation, multi-output registration (`_stars`, `_mask`, `_bg`), and `ParameterSchema` registration in `Algorithm.cpp`. |
-| `ui/` | `StarNetDialog`, `GraXpertDialog`, `PreferencesWindow`, `MainWindow` | Persistent MDI `AlgorithmDialog` subclasses (`WA_DeleteOnClose = false`) with `PresetBar` and Undo/History integration. Menu items under **Algorithms** (hidden or clearly marked unavailable until detected/configured, matching `RcAstroDialog` discoverability). |
+| `ui/` | `StarNetDialog`, `GraXpertDialog`, `PreferencesWindow`, `MainWindow` | Persistent MDI `AlgorithmDialog` subclasses (`WA_DeleteOnClose = false`) with `PresetBar` and Undo/History integration. Menu items under **Postprocessing** (hidden or clearly marked unavailable until detected/configured, matching `RcAstroDialog` discoverability). |
 | `workflows` | Automatic via `Algorithm::createByName()` | Immediately usable in `--run-algo StarNet`, `--run-algo GraXpert`, and `--run-workflow` JSON pipelines with presets and `${var}` substitution. |
 
 ### Optional Shared Utility Refactor

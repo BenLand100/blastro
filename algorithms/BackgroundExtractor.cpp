@@ -160,7 +160,7 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
                     int px = cx + dx;
                     int py = cy + dy;
                     if (px >= 0 && px < w && py >= 0 && py < h) {
-                        float val = src->buffer()->pixel(px, py);
+                        float val = data[py * w + px];
                         if (!std::isnan(val)) {
                             sumVal += val;
                             count++;
@@ -171,8 +171,8 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
             double zVal = std::numeric_limits<double>::quiet_NaN();
             if (count > 0) {
                 zVal = sumVal / count;
-            } else {
-                float centerVal = src->buffer()->pixel(cx, cy);
+            } else if (cx >= 0 && cx < w && cy >= 0 && cy < h) {
+                float centerVal = data[cy * w + cx];
                 if (!std::isnan(centerVal)) {
                     zVal = centerVal;
                 }
@@ -213,7 +213,7 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
             double zVal = std::numeric_limits<double>::quiet_NaN();
             if (count > 0) {
                 zVal = sumVal / count;
-            } else {
+            } else if (cx >= 0 && cx < w && cy >= 0 && cy < h) {
                 float centerVal = data[cy * w + cx];
                 if (!std::isnan(centerVal)) {
                     zVal = centerVal;

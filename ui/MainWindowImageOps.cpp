@@ -743,7 +743,7 @@ void MainWindow::updateImageMenuState() {
         
         ImageView* iv = wsWindow->imageView();
         m_cropAct->setEnabled(isSingleImage && iv && iv->hasSelection());
-        m_showBgeControlPointsAct->setEnabled(isSingleImage && iv);
+        m_showBgeControlPointsAct->setEnabled(iv != nullptr);
         if (iv) {
             m_showBgeControlPointsAct->blockSignals(true);
             m_showBgeControlPointsAct->setChecked(iv->showBgeControlPoints());

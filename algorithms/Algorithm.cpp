@@ -195,6 +195,7 @@ ParameterSchema Algorithm::schemaForName(const std::string& name) {
             P::makeDouble("rbf_smoothing", "RBF Smoothing", 0.0, true, 0.0, true, 100.0, "RBF regularization smoothing parameter."),
             P::makeBool("normalize", "Normalize Background", true, "Preserve original median background level after subtraction."),
             P::makeBool("auto_exclude", "Auto Exclude Outliers", true, "Automatically reject sample points on stars/nebulae."),
+            P::makeBool("shared_points", "Share Control Points Across Batch", true, "Share control points across all frames in a batch (projected via registration transforms when available)."),
             P::makeDouble("max_deviation", "Max Deviation", 3.0, true, 0.1, true, 50.0, "MAD deviation threshold for auto exclusion."),
             P::makeDouble("max_structure", "Max Structure", 1.5, true, 0.1, true, 50.0, "Local structure threshold for auto exclusion."),
             P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")

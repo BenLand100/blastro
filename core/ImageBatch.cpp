@@ -16,7 +16,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "ImageBatch.h"
+#include "core/ImageBatch.h"
+#include "core/MathUtils.h"
 #include <stdexcept>
 
 namespace blastro {
@@ -173,6 +174,61 @@ void ImageBatch::setFrameMetadata(int index, const FrameMetadata& metadata) {
         throw std::out_of_range("Batch index out of range");
     }
     m_metadata[index] = metadata;
+}
+
+std::vector<std::pair<double, double>> ImageBatch::bgeControlPoints() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_bgeControlPoints;
+}
+
+void ImageBatch::setBgeControlPoints(const std::vector<std::pair<double, double>>& pts, int refFrameIndex) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_bgeControlPoints = pts;
+    if (pts.empty()) {
+        m_bgeRefFrameIndex = -1;
+    } else if (refFrameIndex >= 0 && refFrameIndex < m_count) {
+        m_bgeRefFrameIndex = refFrameIndex;
+    }
+}
+
+int ImageBatch::bgeRefFrameIndex() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_bgeRefFrameIndex;
+}
+
+bool ImageBatch::shareBgeControlPoints() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_shareBgeControlPoints;
+}
+
+void ImageBatch::setShareBgeControlPoints(bool share) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_shareBgeControlPoints = share;
+}
+
+std::vector<std::pair<double, double>> ImageBatch::bgeControlPointsForFrame(int frameIndex) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_shareBgeControlPoints || m_bgeControlPoints.empty()) {
+        return {};
+    }
+    if (frameIndex < 0 || frameIndex >= m_count) {
+        return m_bgeControlPoints;
+    }
+    if (m_bgeRefFrameIndex >= 0 && m_bgeRefFrameIndex < m_count && frameIndex != m_bgeRefFrameIndex) {
+        const auto& refMeta = m_metadata[m_bgeRefFrameIndex];
+        const auto& targetMeta = m_metadata[frameIndex];
+        if (refMeta.registered && targetMeta.registered) {
+            auto invTrans = MathUtils::invertAffine(targetMeta.transform);
+            auto tRefToTarget = MathUtils::multiplyAffine(invTrans, refMeta.transform);
+            std::vector<std::pair<double, double>> projected;
+            projected.reserve(m_bgeControlPoints.size());
+            for (const auto& pt : m_bgeControlPoints) {
+                projected.push_back(MathUtils::transformPoint(tRefToTarget, pt.first, pt.second));
+            }
+            return projected;
+        }
+    }
+    return m_bgeControlPoints;
 }
 
 } // namespace blastro

@@ -10,7 +10,7 @@ timestamp: 2026-12-16T18:40:00Z
 # PixInsight PCL Bridge Subsystem (Legacy)
 
 > [!NOTE]
-> PCL module loading is maintained as **legacy functionality**. For RC-Astro tools (`BlurXTerminator`, `StarXTerminator`, `NoiseXTerminator`), prefer the native **RC-Astro CLI** integration (`RcAstroClient`, `RcAstroAlgorithm`, `RcAstroDialog`), which auto-detects `rc-astro` on `PATH` and appears above the PCL section in the **Algorithms** menu. Installed PCL plugins can be cleared anytime via **File -> Preferences -> PCL -> Clear Installed PCL Plugins...**.
+> PCL module loading is maintained as **legacy functionality**. For RC-Astro tools (`BlurXTerminator`, `StarXTerminator`, `NoiseXTerminator`), prefer the native **RC-Astro CLI** integration (`RcAstroClient`, `RcAstroAlgorithm`, `RcAstroDialog`), which auto-detects `rc-astro` on `PATH` and appears above the PCL section in the **Postprocessing** menu. Installed PCL plugins can be cleared anytime via **File -> Preferences -> PCL -> Clear Installed PCL Plugins...**.
 
 This document covers `PCLBridge`, dynamic symbol stubbing, and third-party package management.
 

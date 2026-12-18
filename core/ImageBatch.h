@@ -76,6 +76,16 @@ public:
     FrameMetadata frameMetadata(int index) const;
     void setFrameMetadata(int index, const FrameMetadata& metadata);
 
+    // Shared Background Gradient Extraction (BGE) control points across the batch
+    std::vector<std::pair<double, double>> bgeControlPoints() const;
+    void setBgeControlPoints(const std::vector<std::pair<double, double>>& pts, int refFrameIndex = -1);
+    int bgeRefFrameIndex() const;
+    bool shareBgeControlPoints() const;
+    void setShareBgeControlPoints(bool share);
+    // Returns shared control points projected into frameIndex's coordinates (if registered),
+    // or empty if sharing is disabled or no shared points are set.
+    std::vector<std::pair<double, double>> bgeControlPointsForFrame(int frameIndex) const;
+
 private:
     int m_count;
     std::vector<FrameLoader> m_loaders;
@@ -84,6 +94,9 @@ private:
     std::vector<std::string> m_filepaths;
     std::vector<bool> m_selected;
     std::vector<FrameMetadata> m_metadata;
+    std::vector<std::pair<double, double>> m_bgeControlPoints;
+    int m_bgeRefFrameIndex = -1;
+    bool m_shareBgeControlPoints = true;
     mutable std::mutex m_mutex;
 };
 

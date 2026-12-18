@@ -23,8 +23,10 @@
 #include "core/MathUtils.h"
 #include "core/GrayscaleImage.h"
 #include "core/RGBImage.h"
+#include "core/ImageBatch.h"
 #include "core/Preferences.h"
 #include "algorithms/ImageOperations.h"
+#include "ui/BatchImageWidget.h"
 #include "WorkspaceArea.h"
 #include <QVBoxLayout>
 #include <QFormLayout>
@@ -133,6 +135,7 @@ BackgroundExtractionDialog::BackgroundExtractionDialog(WorkspaceRegistry& worksp
     // 2. Grid Generation Group Box
     QGroupBox* gridGroup = new QGroupBox("Grid Generation", this);
     QFormLayout* gridForm = new QFormLayout(gridGroup);
+    m_gridForm = gridForm;
     gridForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
     gridForm->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
     gridForm->setSpacing(10);
@@ -180,6 +183,35 @@ BackgroundExtractionDialog::BackgroundExtractionDialog(WorkspaceRegistry& worksp
     connect(m_autoExcludeChk, &QCheckBox::toggled, this, [this](bool checked) {
         m_maxDeviationSpin->setEnabled(checked);
         m_maxStructureSpin->setEnabled(checked);
+    });
+
+    m_shareBatchPointsChk = new QCheckBox("Share Control Points Across Batch", this);
+    m_shareBatchPointsChk->setChecked(true);
+    m_shareBatchPointsChk->setToolTip(
+        "When checked, all frames in the batch share the same control points "
+        "(projected via registration transforms when available) and refit the background model on each frame. "
+        "When unchecked, each frame uses its own control points or auto-generates a grid.");
+    gridForm->addRow("", m_shareBatchPointsChk);
+    gridForm->setRowVisible(m_shareBatchPointsChk, false);
+
+    connect(m_shareBatchPointsChk, &QCheckBox::toggled, this, [this](bool checked) {
+        auto* win = resolveTargetWindow();
+        if (!win) return;
+        auto elem = win->element();
+        if (!std::holds_alternative<ImageBatchPtr>(elem)) return;
+        auto batch = std::get<ImageBatchPtr>(elem);
+        if (!batch) return;
+        batch->setShareBgeControlPoints(checked);
+        if (auto* bw = qobject_cast<BatchImageWidget*>(win->viewportWidget())) {
+            if (checked && win->imageView()) {
+                auto viewPts = win->imageView()->getBgeControlPoints();
+                if (!viewPts.empty()) {
+                    batch->setBgeControlPoints(viewPts, bw->currentIndex());
+                } else {
+                    bw->syncBgeControlPointsToView();
+                }
+            }
+        }
     });
 
     mainLayout->addWidget(gridGroup);
@@ -244,13 +276,14 @@ BackgroundExtractionDialog::BackgroundExtractionDialog(WorkspaceRegistry& worksp
         connect(mdi, &QMdiArea::subWindowActivated, this, &BackgroundExtractionDialog::onSubWindowActivated);
     }
     updateBgeModes();
+    updateBatchControls();
 }
 
 
 void BackgroundExtractionDialog::onApplyClicked() {
     if (m_busy) return;
 
-    auto win = getActiveImageWindow();
+    auto win = resolveTargetWindow();
     if (!win) {
         QMessageBox::warning(this, "Apply Error", "No active image found to apply background extraction.");
         return;
@@ -258,6 +291,36 @@ void BackgroundExtractionDialog::onApplyClicked() {
 
     // Dismiss preview first
     clearPreview();
+
+    // Batch mode: run BackgroundExtractionAlgorithm across all selected frames in the batch,
+    // refitting the background model on each frame before correcting.
+    if (std::holds_alternative<ImageBatchPtr>(win->element())) {
+        auto batch = std::get<ImageBatchPtr>(win->element());
+        if (!batch || batch->count() <= 0) return;
+
+        bool sharePts = m_shareBatchPointsChk ? m_shareBatchPointsChk->isChecked() : true;
+        batch->setShareBgeControlPoints(sharePts);
+
+        auto* bw = qobject_cast<BatchImageWidget*>(win->viewportWidget());
+        if (sharePts && win->imageView() && bw) {
+            auto viewPts = win->imageView()->getBgeControlPoints();
+            if (!viewPts.empty() && batch->bgeControlPoints().empty()) {
+                batch->setBgeControlPoints(viewPts, bw->currentIndex());
+            }
+        }
+
+        auto config = getConfig();
+        std::string activeName = win->name().toStdString();
+        config["input_name"] = activeName;
+        config["output_name"] = activeName;
+        config["shared_points"] = sharePts ? "true" : "false";
+        if (bw) {
+            config["ref_frame_index"] = std::to_string(bw->currentIndex());
+        }
+
+        emit algorithmExecuted(algorithmName(), config);
+        return;
+    }
 
     // Snapshot the inputs we need from the UI thread before going async
     ImageVariant baseImg = ImageOperations::cloneImageVariant(win->originalImage());
@@ -401,36 +464,45 @@ std::map<std::string, std::string> BackgroundExtractionDialog::getConfig() const
     config["rbf_smoothing"] = std::to_string(m_rbfSmoothingSpin->value());
     config["normalize"] = m_normalizeChk->isChecked() ? "true" : "false";
     config["grid_size"] = std::to_string(std::max(m_gridColsSpin->value(), m_gridRowsSpin->value()));
+    config["grid_cols"] = std::to_string(m_gridColsSpin->value());
+    config["grid_rows"] = std::to_string(m_gridRowsSpin->value());
     config["auto_exclude"] = m_autoExcludeChk->isChecked() ? "true" : "false";
+    config["shared_points"] = (m_shareBatchPointsChk && m_shareBatchPointsChk->isChecked()) ? "true" : "false";
     config["max_deviation"] = std::to_string(m_maxDeviationSpin->value());
     config["max_structure"] = std::to_string(m_maxStructureSpin->value());
     config["huber_delta"] = std::to_string(m_huberDelta);
     config["threads"] = std::to_string(m_threads);
 
-    if (auto* win = getActiveImageWindow()) {
+    if (auto* win = resolveTargetWindow()) {
         std::string activeName = win->name().toStdString();
         config["input_name"] = activeName;
         config["output_name"] = activeName;
+        if (auto* bw = qobject_cast<BatchImageWidget*>(win->viewportWidget())) {
+            config["ref_frame_index"] = std::to_string(bw->currentIndex());
+        }
     }
     return config;
 }
 
 BackgroundExtractionDialog::~BackgroundExtractionDialog() {
+    disconnect(m_frameChangedConn);
     disableAllBgeModes();
 }
 
 void BackgroundExtractionDialog::showEvent(QShowEvent* event) {
     AlgorithmDialog::showEvent(event);
     updateBgeModes();
+    updateBatchControls();
 }
 
 void BackgroundExtractionDialog::hideEvent(QHideEvent* event) {
+    disconnect(m_frameChangedConn);
     disableAllBgeModes();
     AlgorithmDialog::hideEvent(event);
 }
 
 void BackgroundExtractionDialog::onGenerateGridClicked() {
-    auto* win = getActiveImageWindow();
+    auto* win = resolveTargetWindow();
     if (!win || !win->imageView()) return;
     
     QSize imgSz = win->imageView()->currentImageSize();
@@ -464,7 +536,7 @@ void BackgroundExtractionDialog::onGenerateGridClicked() {
 }
 
 void BackgroundExtractionDialog::onClearPointsClicked() {
-    auto* win = getActiveImageWindow();
+    auto* win = resolveTargetWindow();
     if (!win || !win->imageView()) return;
     win->imageView()->setBgeControlPoints({});
 }
@@ -472,6 +544,7 @@ void BackgroundExtractionDialog::onClearPointsClicked() {
 void BackgroundExtractionDialog::onSubWindowActivated(QMdiSubWindow* sub) {
     if (!sub) {
         updateBgeModes();
+        updateBatchControls();
         return;
     }
 
@@ -479,17 +552,20 @@ void BackgroundExtractionDialog::onSubWindowActivated(QMdiSubWindow* sub) {
     if (!newWin) {
         // Non-image window (e.g. this dialog) — do not change tracking
         updateBgeModes();
+        updateBatchControls();
         return;
     }
 
     // A window with a preview from another dialog cannot steal tracking
     if (newWin->hasPreviewActive() && (!m_previewChk || !m_previewChk->isChecked())) {
         updateBgeModes();
+        updateBatchControls();
         return;
     }
 
     if (m_currentTrackedSub == sub) {
         updateBgeModes();
+        updateBatchControls();
         return; // Already tracking this window
     }
 
@@ -510,6 +586,44 @@ void BackgroundExtractionDialog::onSubWindowActivated(QMdiSubWindow* sub) {
 
     m_currentTrackedSub = sub;
     updateBgeModes();
+    updateBatchControls();
+}
+
+WorkspaceImageWindow* BackgroundExtractionDialog::resolveTargetWindow() const {
+    if (m_currentTrackedSub) {
+        if (auto* win = qobject_cast<WorkspaceImageWindow*>(m_currentTrackedSub->widget())) {
+            return win;
+        }
+    }
+    return getActiveImageWindow();
+}
+
+void BackgroundExtractionDialog::updateBatchControls() {
+    disconnect(m_frameChangedConn);
+
+    auto* win = resolveTargetWindow();
+    bool isBatch = win && std::holds_alternative<ImageBatchPtr>(win->element());
+
+    if (m_gridForm && m_shareBatchPointsChk) {
+        m_gridForm->setRowVisible(m_shareBatchPointsChk, isBatch);
+        if (isBatch) {
+            auto batch = std::get<ImageBatchPtr>(win->element());
+            if (batch) {
+                m_shareBatchPointsChk->blockSignals(true);
+                m_shareBatchPointsChk->setChecked(batch->shareBgeControlPoints());
+                m_shareBatchPointsChk->blockSignals(false);
+            }
+        }
+        adjustSize();
+    }
+
+    if (isBatch) {
+        m_frameChangedConn = connect(win, &WorkspaceImageWindow::frameChanged, this, [this](int) {
+            if (m_previewChk && m_previewChk->isChecked() && !m_busy) {
+                updatePreview();
+            }
+        });
+    }
 }
 
 void BackgroundExtractionDialog::updateBgeModes() {
@@ -571,6 +685,9 @@ QJsonObject BackgroundExtractionDialog::serializeState() const {
     obj["max_structure"] = m_maxStructureSpin->value();
     obj["huber_delta"] = m_huberDelta;
     obj["threads"] = m_threads;
+    if (m_shareBatchPointsChk) {
+        obj["share_batch_points"] = m_shareBatchPointsChk->isChecked();
+    }
     return obj;
 }
 
@@ -595,6 +712,8 @@ void BackgroundExtractionDialog::restoreState(const QJsonObject& obj) {
         m_huberDelta = obj["huber_delta"].toDouble();
     if (obj.contains("threads"))
         m_threads = obj["threads"].toInt();
+    if (obj.contains("share_batch_points") && m_shareBatchPointsChk)
+        m_shareBatchPointsChk->setChecked(obj["share_batch_points"].toBool());
 }
 
 void BackgroundExtractionDialog::updatePreview() {

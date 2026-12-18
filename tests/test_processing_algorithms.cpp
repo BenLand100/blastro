@@ -1747,6 +1747,126 @@ void testBackgroundExtractionDivisionMode() {
     std::cout << "[+] Background Extraction Division Mode Test PASSED." << std::endl << std::endl;
 }
 
+void testBatchBackgroundExtractionSharedAndPerFrame() {
+    std::cout << "Running Batch Background Extraction (Shared & Per-Frame Points) Test..." << std::endl;
+
+    const int W = 64, H = 64;
+    // Build 3 frames with distinct linear gradients so each frame MUST be refitted independently
+    auto makeGradFrame = [&](float gx, float gy, float base) {
+        auto img = std::make_shared<GrayscaleImage>(W, H);
+        float* d = img->buffer()->data();
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                d[y * W + x] = base + gx * (static_cast<float>(x) / W) + gy * (static_cast<float>(y) / H);
+            }
+        }
+        return img;
+    };
+
+    auto f0 = makeGradFrame(0.20f, 0.00f, 0.15f); // horizontal gradient
+    auto f1 = makeGradFrame(0.00f, 0.25f, 0.20f); // vertical gradient
+    auto f2 = makeGradFrame(-0.15f, 0.15f, 0.30f); // diagonal gradient
+
+    std::vector<GrayscaleImagePtr> frames = {f0, f1, f2};
+    auto batch = std::make_shared<ImageBatch>(
+        3,
+        [frames](int i) -> ImageVariant { return frames[i]; },
+        std::vector<std::string>{"frame0", "frame1", "frame2"});
+
+    // Mark frames 0 and 1 as registered with a small translation offset to test projection + OOB safety
+    FrameMetadata m0;
+    m0.registered = true;
+    m0.transform = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+    FrameMetadata m1;
+    m1.registered = true;
+    m1.dx = 4.0; m1.dy = -3.0;
+    m1.transform = {1.0, 0.0, 4.0, 0.0, 1.0, -3.0};
+    FrameMetadata m2;
+    m2.registered = false;
+    batch->setFrameMetadata(0, m0);
+    batch->setFrameMetadata(1, m1);
+    batch->setFrameMetadata(2, m2);
+
+    // Place shared control points on frame 0 (including one point near the edge that shifts OOB on frame 1)
+    std::vector<std::pair<double, double>> sharedPts = {
+        {2.0, 2.0},   // shifts to (-2, 5) on frame 1 -> tests OOB bounds safety
+        {10.0, 10.0}, {50.0, 10.0},
+        {10.0, 50.0}, {50.0, 50.0},
+        {32.0, 32.0}
+    };
+    batch->setBgeControlPoints(sharedPts, 0);
+    assert(batch->bgeRefFrameIndex() == 0);
+    assert(batch->bgeControlPoints().size() == sharedPts.size());
+
+    // Verify registration projection on frame 1: inv(T1) * T0 shifts (x, y) by (-4, +3)
+    auto projPts = batch->bgeControlPointsForFrame(1);
+    assert(projPts.size() == sharedPts.size());
+    assert(approxEqual(projPts[1].first, 6.0, 1e-6));
+    assert(approxEqual(projPts[1].second, 13.0, 1e-6));
+
+    // Unregistered frame 2 keeps exact shared coordinates
+    auto unregPts = batch->bgeControlPointsForFrame(2);
+    assert(unregPts.size() == sharedPts.size());
+    assert(approxEqual(unregPts[1].first, 10.0, 1e-6));
+    assert(approxEqual(unregPts[1].second, 10.0, 1e-6));
+
+    // 1. Run batch BGE in-place with shared points (default)
+    WorkspaceRegistry ws;
+    ws.registerElement("batch_bge", batch);
+    auto bge = Algorithm::createByName("BackgroundExtraction");
+    assert(bge != nullptr);
+    bge->execute(ws, {{"input_name", "batch_bge"}, {"output_name", "batch_bge"},
+                      {"method", "Polynomial"}, {"correction_mode", "Subtraction"},
+                      {"order", "1"}, {"normalize", "true"}, {"shared_points", "true"}});
+
+    assert(ws.contains("batch_bge"));
+    auto outElem = ws.getElement("batch_bge");
+    assert(std::holds_alternative<ImageBatchPtr>(outElem));
+    auto outBatch = std::get<ImageBatchPtr>(outElem);
+    assert(outBatch->count() == 3);
+
+    // Every frame should have its own gradient flattened cleanly
+    for (int i = 0; i < 3; ++i) {
+        auto outImg = std::get<GrayscaleImagePtr>(outBatch->getImage(i));
+        float c00 = outImg->buffer()->pixel(8, 8);
+        float c10 = outImg->buffer()->pixel(W - 9, 8);
+        float c01 = outImg->buffer()->pixel(8, H - 9);
+        float c11 = outImg->buffer()->pixel(W - 9, H - 9);
+        assert(std::abs(c00 - c10) < 0.01f);
+        assert(std::abs(c00 - c01) < 0.01f);
+        assert(std::abs(c00 - c11) < 0.01f);
+    }
+
+    // 2. Run batch BGE with shared_points = false (per-frame points / per-frame auto-grid)
+    auto pf0 = makeGradFrame(0.18f, -0.10f, 0.25f);
+    auto pf1 = makeGradFrame(-0.12f, 0.22f, 0.25f);
+    pf0->buffer()->setBgeControlPoints({{10.0, 10.0}, {52.0, 10.0}, {10.0, 52.0}, {52.0, 52.0}});
+    // pf1 has no manual control points -> should auto-generate its own grid
+    std::vector<GrayscaleImagePtr> pfFrames = {pf0, pf1};
+    auto pfBatch = std::make_shared<ImageBatch>(
+        2,
+        [pfFrames](int i) -> ImageVariant { return pfFrames[i]; },
+        std::vector<std::string>{"pf0", "pf1"});
+    pfBatch->setShareBgeControlPoints(false);
+    ws.registerElement("batch_pf", pfBatch);
+
+    bge->execute(ws, {{"input_name", "batch_pf"}, {"output_name", "batch_pf_out"},
+                      {"method", "Polynomial"}, {"correction_mode", "Subtraction"},
+                      {"order", "1"}, {"grid_size", "6"}, {"normalize", "true"},
+                      {"shared_points", "false"}});
+
+    auto pfOut = std::get<ImageBatchPtr>(ws.getElement("batch_pf_out"));
+    assert(pfOut->count() == 2);
+    for (int i = 0; i < 2; ++i) {
+        auto outImg = std::get<GrayscaleImagePtr>(pfOut->getImage(i));
+        float c00 = outImg->buffer()->pixel(8, 8);
+        float c11 = outImg->buffer()->pixel(W - 9, H - 9);
+        assert(std::abs(c00 - c11) < 0.01f);
+    }
+
+    std::cout << "[+] Batch Background Extraction (Shared & Per-Frame Points) Test PASSED." << std::endl << std::endl;
+}
+
 void testChannelOperationsSplitCombineAndMixer() {
     std::cout << "Running Channel Operations (Split/LRGB/Narrowband Mixer) Test..." << std::endl;
 
@@ -1849,6 +1969,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testStarNetAndGraXpertIntegrations);
     RUN_TEST(testSCNRAlgorithm);
     RUN_TEST(testBackgroundExtractionDivisionMode);
+    RUN_TEST(testBatchBackgroundExtractionSharedAndPerFrame);
     RUN_TEST(testChannelOperationsSplitCombineAndMixer);
 
     std::cout << "========================================" << std::endl;
