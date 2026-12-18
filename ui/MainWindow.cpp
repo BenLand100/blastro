@@ -261,7 +261,7 @@ MainWindow::MainWindow(QWidget* parent)
         QString moduleFolder = QString::fromStdString(prefs.getPclModuleFolder());
         if (!moduleFolder.isEmpty() && QDir(moduleFolder).exists()) {
             QDirIterator it(moduleFolder, 
-#if defined(__PCL_LINUX) || defined(__linux__)
+#if defined(__linux__)
                             QStringList() << "*.so",
 #elif defined(__APPLE__)
                             QStringList() << "*.dylib",

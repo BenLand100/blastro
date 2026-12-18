@@ -20,7 +20,7 @@
 
 #include <QObject>
 #include <QString>
-#include <pcl/api/APIDefs.h>
+#include "pcl/PCLApiDefs.h"
 #include <map>
 #include <memory>
 #include <string>

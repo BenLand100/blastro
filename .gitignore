@@ -56,7 +56,6 @@ install_manifest.txt
 *.bmp
 
 # Thirdparty dependencies
-/thirdparty/PCL/
 /thirdparty/appimagetool
 /plugins/
 /lib/

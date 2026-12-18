@@ -39,13 +39,6 @@ endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-if(UNIX AND NOT APPLE)
-    add_compile_definitions(__PCL_LINUX)
-elseif(APPLE)
-    add_compile_definitions(__PCL_MACOSX)
-elseif(WIN32)
-    add_compile_definitions(__PCL_WINDOWS)
-endif()
 if(MSVC)
     add_compile_options(/W4)
 else()
@@ -69,7 +62,6 @@ find_path(CFITSIO_INCLUDE_DIR fitsio.h REQUIRED)
 include_directories(
     ${CMAKE_SOURCE_DIR}
     ${CMAKE_SOURCE_DIR}/thirdparty
-    ${CMAKE_SOURCE_DIR}/thirdparty/PCL/include
     ${CCFITS_INCLUDE_DIR}
     ${CFITSIO_INCLUDE_DIR}
 )

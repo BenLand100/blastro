@@ -22,7 +22,6 @@ add_library(blastro_pcl
 )
 target_include_directories(blastro_pcl PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/..
-    ${CMAKE_SOURCE_DIR}/thirdparty/PCL/include
 )
 target_link_libraries(blastro_pcl
     PUBLIC blastro_core Qt6::Core Qt6::Gui Qt6::Widgets

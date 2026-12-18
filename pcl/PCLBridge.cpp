@@ -373,7 +373,7 @@ bool PCLBridge::loadModule(const QString &path) {
 
   // Resolve entry points
   typedef uint32 (*IdentifyRoutine)(api_module_description **, int32);
-  typedef uint32 (*InitializeRoutine)(api_handle, function_resolver, uint32,
+  typedef uint32 (*InitializeRoutine)(api_handle, pcl::function_resolver, uint32,
                                       void *);
   typedef int32 (*InstallRoutine)(int32);
 
