@@ -34,6 +34,7 @@ struct RcAstroDevice {
 };
 
 struct RcAstroLicense {
+    bool present = false;
     std::string status = "required";
     bool valid = false;
     std::string message;
@@ -52,6 +53,7 @@ struct RcAstroProductSummary {
 struct RcAstroProductsDoc {
     int schemaVersion = 0;
     std::string cliVersion;
+    std::string binaryPath;
     std::vector<RcAstroDevice> devices;
     std::string accountEmail; // empty when unregistered
     std::string activationUrl;
@@ -123,6 +125,7 @@ struct RcAstroMode {
 struct RcAstroProductSchema {
     int schemaVersion = 0;
     std::string cliVersion;
+    std::string binaryPath;
     std::string key;
     std::string name;
     std::string displayName;
@@ -183,7 +186,8 @@ public:
     /// Evaluates a visibleIf / disabledIf boolean expression over parameter values.
     static bool evaluateCondition(const std::string& expr,
                                   const std::map<std::string, bool>& boolValues,
-                                  const std::map<std::string, double>& numValues);
+                                  const std::map<std::string, double>& numValues,
+                                  const std::map<std::string, std::string>& strValues = {});
 
     /// Queries bare `rc-astro --json` for available products, devices, and license status.
     static bool queryProducts(RcAstroProductsDoc& outDoc,

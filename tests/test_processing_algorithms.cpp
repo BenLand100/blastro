@@ -29,9 +29,14 @@
 #include "algorithms/AlignAlgorithm.h"
 #include "algorithms/BackgroundExtractionAlgorithm.h"
 #include "algorithms/StretchingAlgorithm.h"
+#include "core/MathUtils.h"
 #include "algorithms/PreprocessingPipeline.h"
 #include "algorithms/PlatesolveAlgorithm.h"
 #include "algorithms/RcAstroClient.h"
+#include "algorithms/StarNetClient.h"
+#include "algorithms/GraXpertClient.h"
+#include <QFile>
+#include <QTemporaryDir>
 #include "algorithms/PixelMathAlgorithm.h"
 #include "algorithms/ColorCalibrationAlgorithm.h"
 #include "algorithms/SirilCatalogReader.h"
@@ -213,9 +218,10 @@ void testBackgroundExtractionOnGradient() {
     assert(std::holds_alternative<GrayscaleImagePtr>(outputVar) && "BGE output is not GrayscaleImage");
     auto outputImg = std::get<GrayscaleImagePtr>(outputVar);
 
-    // Verify writing output to temp directory and clean up
+    // Verify writing output to temp directory and clean up both temp files
     fits.writeImage(gradOutPath, ImageVariant{outputImg});
     std::error_code ec;
+    std::filesystem::remove(gradInPath, ec);
     std::filesystem::remove(gradOutPath, ec);
 
     // Print output stats
@@ -253,11 +259,9 @@ void testRbfBackgroundExtraction() {
     WorkspaceRegistry workspace;
     FitsIO fits;
 
-    // Load the gradient input fits file generated in the previous test (or generate if missing)
-    const std::string gradInPath = (std::filesystem::temp_directory_path() / "blastro_test_gradient_input.fits").string();
-    if (!std::filesystem::exists(gradInPath)) {
-        fits.writeImage(gradInPath, ImageVariant{generateGradientImage()});
-    }
+    // Generate a fresh gradient input so this test is independent of other tests
+    const std::string gradInPath = (std::filesystem::temp_directory_path() / "blastro_test_rbf_gradient_input.fits").string();
+    fits.writeImage(gradInPath, ImageVariant{generateGradientImage()});
     ImageVariant inputVar = fits.readImage(gradInPath);
     std::error_code ec;
     std::filesystem::remove(gradInPath, ec);
@@ -324,8 +328,8 @@ void testRbfBackgroundExtraction() {
 }
 
 
-void testPlatesolvingAndMetadataPreservation() {
-    std::cout << "Running Platesolving and Metadata Preservation Test..." << std::endl;
+void testMetadataPreservationAndStackingCoalescing() {
+    std::cout << "Running Metadata Preservation and Stacking Coalescing Test..." << std::endl;
 
     std::string tempDir = TempDirectory::createTempDir("test_meta");
     std::string testFits = tempDir + "/test_meta.fits";
@@ -913,11 +917,11 @@ void testSirilSpccDatabase() {
 void testParameterSchemaAndAutoHelpers() {
     std::cout << "=== Running Parameter Schema & Core Automated Helpers Test ===" << std::endl;
 
-    // 1. Verify all 12 built-in algorithms are creatable and expose valid schemas
+    // 1. Verify all 14 built-in algorithms are creatable and expose valid schemas
     auto names = Algorithm::registeredNames();
-    assert(names.size() == 12);
+    assert(names.size() == 14);
     auto schemas = Algorithm::allSchemas();
-    assert(schemas.size() == 12);
+    assert(schemas.size() == 14);
 
     for (const auto& name : names) {
         auto alg = Algorithm::createByName(name);
@@ -1220,6 +1224,430 @@ void testRcAstroClientSchemaAndArgs() {
     std::cout << "[+] RC-Astro Client Schema & Args Test PASSED." << std::endl << std::endl;
 }
 
+void testStretchingModesAndHsl() {
+    std::cout << "Running Stretching Modes (HT, Curves, HSL, LUTs, AutoStretch) Test..." << std::endl;
+
+    // 1. RGB <-> HSL round-trip across diverse colors
+    for (const auto& c : std::vector<std::array<float, 3>>{
+             {0.8f, 0.2f, 0.4f}, {0.1f, 0.9f, 0.3f}, {0.2f, 0.3f, 0.85f}, {0.5f, 0.5f, 0.5f}, {0.0f, 0.0f, 0.0f}}) {
+        float h = 0, s = 0, l = 0, r = 0, g = 0, b = 0;
+        StretchingAlgorithm::rgbToHsl(c[0], c[1], c[2], h, s, l);
+        StretchingAlgorithm::hslToRgb(h, s, l, r, g, b);
+        assert(approxEqual(r, c[0], 1e-4) && approxEqual(g, c[1], 1e-4) && approxEqual(b, c[2], 1e-4));
+    }
+
+    // 2. Histogram Transform (Grayscale, RGB color-preserving, HSL luminance & saturation) + LUT agreement
+    auto gray = std::make_shared<GrayscaleImage>(16, 16);
+    for (int i = 0; i < 256; ++i) gray->buffer()->data()[i] = i / 255.0f;
+    auto htGray = StretchingAlgorithm::stretchHistogramGrayscale(gray, 0.1, 0.9, 0.25);
+    auto htLut = StretchingAlgorithm::buildHistogramLUT(0.1, 0.9, 0.25);
+    assert(htLut.size() == 65536);
+    // Midpoint 0.25 brightens midtones relative to linear
+    assert(htGray->buffer()->data()[128] > 0.5f);
+    int lutIdx = static_cast<int>(gray->buffer()->data()[128] * 65535.0f);
+    assert(approxEqual(htGray->buffer()->data()[128], htLut[lutIdx], 1e-3));
+
+    auto rgb = std::make_shared<RGBImage>(16, 16);
+    for (int i = 0; i < 256; ++i) {
+        rgb->r()->buffer()->data()[i] = 0.4f;
+        rgb->g()->buffer()->data()[i] = 0.2f;
+        rgb->b()->buffer()->data()[i] = 0.1f;
+    }
+    auto htRgb = StretchingAlgorithm::stretchHistogramRGB(rgb, {0.0, 0.0, 0.0}, {1.0, 1.0, 1.0}, {0.25, 0.25, 0.25}, true);
+    assert(htRgb->r()->buffer()->data()[0] > 0.4f && htRgb->r()->buffer()->data()[0] > htRgb->g()->buffer()->data()[0]);
+
+    auto htHslL = StretchingAlgorithm::stretchHistogramHSL(rgb, 0.0, 1.0, 0.25, false);
+    assert(htHslL->r()->buffer()->data()[0] > 0.4f);
+    auto htHslS = StretchingAlgorithm::stretchHistogramHSL(rgb, 0.0, 1.0, 0.25, true);
+    float h0, s0, l0, h1, s1, l1;
+    StretchingAlgorithm::rgbToHsl(0.4f, 0.2f, 0.1f, h0, s0, l0);
+    StretchingAlgorithm::rgbToHsl(htHslS->r()->buffer()->data()[0], htHslS->g()->buffer()->data()[0], htHslS->b()->buffer()->data()[0], h1, s1, l1);
+    assert(s1 > s0 && approxEqual(l1, l0, 1e-3));
+
+    // 3. Curves (Grayscale, RGB, HSL)
+    auto curveLut = MathUtils::computeCurvesLUT({0.0, 0.5, 1.0}, {0.0, 0.75, 1.0});
+    auto cGray = StretchingAlgorithm::stretchCurvesGrayscale(gray, curveLut);
+    assert(approxEqual(cGray->buffer()->data()[128], 0.75, 0.02));
+    auto cRgb = StretchingAlgorithm::stretchCurvesRGB(rgb, {curveLut, curveLut, curveLut}, true);
+    assert(cRgb->r()->buffer()->data()[0] > 0.4f);
+    auto cHsl = StretchingAlgorithm::stretchCurvesHSL(rgb, curveLut, false);
+    assert(cHsl->r()->buffer()->data()[0] > 0.4f);
+
+    // 4. GHS LUT & shadow/highlight protection + GHS HSL
+    auto ghsLut = StretchingAlgorithm::buildGhsLUT(0.0, 1.0, 0.2, 4.0, 0.05, 0.95, 1);
+    assert(ghsLut.size() == 65536 && ghsLut[0] == 0.0f && approxEqual(ghsLut[65535], 1.0, 1e-3));
+    auto ghsHsl = StretchingAlgorithm::stretchGhsHSL(rgb, 0.0, 1.0, 0.2, 3.0, 0.0, 1.0, 1, false);
+    assert(ghsHsl->r()->buffer()->data()[0] > 0.4f);
+
+    // 5. RGB AutoStretch linked vs unlinked
+    auto linRgb = std::make_shared<RGBImage>(32, 32);
+    for (int i = 0; i < 32 * 32; ++i) {
+        linRgb->r()->buffer()->data()[i] = 0.02f + 0.001f * (i % 5);
+        linRgb->g()->buffer()->data()[i] = 0.05f + 0.001f * (i % 5);
+        linRgb->b()->buffer()->data()[i] = 0.08f + 0.001f * (i % 5);
+    }
+    std::array<double, 3> bpL, wpL, mpL, bpU, wpU, mpU;
+    StretchingAlgorithm::computeAutoStretchParamsRGB(linRgb, 1, true, bpL, wpL, mpL);
+    StretchingAlgorithm::computeAutoStretchParamsRGB(linRgb, 1, false, bpU, wpU, mpU);
+    assert(approxEqual(bpL[0], bpL[1], 1e-9) && approxEqual(bpL[1], bpL[2], 1e-9));
+    assert(bpU[2] > bpU[0] && "Unlinked autostretch should assign higher blackpoint to brighter B channel");
+
+    std::cout << "[+] Stretching Modes (HT, Curves, HSL, LUTs, AutoStretch) Test PASSED." << std::endl << std::endl;
+}
+
+void testBackgroundExtractionRgbAndEdgeCases() {
+    std::cout << "Running RGB Background Extraction & Edge Cases Test..." << std::endl;
+
+    const int W = 128, H = 128;
+    auto rgb = std::make_shared<RGBImage>(W, H);
+    float* rD = rgb->r()->buffer()->data();
+    float* gD = rgb->g()->buffer()->data();
+    float* bD = rgb->b()->buffer()->data();
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            float nx = static_cast<float>(x) / W;
+            float ny = static_cast<float>(y) / H;
+            // Distinct quadratic gradients per channel + NaN border on row 0
+            if (y == 0) {
+                rD[y * W + x] = gD[y * W + x] = bD[y * W + x] = std::numeric_limits<float>::quiet_NaN();
+            } else {
+                rD[y * W + x] = 0.10f + 0.20f * nx + 0.10f * nx * nx;
+                gD[y * W + x] = 0.15f + 0.15f * ny;
+                bD[y * W + x] = 0.20f - 0.10f * nx + 0.10f * ny;
+            }
+        }
+    }
+
+    WorkspaceRegistry ws;
+    ws.registerElement("rgb_grad", rgb);
+    BackgroundExtractionAlgorithm bge;
+
+    // Poly order 2 on RGB with NaN border
+    bge.execute(ws, {
+        {"input_name", "rgb_grad"},
+        {"output_name", "rgb_poly2"},
+        {"method", "Polynomial"},
+        {"order", "2"},
+        {"equalize", "true"}
+    });
+    auto outPoly = std::get<RGBImagePtr>(ws.getElement("rgb_poly2"));
+    assert(std::abs(outPoly->r()->buffer()->pixel(W - 5, H / 2) - outPoly->r()->buffer()->pixel(5, H / 2)) < 0.02f);
+    assert(std::abs(outPoly->g()->buffer()->pixel(W / 2, H - 5) - outPoly->g()->buffer()->pixel(W / 2, 5)) < 0.02f);
+
+    // RBF with non-zero smoothing & normalize=false
+    bge.execute(ws, {
+        {"input_name", "rgb_grad"},
+        {"output_name", "rgb_rbf_smooth"},
+        {"method", "RBF"},
+        {"rbf_smoothing", "0.1"},
+        {"equalize", "false"}
+    });
+    auto outRbf = std::get<RGBImagePtr>(ws.getElement("rgb_rbf_smooth"));
+    assert(std::abs(outRbf->b()->buffer()->pixel(W - 5, H - 5) - outRbf->b()->buffer()->pixel(5, 5)) < 0.03f);
+
+    std::cout << "[+] RGB Background Extraction & Edge Cases Test PASSED." << std::endl << std::endl;
+}
+
+void testPixelMathFunctionsAndAutoCC() {
+    std::cout << "Running PixelMath Functions & Auto ColorCalibration Test..." << std::endl;
+
+    // 1. PixelMath coordinate variables (x, y, w, h) & built-in math functions
+    WorkspaceRegistry ws;
+    auto img = std::make_shared<GrayscaleImage>(32, 16);
+    std::fill_n(img->buffer()->data(), 32 * 16, 0.25f);
+    ws.registerElement("base", img);
+
+    PixelMathAlgorithm pm;
+    pm.execute(ws, {
+        {"color_space", "Grayscale"},
+        {"expr_k", "clamp(sqrt(base) + (x / w) * 0.25 + (y / h) * 0.1, 0, 1)"},
+        {"output_name", "pm_coords"}
+    });
+    auto pmOut = std::get<GrayscaleImagePtr>(ws.getElement("pm_coords"));
+    // At (0, 0): sqrt(0.25) = 0.5
+    assert(approxEqual(pmOut->buffer()->pixel(0, 0), 0.5, 1e-4));
+    // At (16, 8): 0.5 + 0.5*0.25 + 0.5*0.1 = 0.675
+    assert(approxEqual(pmOut->buffer()->pixel(16, 8), 0.675, 1e-4));
+
+    // 2. ColorCalibrationAlgorithm::execute(mode="auto") on synthetic RGB star field with color cast
+    const int W = 128, H = 128;
+    auto starRgb = std::make_shared<RGBImage>(W, H);
+    float* rD = starRgb->r()->buffer()->data();
+    float* gD = starRgb->g()->buffer()->data();
+    float* bD = starRgb->b()->buffer()->data();
+    std::mt19937 rng(7);
+    std::normal_distribution<float> noise(0.0f, 0.0005f);
+    for (int i = 0; i < W * H; ++i) {
+        rD[i] = 0.12f + noise(rng);
+        gD[i] = 0.05f + noise(rng);
+        bD[i] = 0.08f + noise(rng);
+    }
+    // Add 15 white stars scaled by (R=2.0, G=1.0, B=0.5)
+    for (int s = 0; s < 15; ++s) {
+        double sx = 16.0 + (s % 5) * 24.0;
+        double sy = 20.0 + (s / 5) * 38.0;
+        for (int py = -8; py <= 8; ++py) {
+            for (int px = -8; px <= 8; ++px) {
+                int ix = static_cast<int>(sx) + px;
+                int iy = static_cast<int>(sy) + py;
+                float gVal = static_cast<float>(0.30 * std::exp(-(px * px + py * py) / (2.0 * 1.6 * 1.6)));
+                rD[iy * W + ix] += gVal * 2.0f;
+                gD[iy * W + ix] += gVal * 1.0f;
+                bD[iy * W + ix] += gVal * 0.5f;
+            }
+        }
+    }
+    ws.registerElement("cast_rgb", starRgb);
+    ColorCalibrationAlgorithm cc;
+    cc.execute(ws, {{"input_name", "cast_rgb"}, {"mode", "auto"}, {"preserve_bg", "false"}});
+    auto cal = std::get<RGBImagePtr>(ws.getElement("cast_rgb"));
+    // Background should now be neutralized near 0 across all channels
+    assert(cal->r()->buffer()->pixel(2, 2) < 0.02f);
+    assert(cal->g()->buffer()->pixel(2, 2) < 0.02f);
+    assert(cal->b()->buffer()->pixel(2, 2) < 0.02f);
+    // Star center (16, 20) should have R ~= G ~= B after gain equalization
+    float sr = cal->r()->buffer()->pixel(16, 20);
+    float sg = cal->g()->buffer()->pixel(16, 20);
+    float sb = cal->b()->buffer()->pixel(16, 20);
+    assert(sg > 0.15f && approxEqual(sr / sg, 1.0, 0.15) && approxEqual(sb / sg, 1.0, 0.15));
+
+    std::cout << "[+] PixelMath Functions & Auto ColorCalibration Test PASSED." << std::endl << std::endl;
+}
+
+void testCliPluginMockEndToEnd() {
+    std::cout << "Running Generalized CLI Plugin Mock End-to-End Test..." << std::endl;
+
+    // 1. Enum string equality / inequality conditions
+    std::map<std::string, bool> bools = {{"flag", true}};
+    std::map<std::string, double> nums = {{"x", 0.5}};
+    std::map<std::string, std::string> strs = {{"operation", "deconv-obj"}};
+    assert(RcAstroClient::evaluateCondition("operation == 'deconv-obj'", bools, nums, strs));
+    assert(!RcAstroClient::evaluateCondition("operation == 'denoising'", bools, nums, strs));
+    assert(RcAstroClient::evaluateCondition("operation != 'background-extraction'", bools, nums, strs));
+    assert(RcAstroClient::evaluateCondition("operation == 'deconv-obj' || operation == 'deconv-stellar'", bools, nums, strs));
+    assert(RcAstroClient::evaluateCondition("flag && operation == 'deconv-obj'", bools, nums, strs));
+
+    // 2. Executable mock third-party CLI plugin (no license, no devices)
+    QTemporaryDir tmpDir;
+    assert(tmpDir.isValid());
+    QString scriptPath = tmpDir.filePath("mock_cli_plugin.sh");
+    {
+        QFile f(scriptPath);
+        assert(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write(R"(#!/usr/bin/env bash
+set -e
+if [ "$1" = "--json" ]; then
+  echo '{"schemaVersion":6,"cliVersion":"1.2.3","products":[{"key":"mockop","name":"MockOp","displayName":"Mock Filter"}]}'
+  exit 0
+fi
+if [ "$1" = "mockop" ] && [ "$2" = "--json" ]; then
+  echo '{"schemaVersion":6,"cliVersion":"1.2.3","key":"mockop","name":"MockOp","displayName":"Mock Filter","parameters":[{"name":"strength","label":"Strength","flag":"--strength","type":"float","min":0,"max":1,"precision":2,"default":0.5}]}'
+  exit 0
+fi
+IN_FILE="$2"
+OUT_FILE=""
+shift 2
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-o" ]; then OUT_FILE="$2"; shift 2; else shift; fi
+done
+echo '{"event":"progress","done":50}'
+cp "$IN_FILE" "$OUT_FILE"
+EXTRA="${OUT_FILE%.fits}_extra.fits"
+cp "$IN_FILE" "$EXTRA"
+echo "{\"event\":\"status\",\"phase\":\"complete\",\"output\":\"$OUT_FILE\",\"message\":\"Primary done\"}"
+echo "{\"event\":\"status\",\"phase\":\"complete\",\"output\":\"$EXTRA\",\"message\":\"Extra done\"}"
+echo '{"event":"progress","done":100}'
+)");
+        f.close();
+        assert(f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+    }
+
+    RcAstroProductsDoc doc;
+    std::string err;
+    assert(RcAstroClient::queryProducts(doc, &err, scriptPath.toStdString()));
+    assert(doc.products.size() == 1);
+    assert(doc.products[0].key == "mockop");
+    assert(!doc.products[0].license.present);
+    assert(doc.devices.empty());
+
+    RcAstroProductSchema schema;
+    assert(RcAstroClient::queryProductSchema("mockop", schema, &err, scriptPath.toStdString(), doc.schemaVersion));
+    assert(schema.key == "mockop");
+    assert(!schema.license.present);
+    assert(schema.devices.empty());
+    assert(schema.binaryPath == scriptPath.toStdString());
+
+    // Execute via generalized "CliPlugin" algorithm alias
+    WorkspaceRegistry ws;
+    auto img = std::make_shared<GrayscaleImage>(16, 16);
+    for (int i = 0; i < 256; ++i) img->buffer()->data()[i] = 0.25f;
+    img->metadata().fitsKeywords["OBJECT"] = "M42";
+    ws.registerElement("in_img", img);
+
+    auto algo = Algorithm::createByName("CliPlugin");
+    assert(algo != nullptr);
+    int lastPct = 0;
+    algo->execute(ws, {
+        {"plugin_binary", scriptPath.toStdString()},
+        {"product", "mockop"},
+        {"input_name", "in_img"},
+        {"output_name", "out_img"},
+        {"param_strength", "0.75"}
+    }, [&](int pct) { lastPct = pct; });
+
+    assert(lastPct == 100);
+    assert(ws.contains("out_img"));
+    assert(ws.contains("out_img_extra"));
+    auto outImg = std::get<GrayscaleImagePtr>(ws.getElement("out_img"));
+    assert(outImg->metadata().fitsKeywords.at("OBJECT") == "M42");
+
+    std::cout << "[+] Generalized CLI Plugin Mock End-to-End Test PASSED." << std::endl << std::endl;
+}
+
+void testStarNetAndGraXpertIntegrations() {
+    std::cout << "Running StarNet & GraXpert Integration Tests..." << std::endl;
+
+    // 1. Registered schemas
+    assert(Algorithm::createByName("StarNet") != nullptr);
+    assert(Algorithm::createByName("GraXpert") != nullptr);
+    assert(!Algorithm::schemaForName("StarNet").parameters().empty());
+    assert(!Algorithm::schemaForName("GraXpert").parameters().empty());
+
+    // 2. StarNet client args & progress parsing
+    QStringList snModArgs = StarNetClient::buildModernArgs(
+        "/tmp/in.fits", "/tmp/out.fits", "/tmp/mask.fits", "/tmp/stars.fits",
+        {{"param_stride", "128"}, {"param_upsample", "true"}, {"param_linear", "true"},
+         {"param_shadows_clipping", "-2.50"}, {"param_target_background", "0.20"},
+         {"param_disable_highlights_protection", "true"}});
+    assert(snModArgs.contains("-i") && snModArgs.contains("/tmp/in.fits"));
+    assert(snModArgs.contains("-o") && snModArgs.contains("/tmp/out.fits"));
+    assert(snModArgs.contains("-m") && snModArgs.contains("/tmp/mask.fits"));
+    assert(snModArgs.contains("-n") && snModArgs.contains("/tmp/stars.fits"));
+    assert(snModArgs.contains("-s") && snModArgs.contains("128"));
+    assert(snModArgs.contains("-u") && snModArgs.contains("--linear") && snModArgs.contains("-d"));
+    assert(snModArgs.contains("--machine-progress"));
+
+    QStringList snLegArgs = StarNetClient::buildLegacyArgs("/tmp/in.tif", "/tmp/out.tif", {{"stride", "64"}});
+    assert(snLegArgs.size() == 3 && snLegArgs[2] == "64");
+
+    int pct = 0;
+    assert(StarNetClient::parseModernProgressLine(R"({"percent":62,"stage":"infer"})", pct) && pct == 62);
+    assert(StarNetClient::parseModernProgressLine(R"({"progress":0.45})", pct) && pct == 45);
+    assert(StarNetClient::parseLegacyProgressLine("Working: 78%", pct) && pct == 78);
+
+    // 3. GraXpert client args for all 4 operations
+    QStringList gxBg = GraXpertClient::buildArgs("/tmp/in.fits", "/tmp/out",
+        {{"operation", "background-extraction"}, {"smoothing", "0.25"}, {"correction", "Division"}, {"save_background", "true"}, {"use_gpu", "false"}});
+    assert(gxBg.contains("-cli") && gxBg.contains("-cmd") && gxBg.contains("background-extraction"));
+    assert(gxBg.contains("-smoothing") && gxBg.contains("0.25"));
+    assert(gxBg.contains("-correction") && gxBg.contains("Division"));
+    assert(gxBg.contains("-bg"));
+    assert(gxBg.contains("-gpu") && gxBg.contains("false"));
+
+    QStringList gxDeconv = GraXpertClient::buildArgs("/tmp/in.fits", "/tmp/out",
+        {{"operation", "deconv-stellar"}, {"strength", "0.60"}, {"psfsize", "3.20"}, {"batch_size", "8"}, {"use_gpu", "true"}});
+    assert(gxDeconv.contains("deconv-stellar") && gxDeconv.contains("-psfsize") && gxDeconv.contains("3.20"));
+    assert(gxDeconv.contains("-batch_size") && gxDeconv.contains("8"));
+
+    // 4. Mock end-to-end StarNet2 & GraXpert executions
+    QTemporaryDir tmpDir;
+    assert(tmpDir.isValid());
+
+    QString mockStarNet = tmpDir.filePath("mock_starnet2.sh");
+    {
+        QFile f(mockStarNet);
+        assert(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write(R"(#!/usr/bin/env bash
+set -e
+if [ "$1" = "--machine-info" ]; then
+  echo '{"product":"StarNet2","version":"2.6.0"}'
+  exit 0
+fi
+IN="" ; OUT="" ; MASK="" ; STARS=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -i) IN="$2"; shift 2 ;;
+    -o) OUT="$2"; shift 2 ;;
+    -m) MASK="$2"; shift 2 ;;
+    -n) STARS="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+echo '{"percent":50,"message":"Running mock StarNet2"}' >&2
+cp "$IN" "$OUT"
+[ -n "$MASK" ] && cp "$IN" "$MASK"
+[ -n "$STARS" ] && cp "$IN" "$STARS"
+echo '{"percent":100}' >&2
+)");
+        f.close();
+        assert(f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+    }
+
+    StarNetInfo snInfo = StarNetClient::probeBinary(mockStarNet.toStdString());
+    assert(snInfo.mode == StarNetMode::ModernV2);
+    assert(snInfo.version == "2.6.0");
+
+    WorkspaceRegistry ws;
+    auto img = std::make_shared<GrayscaleImage>(16, 16);
+    for (int i = 0; i < 256; ++i) img->buffer()->data()[i] = 0.4f;
+    img->metadata().fitsKeywords["OBJECT"] = "NGC7000";
+    ws.registerElement("nebula", img);
+
+    auto snAlgo = Algorithm::createByName("StarNet");
+    snAlgo->execute(ws, {
+        {"binary", mockStarNet.toStdString()},
+        {"input_name", "nebula"},
+        {"output_name", "nebula_starless"},
+        {"param_generate_stars", "true"},
+        {"param_generate_mask", "true"}
+    });
+    assert(ws.contains("nebula_starless"));
+    assert(ws.contains("nebula_starless_stars"));
+    assert(ws.contains("nebula_starless_mask"));
+
+    QString mockGx = tmpDir.filePath("mock_graxpert.sh");
+    {
+        QFile f(mockGx);
+        assert(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write(R"(#!/usr/bin/env bash
+set -e
+OUT_BASE="" ; SAVE_BG=0 ; IN=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -output) OUT_BASE="$2"; shift 2 ;;
+    -bg) SAVE_BG=1; shift ;;
+    -cmd|-smoothing|-correction|-strength|-psfsize|-batch_size|-gpu|-ai_version) shift 2 ;;
+    -cli) shift ;;
+    *) IN="$1"; shift ;;
+  esac
+done
+echo "Processing 50%"
+cp "$IN" "${OUT_BASE}.fits"
+if [ "$SAVE_BG" = "1" ]; then
+  cp "$IN" "${OUT_BASE}_background.fits"
+fi
+echo "Processing 100%"
+)");
+        f.close();
+        assert(f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+    }
+
+    auto gxAlgo = Algorithm::createByName("GraXpert");
+    gxAlgo->execute(ws, {
+        {"binary", mockGx.toStdString()},
+        {"input_name", "nebula"},
+        {"output_name", "nebula_gx"},
+        {"param_operation", "background-extraction"},
+        {"param_save_background", "true"}
+    });
+    assert(ws.contains("nebula_gx"));
+    assert(ws.contains("nebula_gx_bg"));
+    auto gxOut = std::get<GrayscaleImagePtr>(ws.getElement("nebula_gx"));
+    assert(gxOut->metadata().fitsKeywords.at("OBJECT") == "NGC7000");
+
+    std::cout << "[+] StarNet & GraXpert Integration Tests PASSED." << std::endl << std::endl;
+}
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -1232,7 +1660,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testGhsStretching);
     RUN_TEST(testBackgroundExtractionOnGradient);
     RUN_TEST(testRbfBackgroundExtraction);
-    RUN_TEST(testPlatesolvingAndMetadataPreservation);
+    RUN_TEST(testMetadataPreservationAndStackingCoalescing);
     RUN_TEST(testPixelMathNamingAndExecution);
     RUN_TEST(testPixelMathRGBMode);
     RUN_TEST(testPixelMathDimensionMismatch);
@@ -1244,6 +1672,11 @@ int main(int argc, char** argv) {
     RUN_TEST(testPresetRegistryPersistenceAndScoping);
     RUN_TEST(testCloneImageMetadataPreservation);
     RUN_TEST(testRcAstroClientSchemaAndArgs);
+    RUN_TEST(testStretchingModesAndHsl);
+    RUN_TEST(testBackgroundExtractionRgbAndEdgeCases);
+    RUN_TEST(testPixelMathFunctionsAndAutoCC);
+    RUN_TEST(testCliPluginMockEndToEnd);
+    RUN_TEST(testStarNetAndGraXpertIntegrations);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Processing Algorithm Tests PASSED!" << std::endl;

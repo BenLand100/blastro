@@ -263,9 +263,8 @@ private:
     std::unordered_map<QString, QMdiSubWindow*> m_openPCLInterfaces;
     std::vector<QAction*> m_pclActions;
 
-    // RC-Astro CLI tools (discovered dynamically from rc-astro --json)
-    RcAstroProductsDoc m_rcAstroProducts;
-    std::string m_rcAstroBinaryPath;
+    // Schema-driven CLI plugins (RC-Astro + third-party CLI plugins discovered via `<bin> --json`)
+    std::map<std::string, RcAstroProductsDoc> m_cliPluginDocs;
     QAction* m_rcAstroSeparator = nullptr;
     std::vector<QAction*> m_rcAstroActions;
     std::unordered_map<std::string, RcAstroDialog*> m_rcAstroDialogs;
@@ -273,7 +272,9 @@ private:
 
     void addPCLProcessToMenu(const QString& processId);
     void openPCLInterface(const QString& processId);
-    void openRcAstroTool(const std::string& productKey);
+    void openRcAstroTool(const std::string& binaryPath, const std::string& productKey);
+    void openStarNetTool();
+    void openGraXpertTool();
 
     // Persistent algorithm dialogs (owned by MainWindow)
     StretchingDialog*          m_stretchingDlg  = nullptr;

@@ -47,6 +47,11 @@ private slots:
     void onBrowseAstap();
     void onBrowseSolveField();
     void onBrowseRcAstro();
+    void onBrowseCliPluginFolder();
+    void onAddCliPluginBinary();
+    void onRemoveCliPluginBinary();
+    void onBrowseStarNet();
+    void onBrowseGraXpert();
     void onAddRepo();
     void onRemoveRepo();
     void onResetCatalogMirrors();
@@ -66,6 +71,11 @@ private:
     QLineEdit* m_solveFieldPathEdit;
     QLineEdit* m_rcAstroPathEdit;
     QLineEdit* m_rcAstroDeviceEdit;
+    QLineEdit* m_cliPluginFolderEdit;
+    QListWidget* m_cliPluginBinsList;
+    QLineEdit* m_starNetPathEdit;
+    QLineEdit* m_graXpertPathEdit;
+    QCheckBox* m_graXpertGpuChk;
     QSpinBox* m_threadSpin;
     QSpinBox* m_ramSpin;
     QDoubleSpinBox* m_histLineWidthSpin;

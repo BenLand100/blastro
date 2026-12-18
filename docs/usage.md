@@ -46,7 +46,7 @@ Basic image mutations apply to the **active single-image MDI window** (`Image` m
 - **Crop (`Ctrl + K`)**: Crops to the active selection box (enabled only when a selection is drawn).
 
 > [!NOTE]
-> The undo stack keeps up to **10 history states** per single-image window to bound RAM usage. Batch windows do not maintain per-frame undo stacks.
+> The undo stack keeps up to **20 history states** per single-image window to bound RAM usage. Batch windows do not maintain per-frame undo stacks.
 
 ---
 
@@ -172,7 +172,7 @@ In the **Export Options** dialog, check **Apply current display stretch** to bak
 ## 10. Project Management & Session Persistence
 
 - **Projects (`File -> Save Project` / `Open Project`)**: Stored as a directory containing `project.json` (window layout, dialog parameters, image references) and optional copied image files for portability. Opening or saving a project sets the working directory (`CWD`), directing intermediate `{CWD}/process` outputs into the project folder.
-- **Session Auto-Restore**: Closing BLastro saves window geometry and dialog settings to `~/.config/blastro/last_session.json` and restores them on the next launch (bypass with `--no-restore`).
+- **Session Auto-Restore**: Closing BLastro saves window geometry and dialog settings to `~/.config/BLastro/last_session.json` and restores them on the next launch (bypass with `--no-restore`).
 
 ---
 
@@ -191,21 +191,28 @@ In the **Export Options** dialog, check **Apply current display stretch** to bak
 | `--process-dir <template>` | Override the intermediate/cache directory template (default `{workdir}/process`; `{workdir}` expands to CWD and may be omitted for an absolute path). |
 | `--clean-cache` | Remove cached stage intermediates in `{processDir}/cache` before running. |
 | `--opts <k=v,...>` | Comma-separated `key=value` options for `--run-algo` or `--run-pcl`. |
+| `--test-register <cube_path>` | Run a headless registration benchmark on a 3D FITS cube (optional `--ref-idx <index>`, `--method <method>`). |
 | `-e, --exit` | Automatically exit after completing CLI actions. |
 | `-h, --help` / `-v, --version` | Display CLI help or BLastro version. |
 
 ---
 
-## 12. RC-Astro CLI Tools & Legacy PCL Plugins
+## 12. CLI Plugins (RC-Astro, Third-Party), StarNet, GraXpert & Legacy PCL
 
-### RC-Astro CLI Integration (Recommended)
-BLastro natively integrates with the **RC-Astro CLI** (`rc-astro`, schema versions up to v6, including `--host` identification, NDJSON progress streaming, and account-based licensing):
+### Schema-Driven CLI Plugins (RC-Astro & Third-Party)
+BLastro natively supports schema-driven CLI plugins (wire-compatible with the **RC-Astro CLI** v6 JSON schema & NDJSON streaming protocol — see [`docs/cli_plugin_protocol.md`](cli_plugin_protocol.md)):
 
-- **Auto-Detection & Configuration**: If `rc-astro` is available on your system `PATH`, BLastro discovers all available products (`BlurXTerminator`, `StarXTerminator`, `NoiseXTerminator`, etc.) automatically on startup. You can also set a custom binary path or default compute device (`auto`, `gpu`, `gpuN`, `cpu`) under **File -> Preferences -> General Settings -> RC-Astro CLI Tools**.
-- **Algorithms Menu**: Discovered RC-Astro tools appear in the **Algorithms** menu directly above the legacy PCL section, with their bundled SVG product icons.
-- **Dynamic Tool Dialogs**: Each tool opens a persistent MDI dialog (`RcAstroDialog`) dynamically built from `rc-astro <product> --json`, supporting grouped controls, linear/logarithmic sliders, mutually exclusive preset modes (e.g., *Correct Only*), conditional visibility/disabling (`visibleIf`/`disabledIf`), compute device and ML version selection, `PresetBar` presets, and Undo/History integration.
-- **Multi-Output Support**: Products that emit companion images (such as StarXTerminator with **Generate Star Image** enabled) automatically register the secondary image (e.g., `<output>_stars`) in the workspace.
-- **Licensing**: Click **License...** inside any RC-Astro tool dialog to view live account status, open your RC-Astro account page to mint an 8-letter activation code, or activate directly via `rc-astro license <code> --json`.
+- **Auto-Detection & Configuration**: BLastro automatically discovers `rc-astro` on `PATH`, any executable placed in **CLI Plugins Folder** (`~/.config/BLastro/cli_plugins/` on Linux), and any explicitly added binaries under **File -> Preferences -> General Settings -> RC-Astro CLI Tools**.
+- **Algorithms Menu**: Discovered tools appear in the **Algorithms** menu directly above the legacy PCL section, with their bundled `rsc/<key>.svg` icons.
+- **Dynamic Tool Dialogs**: Each tool opens a persistent MDI dialog (`RcAstroDialog`) dynamically built from `<plugin> <key> --json`, supporting grouped controls, linear/logarithmic sliders, mutually exclusive preset modes, conditional visibility/disabling (`visibleIf`/`disabledIf`, including enum `==`/`!=`), optional compute device / ML version / licensing controls, `PresetBar` presets, and Undo/History integration.
+- **Multi-Output Support**: Tools emitting companion images (e.g., StarXTerminator **Generate Star Image**) automatically register secondary images (e.g., `<output>_stars`) in the workspace.
+- **Licensing**: For commercial plugins declaring a `license` object (such as RC-Astro), click **License...** inside the dialog to view live account status or activate an 8-letter code.
+
+### StarNet & GraXpert Optional External Integrations
+If installed on `PATH`, in platform-standard install locations (including `/Applications/GraXpert.app` on macOS), or configured in **File -> Preferences -> General Settings**:
+- **StarNet Star Removal (`StarNet`)**: Auto-probes `starnet2` (native 32-bit FITS, `--linear`, `--upsample`, `-m` star mask, `-n` unscreen star layer, `--machine-progress` JSONL) and falls back cleanly to legacy `starnet++` (16-bit uncompressed TIFF, reversible auto-MTF pre/post-stretch, CWD weight lookup, and in-memory star-layer synthesis).
+- **GraXpert AI (`GraXpert`)**: Supports `-cmd background-extraction` (`-smoothing`, `-correction Subtraction|Division`, `-bg` background model), `-cmd denoising`, and v3.1+ `-cmd deconv-obj` / `-cmd deconv-stellar`, with configurable GPU acceleration (`-gpu`).
+- Both appear in the **Algorithms** menu when detected and work headlessly via `--run-algo StarNet`, `--run-algo GraXpert`, and `--run-workflow`.
 
 ### Legacy PixInsight PCL Plugins
 BLastro retains legacy support for loading PixInsight-compatible PCL modules (`.so` / `.dll` / `.dylib`) and repository feeds:
@@ -225,14 +232,14 @@ BLastro retains legacy support for loading PixInsight-compatible PCL modules (`.
 
 ### Composable `--run-workflow <json>` Pipelines
 In addition to the legacy `ppw` + `post_steps` workflow schema, `--run-workflow` accepts a general ordered `"steps"` array with optional `"presets_file"` and `"vars"`:
-- `load` / `save` / `unload` (FITS, XISF, PNG, or `format: "screenshot"`)
+- `load` / `save` / `unload` (FITS, XISF, TIFF, PNG, JPEG, BMP, or `format: "screenshot"`)
 - `ppw` (with optional `"preset"` and `"outputs"` list variable binding)
-- `algorithm` (any of the 12 built-in algorithms including `RcAstro`, supporting `"preset"` lookup + inline `"params"` overrides + `${var}` substitution; `Stretching` also accepts full 6-channel `stretch_state` JSON)
+- `algorithm` (any of the 14 built-in algorithms including `RcAstro`/`CliPlugin`, `StarNet`, and `GraXpert`, supporting `"preset"` lookup + inline `"params"` overrides + `${var}` substitution; `Stretching` also accepts full 6-channel `stretch_state` JSON)
 - `pcl` (execute loaded PCL processes with optional `"preset"` / `"params"`)
 - `image_op` (`flip_vertical`, `mirror_horizontal`, `rotate_180`, `rotate_90_cw`, `rotate_90_ccw`, `crop`, `clone`)
 - `batch_apply` (iterate over selected frames of a workspace `ImageBatch`, applying inner `steps` in-place or to a new batch / output folder)
 - `foreach` (iterate over list variables, explicit arrays, or `"workspace"`)
-- `if` (branch on `is_rgb:<name>`, `is_gray:<name>`, `has_wcs:<name>`, `exists:<name>`, or `${var} == value`)
+- `if` (branch on `is_rgb:<name>`, `is_gray:<name>`, `has_wcs:<name>`, `exists:<name>`, `!` negation, `${var} == value`, `${var} != value`, or truthy variable evaluation)
 
 ### Operation History & Converting History to Workflows
 - **Operation History (`Image -> History...`, `Ctrl+H`)**: Every algorithm, PCL process, stretch, and image transform applied to an image is recorded alongside Undo/Redo with its exact parameters. Double-click any entry (within the in-memory snapshot window) to jump directly to that state, or inspect its parameters in the details pane.

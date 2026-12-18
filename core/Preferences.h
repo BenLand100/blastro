@@ -83,6 +83,28 @@ public:
     // (or searches PATH if it is a bare executable name), otherwise searches PATH for "rc-astro".
     std::string resolveRcAstroBinaryPath() const;
 
+    // Generalized schema-driven CLI plugin settings (wire-compatible with RC-Astro CLI v6)
+    std::string getCliPluginFolder() const;
+    void setCliPluginFolder(const std::string& path);
+
+    std::vector<std::string> getCliPluginBinaries() const;
+    void setCliPluginBinaries(const std::vector<std::string>& paths);
+
+    // Resolves all unique executable CLI plugin binaries: rc-astro (if found),
+    // configured cliPluginBinaries, and executable files in cliPluginFolder.
+    std::vector<std::string> resolveAllCliPluginBinaries() const;
+
+    // StarNet & GraXpert optional external CLI tool settings
+    std::string getStarNetBinaryPath() const;
+    void setStarNetBinaryPath(const std::string& path);
+    std::string resolveStarNetBinaryPath() const;
+
+    std::string getGraXpertBinaryPath() const;
+    void setGraXpertBinaryPath(const std::string& path);
+    bool getGraXpertUseGpu() const;
+    void setGraXpertUseGpu(bool useGpu);
+    std::string resolveGraXpertBinaryPath() const;
+
     float getHistogramLineWidth() const;
     void setHistogramLineWidth(float width);
 
@@ -138,6 +160,11 @@ private:
     std::string m_solveFieldBinaryPath;
     std::string m_rcAstroBinaryPath;
     std::string m_rcAstroDevice;
+    std::string m_cliPluginFolder;
+    std::vector<std::string> m_cliPluginBinaries;
+    std::string m_starNetBinaryPath;
+    std::string m_graXpertBinaryPath;
+    bool m_graXpertUseGpu = true;
     float m_histogramLineWidth;
 
     std::string m_apassPrimaryUrl;

@@ -106,7 +106,7 @@ For Gaia DR3 queries (`ColorCalibrationAlgorithm::fetchCatalogStars`), `SirilCat
   - `quantile` rejection sorts `(value, weight)` pairs together so drizzle weights remain strictly aligned with surviving samples.
   - `winsorized_sigma` performs iterative Huber $1.5\sigma$ Winsorization (with consistency factor `1.134`) solely to estimate a robust median and scale, then **rejects** original outlier pixels outside `[center - sigma_low * sigma, center + sigma_high * sigma]` while keeping drizzle weights aligned.
 - **Formal Parameter Schema (`core/ParameterSchema.h` & `Algorithm::schemaForName`)**:
-  - All 11 built-in algorithms expose typed `ParameterDef` metadata (type, default value, numeric bounds or enum choices, description, and `presettable` flag to strip transient workspace I/O bindings like `input_name`/`output_name`/`target`).
+  - All 14 built-in algorithms (including `RcAstro`/`CliPlugin`, `StarNet`, and `GraXpert`) expose typed `ParameterDef` metadata (type, default value, numeric bounds or enum choices, description, and `presettable` flag to strip transient workspace I/O bindings like `input_name`/`output_name`/`target`).
   - `Algorithm::createByName()` and `Algorithm::validateConfig()` provide a single canonical dispatch and validation path shared by `AlgorithmWorker`, `PresetRegistry`, and `WorkflowRunner`.
 - **Headless Automated Helpers**:
   - `StretchingAlgorithm::computeAutoStretchParams()` / `computeAutoStretchParamsRGB()` power `StretchingAlgorithmWrapper` (`mode=autostretch`, `level=0|1|2`, `linked=true|false`) headlessly without requiring `ImageView` or `StretchingDialog`, using `1e-6` MTF `med`/`mp` clamps so deep linear stacks accurately reach their target sky median (`0.0625`, `0.125`, `0.25`).
@@ -121,5 +121,19 @@ When a Master Dark is provided and `cosmetic_correction=true` (default), `Calibr
 - **Amp-Glow-Immune Detection (`CalibrationAlgorithm::buildBadPixelMap`)**: Computes each pixel's residual against its local 3×3 (8-neighbor) median in the Master Dark, estimates the robust pixel-to-pixel scale $\sigma_{\text{dark}} = 1.4826 \times \text{MAD}(r)$ over an odd-stride sample (clamped to $\ge 10^{-6}$ for noiseless darks), and flags pixels exceeding `med + hot_sigma * sigma` (hot) or below `med - cold_sigma * sigma` (cold). Setting either threshold to `0` disables that polarity.
 - **Disjoint Lock-Free Replacement (`CalibrationAlgorithm::applyCosmeticCorrection`)**: Applied immediately *after* `(Input - Dark - Bias) / (Flat / FlatMean)` so replacement uses calibrated neighbors. Iterates strictly over flagged `badIndices` and replaces each bad pixel with the median of its unflagged neighbors (falling back to a radius-2 ring for bad-pixel clusters).
 - **CFA Awareness (`cosmetic_cfa=auto|true|false`)**: In `auto` mode, inspects FITS `BAYERPAT` metadata (`RGGB`, `BGGR`, `GRBG`, `GBRG`); when CFA is active, samples stride-2 neighbors (`±2 px`) to preserve exact Bayer sub-channel phase without cross-channel color bleeding before debayering or CFA Sparse Drizzle.
+
+---
+
+## 9. Background Extraction, Image Operations & RC-Astro CLI
+
+- **Background Extraction (`BackgroundExtractor` & `BackgroundExtractionAlgorithm`)**:
+  - Supports 2D **Polynomial** fitting (configurable order, Huber IRLS with Cholesky solve) and **RBF / Thin-Plate Spline** (`r^2 log r^2` LUT-accelerated with configurable `rbf_smoothing`).
+  - Automatic grid sample placement (`generateGridPoints`) rejects stars and high-structure cells via deviation/structure thresholds; interactive manual control points are stored on `ImageBuffer`.
+- **Constellation Matching (`ConstellationMatcher`)**:
+  - Builds k-nearest-neighbor triangle descriptors (`kNearest=7`) and matches candidate star constellations with RANSAC to solve similarity or 6-parameter affine transforms robustly across meridian flips and outliers.
+- **Image Operations (`ImageOperations`)**:
+  - Provides deep-copy cloning (`cloneImageVariant`), vertical/horizontal flips, 90°/180° rotations, cropping, and `findLargestBoundingRectangle()` for NaN-free auto-cropping of rotated/dithered stacks.
+- **RC-Astro CLI Integration (`RcAstroClient` & `RcAstroAlgorithm`)**:
+  - Discovers installed products via `rc-astro --json` and per-product schema v6 (`rc-astro <product> --json`), streaming NDJSON progress updates over a temp FITS round-trip, preserving `ImageMetadata` and operation history, and registering companion multi-output images (e.g., star-only masks from StarXTerminator).
 
 

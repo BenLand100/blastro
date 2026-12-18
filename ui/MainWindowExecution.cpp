@@ -52,6 +52,9 @@
 #include "ui/ColorCalibrationDialog.h"
 #include "ui/WorkflowDialog.h"
 #include "ui/RcAstroDialog.h"
+#include "algorithms/StarNetClient.h"
+#include "algorithms/GraXpertClient.h"
+#include <set>
 #include "ui/PresetBar.h"
 #include <QBoxLayout>
 #include "ui/PreferencesWindow.h"
@@ -446,7 +449,7 @@ void MainWindow::clearLoadedPclPlugins() {
 void MainWindow::refreshRcAstroTools() {
     if (!m_algoMenu) return;
 
-    // Remove existing RC-Astro menu entries
+    // Remove existing CLI plugin menu entries
     for (QAction* act : m_rcAstroActions) {
         m_algoMenu->removeAction(act);
         delete act;
@@ -458,72 +461,121 @@ void MainWindow::refreshRcAstroTools() {
         m_rcAstroSeparator = nullptr;
     }
 
-    // Close and clean up cached RC-Astro dialogs if binary changed or disappeared
-    std::string binPath = RcAstroClient::resolveBinaryPath();
-    if (binPath != m_rcAstroBinaryPath) {
-        for (auto& kv : m_rcAstroSubWindows) {
-            if (QMdiSubWindow* sub = kv.second) {
+    std::vector<std::string> binaries = Preferences::instance().resolveAllCliPluginBinaries();
+    std::set<std::string> activeBinaries(binaries.begin(), binaries.end());
+
+    // Close and clean up cached dialogs whose plugin binary was removed
+    std::string starNetBin = Preferences::instance().resolveStarNetBinaryPath();
+    std::string graXpertBin = Preferences::instance().resolveGraXpertBinaryPath();
+    if (!starNetBin.empty()) activeBinaries.insert("__builtin_starnet__::" + starNetBin);
+    if (!graXpertBin.empty()) activeBinaries.insert("__builtin_graxpert__::" + graXpertBin);
+
+    for (auto it = m_rcAstroSubWindows.begin(); it != m_rcAstroSubWindows.end(); ) {
+        size_t sep = it->first.find("::");
+        std::string binKey = (sep == std::string::npos) ? "" : it->first.substr(0, sep);
+        bool keep = activeBinaries.count(binKey) > 0 || activeBinaries.count(it->first) > 0;
+        if (!keep) {
+            if (QMdiSubWindow* sub = it->second) {
                 m_workspaceArea->removeSubWindow(sub);
                 delete sub;
             }
+            m_rcAstroDialogs.erase(it->first);
+            it = m_rcAstroSubWindows.erase(it);
+        } else {
+            ++it;
         }
-        m_rcAstroSubWindows.clear();
-        m_rcAstroDialogs.clear();
-        m_rcAstroBinaryPath = binPath;
     }
 
-    m_rcAstroProducts = RcAstroProductsDoc{};
-    if (binPath.empty()) {
+    m_cliPluginDocs.clear();
+    if (binaries.empty() && starNetBin.empty() && graXpertBin.empty()) {
         return;
     }
 
-    std::string err;
-    if (!RcAstroClient::queryProducts(m_rcAstroProducts, &err, binPath)) {
-        Logger::warning("RC-Astro", QString("Failed to query RC-Astro CLI at %1: %2")
-                                        .arg(QString::fromStdString(binPath), QString::fromStdString(err)));
-        return;
-    }
-
-    if (m_rcAstroProducts.products.empty()) {
-        return;
-    }
-
-    // Insert RC-Astro entries ABOVE the legacy PCL section
     QAction* insertBefore = m_pclSeparatorBelow;
-    if (insertBefore) {
-        m_rcAstroSeparator = m_algoMenu->insertSeparator(insertBefore);
-    } else {
-        m_rcAstroSeparator = m_algoMenu->addSeparator();
-    }
-
-    for (const auto& prod : m_rcAstroProducts.products) {
-        QAction* act = new QAction(QString::fromStdString(prod.displayName), this);
-        QString iconPath = RcAstroClient::resolveProductIconPath(binPath, prod.key);
-        if (!iconPath.isEmpty()) {
-            act->setIcon(QIcon(iconPath));
-        }
-        std::string key = prod.key;
-        connect(act, &QAction::triggered, this, [this, key]() {
-            openRcAstroTool(key);
-        });
+    auto insertMenuAction = [&](QAction* act) {
         if (insertBefore) {
             m_algoMenu->insertAction(insertBefore, act);
         } else {
             m_algoMenu->addAction(act);
         }
         m_rcAstroActions.push_back(act);
+    };
+
+    int totalTools = 0;
+    for (const std::string& binPath : binaries) {
+        RcAstroProductsDoc doc;
+        std::string err;
+        if (!RcAstroClient::queryProducts(doc, &err, binPath)) {
+            Logger::warning("CLI Plugin", QString("Failed to query CLI plugin at %1: %2")
+                                              .arg(QString::fromStdString(binPath), QString::fromStdString(err)));
+            continue;
+        }
+        if (doc.products.empty()) {
+            continue;
+        }
+
+        if (!m_rcAstroSeparator) {
+            if (insertBefore) {
+                m_rcAstroSeparator = m_algoMenu->insertSeparator(insertBefore);
+            } else {
+                m_rcAstroSeparator = m_algoMenu->addSeparator();
+            }
+        }
+
+        m_cliPluginDocs[binPath] = doc;
+        for (const auto& prod : doc.products) {
+            QAction* act = new QAction(QString::fromStdString(prod.displayName), this);
+            QString iconPath = RcAstroClient::resolveProductIconPath(binPath, prod.key);
+            if (!iconPath.isEmpty()) {
+                act->setIcon(QIcon(iconPath));
+            }
+            std::string binCopy = binPath;
+            std::string keyCopy = prod.key;
+            connect(act, &QAction::triggered, this, [this, binCopy, keyCopy]() {
+                openRcAstroTool(binCopy, keyCopy);
+            });
+            insertMenuAction(act);
+            ++totalTools;
+        }
+
+        Logger::info("CLI Plugin",
+                     QString("Discovered %1 tool(s) via %2%3")
+                         .arg(doc.products.size())
+                         .arg(QString::fromStdString(binPath),
+                              doc.cliVersion.empty()
+                                  ? QString()
+                                  : QString(" (v%1)").arg(QString::fromStdString(doc.cliVersion))));
     }
 
-    Logger::info("RC-Astro",
-                 QString("Discovered %1 RC-Astro CLI tool(s) via %2 (v%3)")
-                     .arg(m_rcAstroProducts.products.size())
-                     .arg(QString::fromStdString(binPath), QString::fromStdString(m_rcAstroProducts.cliVersion)));
+    // Surface optional built-in external CLI integrations (StarNet & GraXpert) when detected
+    auto ensureSep = [&]() {
+        if (!m_rcAstroSeparator) {
+            m_rcAstroSeparator = insertBefore ? m_algoMenu->insertSeparator(insertBefore)
+                                              : m_algoMenu->addSeparator();
+        }
+    };
+    if (!starNetBin.empty()) {
+        ensureSep();
+        QAction* act = new QAction("StarNet Star Removal", this);
+        connect(act, &QAction::triggered, this, &MainWindow::openStarNetTool);
+        insertMenuAction(act);
+        Logger::info("StarNet", QString("Detected StarNet CLI at %1").arg(QString::fromStdString(starNetBin)));
+    }
+    if (!graXpertBin.empty()) {
+        ensureSep();
+        QAction* act = new QAction("GraXpert AI", this);
+        connect(act, &QAction::triggered, this, &MainWindow::openGraXpertTool);
+        insertMenuAction(act);
+        Logger::info("GraXpert", QString("Detected GraXpert CLI at %1").arg(QString::fromStdString(graXpertBin)));
+    }
+    (void)totalTools;
 }
 
-void MainWindow::openRcAstroTool(const std::string& productKey) {
-    auto subIt = m_rcAstroSubWindows.find(productKey);
+void MainWindow::openRcAstroTool(const std::string& binaryPath, const std::string& productKey) {
+    const std::string dialogKey = binaryPath + "::" + productKey;
+    auto subIt = m_rcAstroSubWindows.find(dialogKey);
     if (subIt != m_rcAstroSubWindows.end() && subIt->second) {
-        if (auto dlgIt = m_rcAstroDialogs.find(productKey); dlgIt != m_rcAstroDialogs.end() && dlgIt->second) {
+        if (auto dlgIt = m_rcAstroDialogs.find(dialogKey); dlgIt != m_rcAstroDialogs.end() && dlgIt->second) {
             dlgIt->second->refreshWorkspaceElements();
             dlgIt->second->show();
         }
@@ -533,32 +585,43 @@ void MainWindow::openRcAstroTool(const std::string& productKey) {
         return;
     }
 
+    int knownSchemaVer = 0;
+    auto docIt = m_cliPluginDocs.find(binaryPath);
+    if (docIt != m_cliPluginDocs.end()) {
+        knownSchemaVer = docIt->second.schemaVersion;
+    }
+
     RcAstroProductSchema schema;
     std::string err;
-    if (!RcAstroClient::queryProductSchema(productKey, schema, &err, m_rcAstroBinaryPath, m_rcAstroProducts.schemaVersion)) {
-        QMessageBox::critical(this, "RC-Astro Error",
-                              QString("Failed to query product schema for '%1':\n%2")
+    if (!RcAstroClient::queryProductSchema(productKey, schema, &err, binaryPath, knownSchemaVer)) {
+        QMessageBox::critical(this, "CLI Plugin Error",
+                              QString("Failed to query tool schema for '%1':\n%2")
                                   .arg(QString::fromStdString(productKey), QString::fromStdString(err)));
         return;
     }
 
-    // Merge mlVersions from the products discovery document
-    for (const auto& prod : m_rcAstroProducts.products) {
-        if (prod.key == productKey) {
-            schema.mlVersions = prod.mlVersions;
-            break;
+    // Merge mlVersions and devices from the products discovery document when omitted in tool schema
+    if (docIt != m_cliPluginDocs.end()) {
+        if (schema.devices.empty()) {
+            schema.devices = docIt->second.devices;
+        }
+        for (const auto& prod : docIt->second.products) {
+            if (prod.key == productKey) {
+                schema.mlVersions = prod.mlVersions;
+                break;
+            }
         }
     }
 
     RcAstroDialog* dlg = new RcAstroDialog(schema, m_workspace, this);
     dlg->installPresetBar();
     connect(dlg, &RcAstroDialog::algorithmExecuted, this, &MainWindow::executeAlgorithmSlot);
-    connect(dlg, &RcAstroDialog::licenseStatusChanged, this, [this]() {
+    connect(dlg, &RcAstroDialog::licenseStatusChanged, this, [this, binaryPath]() {
         RcAstroProductsDoc refreshed;
-        if (RcAstroClient::queryProducts(refreshed, nullptr, m_rcAstroBinaryPath)) {
-            m_rcAstroProducts = refreshed;
+        if (RcAstroClient::queryProducts(refreshed, nullptr, binaryPath)) {
+            m_cliPluginDocs[binaryPath] = refreshed;
             for (const auto& prod : refreshed.products) {
-                auto it = m_rcAstroDialogs.find(prod.key);
+                auto it = m_rcAstroDialogs.find(binaryPath + "::" + prod.key);
                 if (it != m_rcAstroDialogs.end() && it->second) {
                     it->second->updateLicenseStatus(prod.license);
                 }
@@ -577,8 +640,81 @@ void MainWindow::openRcAstroTool(const std::string& productKey) {
     sub->raise();
     m_workspaceArea->setActiveSubWindow(sub);
 
-    m_rcAstroDialogs[productKey] = dlg;
-    m_rcAstroSubWindows[productKey] = sub;
+    m_rcAstroDialogs[dialogKey] = dlg;
+    m_rcAstroSubWindows[dialogKey] = sub;
+}
+
+void MainWindow::openStarNetTool() {
+    std::string starNetBin = Preferences::instance().resolveStarNetBinaryPath();
+    if (starNetBin.empty()) {
+        QMessageBox::warning(this, "StarNet", "StarNet CLI binary not found. Configure its path in Preferences.");
+        return;
+    }
+    const std::string dialogKey = "__builtin_starnet__::" + starNetBin;
+    auto subIt = m_rcAstroSubWindows.find(dialogKey);
+    if (subIt != m_rcAstroSubWindows.end() && subIt->second) {
+        if (auto dlgIt = m_rcAstroDialogs.find(dialogKey); dlgIt != m_rcAstroDialogs.end() && dlgIt->second) {
+            dlgIt->second->refreshWorkspaceElements();
+            dlgIt->second->show();
+        }
+        subIt->second->show();
+        subIt->second->raise();
+        m_workspaceArea->setActiveSubWindow(subIt->second);
+        return;
+    }
+
+    StarNetInfo info = StarNetClient::probeBinary(starNetBin);
+    RcAstroProductSchema schema = StarNetClient::buildSchema(info.mode, info.version);
+    RcAstroDialog* dlg = new RcAstroDialog(schema, m_workspace, this, "StarNet");
+    dlg->installPresetBar();
+    connect(dlg, &RcAstroDialog::algorithmExecuted, this, &MainWindow::executeAlgorithmSlot);
+
+    QMdiSubWindow* sub = m_workspaceArea->addSubWindow(dlg);
+    sub->setWindowTitle(QString::fromStdString(schema.displayName));
+    sub->setAttribute(Qt::WA_DeleteOnClose, false);
+    dlg->show();
+    sub->show();
+    sub->raise();
+    m_workspaceArea->setActiveSubWindow(sub);
+
+    m_rcAstroDialogs[dialogKey] = dlg;
+    m_rcAstroSubWindows[dialogKey] = sub;
+}
+
+void MainWindow::openGraXpertTool() {
+    std::string gxBin = Preferences::instance().resolveGraXpertBinaryPath();
+    if (gxBin.empty()) {
+        QMessageBox::warning(this, "GraXpert", "GraXpert binary not found. Configure its path in Preferences.");
+        return;
+    }
+    const std::string dialogKey = "__builtin_graxpert__::" + gxBin;
+    auto subIt = m_rcAstroSubWindows.find(dialogKey);
+    if (subIt != m_rcAstroSubWindows.end() && subIt->second) {
+        if (auto dlgIt = m_rcAstroDialogs.find(dialogKey); dlgIt != m_rcAstroDialogs.end() && dlgIt->second) {
+            dlgIt->second->refreshWorkspaceElements();
+            dlgIt->second->show();
+        }
+        subIt->second->show();
+        subIt->second->raise();
+        m_workspaceArea->setActiveSubWindow(subIt->second);
+        return;
+    }
+
+    RcAstroProductSchema schema = GraXpertClient::buildSchema();
+    RcAstroDialog* dlg = new RcAstroDialog(schema, m_workspace, this, "GraXpert");
+    dlg->installPresetBar();
+    connect(dlg, &RcAstroDialog::algorithmExecuted, this, &MainWindow::executeAlgorithmSlot);
+
+    QMdiSubWindow* sub = m_workspaceArea->addSubWindow(dlg);
+    sub->setWindowTitle(QString::fromStdString(schema.displayName));
+    sub->setAttribute(Qt::WA_DeleteOnClose, false);
+    dlg->show();
+    sub->show();
+    sub->raise();
+    m_workspaceArea->setActiveSubWindow(sub);
+
+    m_rcAstroDialogs[dialogKey] = dlg;
+    m_rcAstroSubWindows[dialogKey] = sub;
 }
 
 void MainWindow::openPCLInterface(const QString& processId) {

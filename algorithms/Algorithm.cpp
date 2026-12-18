@@ -25,6 +25,8 @@
 #include "algorithms/PixelMathAlgorithm.h"
 #include "algorithms/PlatesolveAlgorithm.h"
 #include "algorithms/RcAstroAlgorithm.h"
+#include "algorithms/StarNetAlgorithm.h"
+#include "algorithms/GraXpertAlgorithm.h"
 #include "algorithms/RegisterAlgorithm.h"
 #include "algorithms/StackingAlgorithm.h"
 #include "algorithms/StarFindingAlgorithm.h"
@@ -34,6 +36,7 @@ namespace blastro {
 
 static std::string canonicalAlgorithmName(const std::string& name) {
     if (name == "Color Calibration" || name == "ColorCalibration") return "ColorCalibration";
+    if (name == "CliPlugin") return "RcAstro";
     return name;
 }
 
@@ -60,6 +63,8 @@ std::unique_ptr<Algorithm> Algorithm::createByName(const std::string& name) {
     if (canon == "Platesolve") return std::make_unique<PlatesolveAlgorithm>();
     if (canon == "ColorCalibration") return std::make_unique<ColorCalibrationAlgorithm>();
     if (canon == "RcAstro") return std::make_unique<RcAstroAlgorithm>();
+    if (canon == "StarNet") return std::make_unique<StarNetAlgorithm>();
+    if (canon == "GraXpert") return std::make_unique<GraXpertAlgorithm>();
     return nullptr;
 }
 
@@ -76,7 +81,9 @@ std::vector<std::string> Algorithm::registeredNames() {
         "ColorCalibration",
         "Platesolve",
         "PixelMath",
-        "RcAstro"
+        "RcAstro",
+        "StarNet",
+        "GraXpert"
     };
 }
 
@@ -268,13 +275,46 @@ ParameterSchema Algorithm::schemaForName(const std::string& name) {
     }
 
     if (canon == "RcAstro") {
-        return ParameterSchema("RcAstro", "Executes an RC-Astro CLI tool (BlurXTerminator, StarXTerminator, NoiseXTerminator, etc.) via rc-astro.", {
+        return ParameterSchema("RcAstro", "Executes a schema-driven CLI plugin tool (RC-Astro or third-party CLI plugin).", {
             P::makeWorkspaceRef("input_name", "Input", true, "Input Grayscale or RGB image name."),
             P::makeWorkspaceRef("output_name", "Output", false, "Output image name (defaults to in-place)."),
-            P::makeString("product", "Product Key", "", "RC-Astro CLI product subcommand (e.g. bxt, sxt, nxt)."),
+            P::makeString("plugin_binary", "Plugin Binary", "", "Optional CLI plugin executable path (empty = default rc-astro)."),
+            P::makeString("product", "Product Key", "", "CLI plugin tool subcommand (e.g. bxt, sxt, nxt)."),
             P::makeString("device", "Compute Device", "auto", "Compute device designator (auto, gpu, gpuN, cpu)."),
             P::makeString("ml_version", "ML Version", "", "Optional ML model version override (empty = latest)."),
             P::makeString("mode", "Preset Mode", "", "Optional mutually-exclusive product mode name.")
+        });
+    }
+
+    if (canon == "StarNet") {
+        return ParameterSchema("StarNet", "Removes stars using external StarNet2 (or legacy StarNet++) CLI.", {
+            P::makeWorkspaceRef("input_name", "Input", true, "Input Grayscale or RGB image name."),
+            P::makeWorkspaceRef("output_name", "Output", false, "Output starless image name (defaults to in-place)."),
+            P::makeBool("linear", "Linear Data", true, "Apply reversible MTF pre-stretch for linear images."),
+            P::makeInt("stride", "Tile Stride", 256, true, 2, true, 512, "Even tile stride (2..512)."),
+            P::makeBool("upsample", "2x Upsampling", false, "Intermediate 2x upsampling (StarNet2 only)."),
+            P::makeBool("generate_stars", "Generate Star Layer", false, "Register extracted star layer as <output>_stars."),
+            P::makeBool("generate_mask", "Generate Star Mask", false, "Register star mask as <output>_mask (StarNet2 only)."),
+            P::makeBool("disable_highlights_protection", "Disable Highlights Protection", false, "Disable StarNet2 highlight protection."),
+            P::makeDouble("shadows_clipping", "Shadows Clipping", -2.8, true, -5.0, true, -0.5, "Linear MTF shadows clipping in MAD units."),
+            P::makeDouble("target_background", "Target Background", 0.25, true, 0.05, true, 0.50, "Linear MTF target background median.")
+        });
+    }
+
+    if (canon == "GraXpert") {
+        return ParameterSchema("GraXpert", "Runs GraXpert AI background extraction, denoising, or deconvolution via CLI.", {
+            P::makeWorkspaceRef("input_name", "Input", true, "Input Grayscale or RGB image name."),
+            P::makeWorkspaceRef("output_name", "Output", false, "Output image name (defaults to in-place)."),
+            P::makeEnum("operation", "Operation", "background-extraction",
+                        {"background-extraction", "denoising", "deconv-obj", "deconv-stellar"},
+                        "GraXpert AI operation."),
+            P::makeDouble("smoothing", "Smoothing", 0.0, true, 0.0, true, 1.0, "Background model smoothing (0..1)."),
+            P::makeEnum("correction", "Correction Mode", "Subtraction", {"Subtraction", "Division"}, "Background correction mode."),
+            P::makeBool("save_background", "Save Background Model", false, "Register background model as <output>_bg."),
+            P::makeDouble("strength", "Strength", 0.5, true, 0.0, true, 1.0, "Denoising/deconvolution strength (0..1)."),
+            P::makeDouble("psfsize", "PSF Size", 2.0, true, 0.5, true, 10.0, "Deconvolution PSF size in pixels."),
+            P::makeInt("batch_size", "Batch Size", 4, true, 1, true, 32, "Inference batch size."),
+            P::makeBool("use_gpu", "Use GPU", true, "Enable hardware GPU acceleration.")
         });
     }
 

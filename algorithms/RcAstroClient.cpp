@@ -109,8 +109,9 @@ class ConditionParser {
 public:
     ConditionParser(const std::string& src,
                     const std::map<std::string, bool>& bools,
-                    const std::map<std::string, double>& nums)
-        : m_src(src), m_bools(bools), m_nums(nums) {}
+                    const std::map<std::string, double>& nums,
+                    const std::map<std::string, std::string>& strs)
+        : m_src(src), m_bools(bools), m_nums(nums), m_strs(strs) {}
 
     bool parse() {
         skipWs();
@@ -172,6 +173,30 @@ private:
             return false;
         }
         std::string ident = m_src.substr(start, m_pos - start);
+        // Optional string equality / inequality: IDENT == 'lit' or IDENT != 'lit'
+        bool isEq = match("==");
+        bool isNe = !isEq && match("!=");
+        if (isEq || isNe) {
+            skipWs();
+            std::string rhs;
+            if (m_pos < m_src.size() && (m_src[m_pos] == '\'' || m_src[m_pos] == '"')) {
+                char q = m_src[m_pos++];
+                size_t litStart = m_pos;
+                while (m_pos < m_src.size() && m_src[m_pos] != q) ++m_pos;
+                rhs = m_src.substr(litStart, m_pos - litStart);
+                if (m_pos < m_src.size() && m_src[m_pos] == q) ++m_pos;
+            } else {
+                size_t litStart = m_pos;
+                while (m_pos < m_src.size() &&
+                       (std::isalnum(static_cast<unsigned char>(m_src[m_pos])) || m_src[m_pos] == '_' || m_src[m_pos] == '-')) {
+                    ++m_pos;
+                }
+                rhs = m_src.substr(litStart, m_pos - litStart);
+            }
+            auto sIt = m_strs.find(ident);
+            std::string lhs = (sIt != m_strs.end()) ? sIt->second : "";
+            return isEq ? (lhs == rhs) : (lhs != rhs);
+        }
         auto bIt = m_bools.find(ident);
         if (bIt != m_bools.end()) {
             return bIt->second;
@@ -180,17 +205,23 @@ private:
         if (nIt != m_nums.end()) {
             return std::abs(nIt->second) > 1e-12;
         }
+        auto sIt = m_strs.find(ident);
+        if (sIt != m_strs.end()) {
+            return !sIt->second.empty();
+        }
         return false;
     }
 
     const std::string& m_src;
     const std::map<std::string, bool>& m_bools;
     const std::map<std::string, double>& m_nums;
+    const std::map<std::string, std::string>& m_strs;
     size_t m_pos = 0;
 };
 
 RcAstroLicense parseLicenseObject(const QJsonObject& obj) {
     RcAstroLicense lic;
+    lic.present = true;
     lic.status = obj.value("status").toString("required").toStdString();
     lic.valid = obj.value("valid").toBool(false);
     lic.message = obj.value("message").toString().toStdString();
@@ -241,9 +272,10 @@ bool parseBoolString(const std::string& s, bool fallback) {
 
 bool RcAstroClient::evaluateCondition(const std::string& expr,
                                       const std::map<std::string, bool>& boolValues,
-                                      const std::map<std::string, double>& numValues) {
+                                      const std::map<std::string, double>& numValues,
+                                      const std::map<std::string, std::string>& strValues) {
     if (expr.empty()) return true;
-    ConditionParser parser(expr, boolValues, numValues);
+    ConditionParser parser(expr, boolValues, numValues, strValues);
     return parser.parse();
 }
 
@@ -483,7 +515,11 @@ bool RcAstroClient::queryProducts(RcAstroProductsDoc& outDoc,
         return false;
     }
 
-    return parseProductsDocument(stdoutData, outDoc, errorOut);
+    if (!parseProductsDocument(stdoutData, outDoc, errorOut)) {
+        return false;
+    }
+    outDoc.binaryPath = bin;
+    return true;
 }
 
 bool RcAstroClient::queryProductSchema(const std::string& productKey,
@@ -526,7 +562,11 @@ bool RcAstroClient::queryProductSchema(const std::string& productKey,
         return false;
     }
 
-    return parseProductSchemaDocument(stdoutData, outSchema, errorOut);
+    if (!parseProductSchemaDocument(stdoutData, outSchema, errorOut)) {
+        return false;
+    }
+    outSchema.binaryPath = bin;
+    return true;
 }
 
 bool RcAstroClient::runLicenseCommand(const QStringList& licenseArgs,
@@ -645,9 +685,14 @@ QStringList RcAstroClient::buildRunArguments(const RcAstroProductSchema& schema,
         args << "--host" << QString::fromStdString(hostIdentifier());
     }
 
-    // Compute device
+    // Compute device (only emit when schema advertises devices or user explicitly set device)
     auto devIt = config.find("device");
-    std::string device = (devIt != config.end()) ? devIt->second : Preferences::instance().getRcAstroDevice();
+    std::string device;
+    if (devIt != config.end()) {
+        device = devIt->second;
+    } else if (!schema.devices.empty()) {
+        device = Preferences::instance().getRcAstroDevice();
+    }
     if (!device.empty() && device != "auto") {
         args << "--device" << QString::fromStdString(device);
     }
@@ -716,8 +761,8 @@ QStringList RcAstroClient::buildRunArguments(const RcAstroProductSchema& schema,
     for (const auto& p : schema.parameters) {
         if (p.guiOnly || p.flag.empty()) continue;
         if (pinnedParams.count(p.name) > 0) continue;
-        if (!p.visibleIf.empty() && !evaluateCondition(p.visibleIf, boolVals, numVals)) continue;
-        if (!p.disabledIf.empty() && evaluateCondition(p.disabledIf, boolVals, numVals)) continue;
+        if (!p.visibleIf.empty() && !evaluateCondition(p.visibleIf, boolVals, numVals, strVals)) continue;
+        if (!p.disabledIf.empty() && evaluateCondition(p.disabledIf, boolVals, numVals, strVals)) continue;
 
         if (p.type == "bool") {
             bool v = boolVals[p.name];

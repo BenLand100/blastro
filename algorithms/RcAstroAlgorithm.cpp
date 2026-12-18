@@ -17,7 +17,7 @@
  */
 
 #include "algorithms/RcAstroAlgorithm.h"
-#include "algorithms/ImageOperations.h"
+#include "algorithms/ExternalCliUtils.h"
 #include "algorithms/RcAstroClient.h"
 #include "core/GrayscaleImage.h"
 #include "core/Logger.h"
@@ -37,65 +37,12 @@
 
 namespace blastro {
 
-namespace {
-
-std::string normalizedRowOrder(const ImageMetadata& meta) {
-    auto it = meta.fitsKeywords.find("ROWORDER");
-    if (it != meta.fitsKeywords.end()) {
-        std::string val = it->second;
-        std::transform(val.begin(), val.end(), val.begin(), [](unsigned char c) {
-            return static_cast<char>(std::toupper(c));
-        });
-        if (val == "TOP-DOWN") return "TOP-DOWN";
-    }
-    return "BOTTOM-UP";
-}
-
-ImageMetadata& metadataOf(ImageVariant& img) {
-    if (std::holds_alternative<GrayscaleImagePtr>(img)) {
-        return std::get<GrayscaleImagePtr>(img)->metadata();
-    }
-    return std::get<RGBImagePtr>(img)->metadata();
-}
-
-void mergeResultMetadata(ImageVariant& result,
-                         const ImageMetadata& origMeta,
-                         const std::string& inputRowOrder) {
-    ImageMetadata& resMeta = metadataOf(result);
-    std::string outRowOrder = normalizedRowOrder(resMeta);
-    if (outRowOrder != inputRowOrder) {
-        ImageOperations::flipVertical(result);
-    }
-
-    // Preserve original BLastro metadata (WCS, operationHistory, keywords) while appending new FITS HISTORY cards
-    std::vector<std::string> extraHistory = resMeta.fitsHistory;
-    resMeta = origMeta;
-    for (const auto& h : extraHistory) {
-        if (std::find(resMeta.fitsHistory.begin(), resMeta.fitsHistory.end(), h) == resMeta.fitsHistory.end()) {
-            resMeta.fitsHistory.push_back(h);
-        }
-    }
-}
-
-std::string uniqueWorkspaceName(const WorkspaceRegistry& ws, const std::string& base) {
-    if (!ws.contains(base)) return base;
-    int suffix = 1;
-    std::string candidate = base + "_" + std::to_string(suffix);
-    while (ws.contains(candidate)) {
-        ++suffix;
-        candidate = base + "_" + std::to_string(suffix);
-    }
-    return candidate;
-}
-
-} // namespace
-
 void RcAstroAlgorithm::execute(WorkspaceRegistry& workspace,
                                const std::map<std::string, std::string>& config,
                                ProgressCallback progress) {
     std::string productKey = config.count("product") ? config.at("product") : "";
     if (productKey.empty()) {
-        throw std::runtime_error("RcAstroAlgorithm requires a 'product' key (e.g. bxt, sxt, nxt).");
+        throw std::runtime_error("CLI plugin algorithm requires a 'product' key (e.g. bxt, sxt, nxt).");
     }
 
     std::string inputName = config.count("input_name")
@@ -124,10 +71,15 @@ void RcAstroAlgorithm::execute(WorkspaceRegistry& workspace,
         throw std::runtime_error("RC-Astro CLI tools operate on single Grayscale or RGB images (not batches).");
     }
 
-    std::string binaryPath = RcAstroClient::resolveBinaryPath();
+    std::string pluginBinaryOverride = config.count("plugin_binary")
+                                           ? config.at("plugin_binary")
+                                           : (config.count("binary") ? config.at("binary") : "");
+    std::string binaryPath = RcAstroClient::resolveBinaryPath(pluginBinaryOverride);
     if (binaryPath.empty()) {
         throw std::runtime_error(
-            "rc-astro CLI binary not found. Install rc-astro on PATH or configure its path in Preferences.");
+            pluginBinaryOverride.empty()
+                ? "rc-astro CLI binary not found. Install rc-astro on PATH or configure its path in Preferences."
+                : ("CLI plugin binary not found or not executable: " + pluginBinaryOverride));
     }
 
     RcAstroProductSchema schema;
@@ -142,21 +94,12 @@ void RcAstroAlgorithm::execute(WorkspaceRegistry& workspace,
                             QString::fromStdString(schema.key),
                             QString::fromStdString(inputName)));
 
-    // Create temporary working directory inside configured TemporaryFolder
-    QString tempBase = QString::fromStdString(Preferences::instance().getTemporaryFolder());
-    if (tempBase.isEmpty() || !QDir(tempBase).exists()) {
-        tempBase = QDir::tempPath();
-    }
-    QTemporaryDir tempDir(QDir(tempBase).filePath("blastro_rcastro_XXXXXX"));
-    if (!tempDir.isValid()) {
-        throw std::runtime_error("Failed to create temporary directory for RC-Astro CLI.");
-    }
+    auto tempDir = external_cli::createExternalTempDir("blastro_cliplugin");
+    std::string inputPath = QDir(tempDir->path()).filePath("input.fits").toStdString();
+    std::string outputPath = QDir(tempDir->path()).filePath("output.fits").toStdString();
 
-    std::string inputPath = QDir(tempDir.path()).filePath("input.fits").toStdString();
-    std::string outputPath = QDir(tempDir.path()).filePath("output.fits").toStdString();
-
-    const ImageMetadata origMeta = metadataOf(inputImg);
-    const std::string inputRowOrder = normalizedRowOrder(origMeta);
+    const ImageMetadata origMeta = external_cli::metadataOf(inputImg);
+    const std::string inputRowOrder = external_cli::normalizedRowOrder(origMeta);
 
     FitsIO fitsIo;
     if (!fitsIo.writeImage(inputPath, inputImg)) {
@@ -300,7 +243,7 @@ void RcAstroAlgorithm::execute(WorkspaceRegistry& workspace,
     }
 
     ImageVariant primaryResult = fitsIo.readImage(primaryFile);
-    mergeResultMetadata(primaryResult, origMeta, inputRowOrder);
+    external_cli::mergeResultMetadata(primaryResult, origMeta, inputRowOrder);
 
     if (std::holds_alternative<GrayscaleImagePtr>(primaryResult)) {
         workspace.registerElement(outputName, std::get<GrayscaleImagePtr>(primaryResult));
@@ -317,7 +260,7 @@ void RcAstroAlgorithm::execute(WorkspaceRegistry& workspace,
         if (extraPath == primaryFile) continue;
 
         ImageVariant extraImg = fitsIo.readImage(extraPath);
-        mergeResultMetadata(extraImg, origMeta, inputRowOrder);
+        external_cli::mergeResultMetadata(extraImg, origMeta, inputRowOrder);
 
         QString baseName = extraInfo.completeBaseName();
         QString suffix = "extra";
@@ -326,7 +269,7 @@ void RcAstroAlgorithm::execute(WorkspaceRegistry& workspace,
         } else if (!baseName.isEmpty() && baseName != "output") {
             suffix = baseName;
         }
-        std::string extraWsName = uniqueWorkspaceName(workspace, outputName + "_" + suffix.toStdString());
+        std::string extraWsName = external_cli::uniqueWorkspaceName(workspace, outputName + "_" + suffix.toStdString());
         if (std::holds_alternative<GrayscaleImagePtr>(extraImg)) {
             workspace.registerElement(extraWsName, std::get<GrayscaleImagePtr>(extraImg));
         } else {

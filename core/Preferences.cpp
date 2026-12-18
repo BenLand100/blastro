@@ -21,6 +21,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QStandardPaths>
+#include <set>
 #include <thread>
 
 namespace blastro {
@@ -54,6 +55,11 @@ Preferences::Preferences() {
     m_solveFieldBinaryPath = "/usr/bin/solve-field";
     m_rcAstroBinaryPath = "";
     m_rcAstroDevice = "auto";
+    m_cliPluginFolder = QDir(configDir).filePath("cli_plugins").toStdString();
+    m_cliPluginBinaries.clear();
+    m_starNetBinaryPath = "";
+    m_graXpertBinaryPath = "";
+    m_graXpertUseGpu = true;
     m_histogramLineWidth = 1.5f;
 
     m_apassPrimaryUrl = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
@@ -260,6 +266,196 @@ std::string Preferences::resolveRcAstroBinaryPath() const {
     return "";
 }
 
+std::string Preferences::getCliPluginFolder() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_cliPluginFolder;
+}
+
+void Preferences::setCliPluginFolder(const std::string& path) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_cliPluginFolder = path;
+}
+
+std::vector<std::string> Preferences::getCliPluginBinaries() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_cliPluginBinaries;
+}
+
+void Preferences::setCliPluginBinaries(const std::vector<std::string>& paths) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_cliPluginBinaries = paths;
+}
+
+std::vector<std::string> Preferences::resolveAllCliPluginBinaries() const {
+    std::vector<std::string> result;
+    std::set<std::string> seenCanonical;
+
+    auto addIfExecutable = [&](const QString& rawPath) {
+        QString trimmed = rawPath.trimmed();
+        if (trimmed.isEmpty()) return;
+        QString resolved;
+        QFileInfo fi(trimmed);
+        if (fi.exists() && fi.isFile() && fi.isExecutable()) {
+            resolved = fi.absoluteFilePath();
+        } else {
+            QString found = QStandardPaths::findExecutable(trimmed);
+            if (!found.isEmpty()) {
+                resolved = found;
+            }
+        }
+        if (resolved.isEmpty()) return;
+        QFileInfo rfi(resolved);
+        QString canon = rfi.canonicalFilePath();
+        if (canon.isEmpty()) canon = rfi.absoluteFilePath();
+        std::string canonStr = canon.toStdString();
+        if (seenCanonical.insert(canonStr).second) {
+            result.push_back(resolved.toStdString());
+        }
+    };
+
+    // 1. RC-Astro CLI (if configured or on PATH)
+    std::string rcBin = resolveRcAstroBinaryPath();
+    if (!rcBin.empty()) {
+        addIfExecutable(QString::fromStdString(rcBin));
+    }
+
+    // 2. Explicitly configured CLI plugin binaries
+    for (const auto& entry : getCliPluginBinaries()) {
+        addIfExecutable(QString::fromStdString(entry));
+    }
+
+    // 3. Auto-discovered executables in CliPluginFolder (direct children + 1-level subdirs)
+    std::string folder = getCliPluginFolder();
+    if (!folder.empty()) {
+        QDir dir(QString::fromStdString(folder));
+        if (dir.exists()) {
+            const QFileInfoList entries = dir.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+            for (const QFileInfo& info : entries) {
+                if (info.isFile() && info.isExecutable()) {
+                    addIfExecutable(info.absoluteFilePath());
+                } else if (info.isDir() && info.fileName() != "rsc") {
+                    QDir subDir(info.absoluteFilePath());
+                    const QFileInfoList subEntries = subDir.entryInfoList(QDir::Files, QDir::Name);
+                    for (const QFileInfo& subInfo : subEntries) {
+                        if (subInfo.isFile() && subInfo.isExecutable()) {
+                            addIfExecutable(subInfo.absoluteFilePath());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return result;
+}
+
+std::string Preferences::getStarNetBinaryPath() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_starNetBinaryPath;
+}
+
+void Preferences::setStarNetBinaryPath(const std::string& path) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_starNetBinaryPath = path;
+}
+
+std::string Preferences::resolveStarNetBinaryPath() const {
+    std::string configured = getStarNetBinaryPath();
+    QString qConfigured = QString::fromStdString(configured).trimmed();
+    if (!qConfigured.isEmpty()) {
+        QFileInfo fi(qConfigured);
+        if (fi.exists() && fi.isFile() && fi.isExecutable()) {
+            return fi.absoluteFilePath().toStdString();
+        }
+        QString found = QStandardPaths::findExecutable(qConfigured);
+        if (!found.isEmpty()) {
+            return found.toStdString();
+        }
+        return "";
+    }
+    for (const char* candidate : {"starnet2", "starnet++", "starnetcli"}) {
+        QString found = QStandardPaths::findExecutable(candidate);
+        if (!found.isEmpty()) {
+            return found.toStdString();
+        }
+    }
+    return "";
+}
+
+std::string Preferences::getGraXpertBinaryPath() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_graXpertBinaryPath;
+}
+
+void Preferences::setGraXpertBinaryPath(const std::string& path) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_graXpertBinaryPath = path;
+}
+
+bool Preferences::getGraXpertUseGpu() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_graXpertUseGpu;
+}
+
+void Preferences::setGraXpertUseGpu(bool useGpu) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_graXpertUseGpu = useGpu;
+}
+
+std::string Preferences::resolveGraXpertBinaryPath() const {
+    auto resolveBundleOrExec = [](const QString& raw) -> QString {
+        QString trimmed = raw.trimmed();
+        if (trimmed.isEmpty()) return {};
+        QFileInfo fi(trimmed);
+        // Resolve macOS .app bundle directory to Contents/MacOS/GraXpert
+        if (fi.exists() && fi.isDir() && trimmed.endsWith(".app", Qt::CaseInsensitive)) {
+            QString inner = QDir(fi.absoluteFilePath()).filePath("Contents/MacOS/GraXpert");
+            QFileInfo innerFi(inner);
+            if (innerFi.exists() && innerFi.isFile() && innerFi.isExecutable()) {
+                return innerFi.absoluteFilePath();
+            }
+        }
+        if (fi.exists() && fi.isFile() && fi.isExecutable()) {
+            return fi.absoluteFilePath();
+        }
+        return QStandardPaths::findExecutable(trimmed);
+    };
+
+    std::string configured = getGraXpertBinaryPath();
+    if (!configured.empty()) {
+        QString found = resolveBundleOrExec(QString::fromStdString(configured));
+        return found.toStdString();
+    }
+
+    for (const char* candidate : {"graxpert", "GraXpert", "GraXpert-linux", "GraXpert-win64.exe"}) {
+        QString found = QStandardPaths::findExecutable(candidate);
+        if (!found.isEmpty()) {
+            return found.toStdString();
+        }
+    }
+
+    // Platform-standard installation paths
+    QStringList fallbacks = {
+        "/Applications/GraXpert.app/Contents/MacOS/GraXpert",
+        "/opt/homebrew/bin/graxpert",
+        "/usr/local/bin/graxpert",
+        "/usr/bin/graxpert",
+        "C:/Program Files/GraXpert/GraXpert.exe",
+        "C:/Program Files/GraXpert/GraXpert-win64.exe"
+    };
+    QString localAppData = qEnvironmentVariable("LOCALAPPDATA");
+    if (!localAppData.isEmpty()) {
+        fallbacks.prepend(QDir(localAppData).filePath("Programs/GraXpert/GraXpert.exe"));
+    }
+    for (const QString& path : fallbacks) {
+        QString found = resolveBundleOrExec(path);
+        if (!found.isEmpty()) {
+            return found.toStdString();
+        }
+    }
+    return "";
+}
+
 float Preferences::getHistogramLineWidth() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_histogramLineWidth;
@@ -378,6 +574,16 @@ void Preferences::load() {
     m_rcAstroBinaryPath = settings.value("Preferences/RcAstroBinaryPath", QString::fromStdString(m_rcAstroBinaryPath)).toString().toStdString();
     m_rcAstroDevice = settings.value("Preferences/RcAstroDevice", QString::fromStdString(m_rcAstroDevice)).toString().toStdString();
     if (m_rcAstroDevice.empty()) m_rcAstroDevice = "auto";
+    m_cliPluginFolder = settings.value("Preferences/CliPluginFolder", QString::fromStdString(m_cliPluginFolder)).toString().toStdString();
+    QVariantList cliBins = settings.value("Preferences/CliPluginBinaries").toList();
+    m_cliPluginBinaries.clear();
+    for (const QVariant& v : cliBins) {
+        std::string s = v.toString().trimmed().toStdString();
+        if (!s.empty()) m_cliPluginBinaries.push_back(s);
+    }
+    m_starNetBinaryPath = settings.value("Preferences/StarNetBinaryPath", QString::fromStdString(m_starNetBinaryPath)).toString().toStdString();
+    m_graXpertBinaryPath = settings.value("Preferences/GraXpertBinaryPath", QString::fromStdString(m_graXpertBinaryPath)).toString().toStdString();
+    m_graXpertUseGpu = settings.value("Preferences/GraXpertUseGpu", m_graXpertUseGpu).toBool();
 
     m_apassPrimaryUrl = settings.value("Preferences/ApassPrimaryUrl", QString::fromStdString(m_apassPrimaryUrl)).toString().toStdString();
     m_apassBackupUrl = settings.value("Preferences/ApassBackupUrl", QString::fromStdString(m_apassBackupUrl)).toString().toStdString();
@@ -421,6 +627,15 @@ void Preferences::save() {
     settings.setValue("astrometry/solve_field_binary", QString::fromStdString(m_solveFieldBinaryPath));
     settings.setValue("Preferences/RcAstroBinaryPath", QString::fromStdString(m_rcAstroBinaryPath));
     settings.setValue("Preferences/RcAstroDevice", QString::fromStdString(m_rcAstroDevice));
+    settings.setValue("Preferences/CliPluginFolder", QString::fromStdString(m_cliPluginFolder));
+    QVariantList cliBinsList;
+    for (const auto& b : m_cliPluginBinaries) {
+        cliBinsList.append(QString::fromStdString(b));
+    }
+    settings.setValue("Preferences/CliPluginBinaries", cliBinsList);
+    settings.setValue("Preferences/StarNetBinaryPath", QString::fromStdString(m_starNetBinaryPath));
+    settings.setValue("Preferences/GraXpertBinaryPath", QString::fromStdString(m_graXpertBinaryPath));
+    settings.setValue("Preferences/GraXpertUseGpu", m_graXpertUseGpu);
 
     settings.setValue("Preferences/ApassPrimaryUrl", QString::fromStdString(m_apassPrimaryUrl));
     settings.setValue("Preferences/ApassBackupUrl", QString::fromStdString(m_apassBackupUrl));

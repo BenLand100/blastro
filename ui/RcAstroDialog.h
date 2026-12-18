@@ -41,14 +41,17 @@ class RcAstroDialog : public AlgorithmDialog {
 public:
     RcAstroDialog(const RcAstroProductSchema& schema,
                   WorkspaceRegistry& workspace,
-                  QWidget* parent = nullptr);
+                  QWidget* parent = nullptr,
+                  const std::string& algorithmOverride = "");
     ~RcAstroDialog() override = default;
 
     const RcAstroProductSchema& productSchema() const { return m_schema; }
     std::string productKey() const { return m_schema.key; }
 
     std::map<std::string, std::string> getConfig() const override;
-    std::string algorithmName() const override { return "RcAstro_" + m_schema.key; }
+    std::string algorithmName() const override {
+        return m_algorithmOverride.empty() ? ("RcAstro_" + m_schema.key) : m_algorithmOverride;
+    }
     QJsonObject serializeState() const override;
     void restoreState(const QJsonObject& obj) override;
     void refreshWorkspaceElements() override;
@@ -91,7 +94,8 @@ private:
     void updateConditionalStates();
     void updateLicenseBanner();
     void collectCurrentValues(std::map<std::string, bool>& boolVals,
-                              std::map<std::string, double>& numVals) const;
+                              std::map<std::string, double>& numVals,
+                              std::map<std::string, std::string>& strVals) const;
     void applyParameterValue(const std::string& paramName, double numVal, bool boolVal, const std::string& strVal);
     std::string activeModeName() const;
 
@@ -99,6 +103,7 @@ private:
     static double sliderToValue(int pos, const RcAstroParameter& p);
 
     RcAstroProductSchema m_schema;
+    std::string m_algorithmOverride;
     bool m_updatingControls = false;
 
     // License banner

@@ -106,6 +106,73 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     rcStatusLabel->setStyleSheet(detectedRc.empty() ? "color: #d4a056; font-size: 10px;" : "color: #7ec87e; font-size: 10px;");
     rcAstroForm->addRow("", rcStatusLabel);
 
+    m_cliPluginFolderEdit = new QLineEdit(this);
+    m_cliPluginFolderEdit->setToolTip("Directory auto-scanned for executable CLI plugins implementing the BLastro/RC-Astro JSON schema protocol.");
+    QPushButton* btnBrowseCliFolder = new QPushButton("Browse", this);
+    connect(btnBrowseCliFolder, &QPushButton::clicked, this, &PreferencesWindow::onBrowseCliPluginFolder);
+    QHBoxLayout* layoutCliFolder = new QHBoxLayout();
+    layoutCliFolder->addWidget(m_cliPluginFolderEdit, 1);
+    layoutCliFolder->addWidget(btnBrowseCliFolder);
+    rcAstroForm->addRow("CLI Plugins Folder:", layoutCliFolder);
+
+    m_cliPluginBinsList = new QListWidget(this);
+    m_cliPluginBinsList->setMaximumHeight(80);
+    m_cliPluginBinsList->setToolTip("Additional schema-driven CLI plugin executables (in addition to rc-astro and the CLI Plugins Folder).");
+    QPushButton* btnAddCliBin = new QPushButton("Add Binary...", this);
+    QPushButton* btnRemoveCliBin = new QPushButton("Remove", this);
+    connect(btnAddCliBin, &QPushButton::clicked, this, &PreferencesWindow::onAddCliPluginBinary);
+    connect(btnRemoveCliBin, &QPushButton::clicked, this, &PreferencesWindow::onRemoveCliPluginBinary);
+    QVBoxLayout* cliBinBtnCol = new QVBoxLayout();
+    cliBinBtnCol->addWidget(btnAddCliBin);
+    cliBinBtnCol->addWidget(btnRemoveCliBin);
+    cliBinBtnCol->addStretch(1);
+    QHBoxLayout* cliBinRow = new QHBoxLayout();
+    cliBinRow->addWidget(m_cliPluginBinsList, 1);
+    cliBinRow->addLayout(cliBinBtnCol);
+    rcAstroForm->addRow("Extra CLI Plugins:", cliBinRow);
+
+    // Optional external AI tools: StarNet & GraXpert
+    m_starNetPathEdit = new QLineEdit(this);
+    m_starNetPathEdit->setPlaceholderText("Auto-detect 'starnet2' / 'starnet++' on PATH (leave blank for default)");
+    m_starNetPathEdit->setToolTip("Path to StarNet2 (starnet2) or legacy StarNet++ (starnet++) CLI binary.");
+    QPushButton* btnBrowseStarNet = new QPushButton("Browse", this);
+    connect(btnBrowseStarNet, &QPushButton::clicked, this, &PreferencesWindow::onBrowseStarNet);
+    QHBoxLayout* layoutStarNet = new QHBoxLayout();
+    layoutStarNet->addWidget(m_starNetPathEdit, 1);
+    layoutStarNet->addWidget(btnBrowseStarNet);
+    rcAstroForm->addRow("StarNet CLI Binary:", layoutStarNet);
+
+    std::string detectedStarNet = Preferences::instance().resolveStarNetBinaryPath();
+    QLabel* starNetStatusLabel = new QLabel(
+        detectedStarNet.empty()
+            ? "Status: StarNet not found on PATH or configured path."
+            : QString("Status: Detected at %1").arg(QString::fromStdString(detectedStarNet)),
+        this);
+    starNetStatusLabel->setStyleSheet(detectedStarNet.empty() ? "color: #d4a056; font-size: 10px;" : "color: #7ec87e; font-size: 10px;");
+    rcAstroForm->addRow("", starNetStatusLabel);
+
+    m_graXpertPathEdit = new QLineEdit(this);
+    m_graXpertPathEdit->setPlaceholderText("Auto-detect GraXpert on PATH or standard install folder");
+    m_graXpertPathEdit->setToolTip("Path to GraXpert executable (or GraXpert.app on macOS).");
+    QPushButton* btnBrowseGraXpert = new QPushButton("Browse", this);
+    connect(btnBrowseGraXpert, &QPushButton::clicked, this, &PreferencesWindow::onBrowseGraXpert);
+    QHBoxLayout* layoutGraXpert = new QHBoxLayout();
+    layoutGraXpert->addWidget(m_graXpertPathEdit, 1);
+    layoutGraXpert->addWidget(btnBrowseGraXpert);
+    rcAstroForm->addRow("GraXpert Binary:", layoutGraXpert);
+
+    m_graXpertGpuChk = new QCheckBox("Enable GPU acceleration by default for GraXpert", this);
+    rcAstroForm->addRow("", m_graXpertGpuChk);
+
+    std::string detectedGx = Preferences::instance().resolveGraXpertBinaryPath();
+    QLabel* gxStatusLabel = new QLabel(
+        detectedGx.empty()
+            ? "Status: GraXpert not found on PATH or standard install folders."
+            : QString("Status: Detected at %1").arg(QString::fromStdString(detectedGx)),
+        this);
+    gxStatusLabel->setStyleSheet(detectedGx.empty() ? "color: #d4a056; font-size: 10px;" : "color: #7ec87e; font-size: 10px;");
+    rcAstroForm->addRow("", gxStatusLabel);
+
     generalLayout->addWidget(rcAstroGroup);
 
     // Group 2: Path Configurations
@@ -373,6 +440,14 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     m_solveFieldPathEdit->setText(QString::fromStdString(prefs.getSolveFieldBinaryPath()));
     m_rcAstroPathEdit->setText(QString::fromStdString(prefs.getRcAstroBinaryPath()));
     m_rcAstroDeviceEdit->setText(QString::fromStdString(prefs.getRcAstroDevice()));
+    m_cliPluginFolderEdit->setText(QString::fromStdString(prefs.getCliPluginFolder()));
+    m_cliPluginBinsList->clear();
+    for (const auto& bin : prefs.getCliPluginBinaries()) {
+        m_cliPluginBinsList->addItem(QString::fromStdString(bin));
+    }
+    m_starNetPathEdit->setText(QString::fromStdString(prefs.getStarNetBinaryPath()));
+    m_graXpertPathEdit->setText(QString::fromStdString(prefs.getGraXpertBinaryPath()));
+    m_graXpertGpuChk->setChecked(prefs.getGraXpertUseGpu());
     m_threadSpin->setValue(prefs.getThreadCount());
     m_ramSpin->setValue(prefs.getMaxRamUsage());
     m_histLineWidthSpin->setValue(prefs.getHistogramLineWidth());
@@ -443,6 +518,43 @@ void PreferencesWindow::onBrowseRcAstro() {
     QString path = QFileDialog::getOpenFileName(this, "Select rc-astro CLI Binary", startDir);
     if (!path.isEmpty()) {
         m_rcAstroPathEdit->setText(path);
+    }
+}
+
+void PreferencesWindow::onBrowseCliPluginFolder() {
+    QString dir = QFileDialog::getExistingDirectory(this, "Select CLI Plugins Folder", m_cliPluginFolderEdit->text());
+    if (!dir.isEmpty()) {
+        m_cliPluginFolderEdit->setText(dir);
+    }
+}
+
+void PreferencesWindow::onAddCliPluginBinary() {
+    QString path = QFileDialog::getOpenFileName(this, "Select CLI Plugin Executable", m_cliPluginFolderEdit->text());
+    if (path.isEmpty()) return;
+    for (int i = 0; i < m_cliPluginBinsList->count(); ++i) {
+        if (m_cliPluginBinsList->item(i)->text() == path) return;
+    }
+    m_cliPluginBinsList->addItem(path);
+}
+
+void PreferencesWindow::onRemoveCliPluginBinary() {
+    QListWidgetItem* item = m_cliPluginBinsList->currentItem();
+    if (item) {
+        delete m_cliPluginBinsList->takeItem(m_cliPluginBinsList->row(item));
+    }
+}
+
+void PreferencesWindow::onBrowseStarNet() {
+    QString path = QFileDialog::getOpenFileName(this, "Select StarNet CLI Binary (starnet2 / starnet++)", m_starNetPathEdit->text());
+    if (!path.isEmpty()) {
+        m_starNetPathEdit->setText(path);
+    }
+}
+
+void PreferencesWindow::onBrowseGraXpert() {
+    QString path = QFileDialog::getOpenFileName(this, "Select GraXpert Executable", m_graXpertPathEdit->text());
+    if (!path.isEmpty()) {
+        m_graXpertPathEdit->setText(path);
     }
 }
 
@@ -530,6 +642,16 @@ void PreferencesWindow::onSaveClicked() {
     prefs.setRcAstroBinaryPath(m_rcAstroPathEdit->text().trimmed().toStdString());
     QString rcDev = m_rcAstroDeviceEdit->text().trimmed();
     prefs.setRcAstroDevice(rcDev.isEmpty() ? "auto" : rcDev.toStdString());
+    prefs.setCliPluginFolder(m_cliPluginFolderEdit->text().trimmed().toStdString());
+    std::vector<std::string> cliBins;
+    for (int i = 0; i < m_cliPluginBinsList->count(); ++i) {
+        std::string b = m_cliPluginBinsList->item(i)->text().trimmed().toStdString();
+        if (!b.empty()) cliBins.push_back(b);
+    }
+    prefs.setCliPluginBinaries(cliBins);
+    prefs.setStarNetBinaryPath(m_starNetPathEdit->text().trimmed().toStdString());
+    prefs.setGraXpertBinaryPath(m_graXpertPathEdit->text().trimmed().toStdString());
+    prefs.setGraXpertUseGpu(m_graXpertGpuChk->isChecked());
     prefs.setThreadCount(m_threadSpin->value());
     prefs.setMaxRamUsage(m_ramSpin->value());
     prefs.setHistogramLineWidth(m_histLineWidthSpin->value());

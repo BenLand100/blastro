@@ -48,13 +48,15 @@ QString tooltipFor(const std::string& html, const std::string& plain, const std:
 
 RcAstroDialog::RcAstroDialog(const RcAstroProductSchema& schema,
                              WorkspaceRegistry& workspace,
-                             QWidget* parent)
+                             QWidget* parent,
+                             const std::string& algorithmOverride)
     : AlgorithmDialog(workspace, parent),
-      m_schema(schema) {
+      m_schema(schema),
+      m_algorithmOverride(algorithmOverride) {
     setWindowTitle(QString::fromStdString(m_schema.displayName));
     m_outputPattern = QString("{input}_%1").arg(QString::fromStdString(m_schema.key));
 
-    std::string binPath = RcAstroClient::resolveBinaryPath();
+    std::string binPath = m_schema.binaryPath.empty() ? RcAstroClient::resolveBinaryPath() : m_schema.binaryPath;
     QString iconPath = RcAstroClient::resolveProductIconPath(binPath, m_schema.key);
     if (!iconPath.isEmpty()) {
         setWindowIcon(QIcon(iconPath));
@@ -209,60 +211,60 @@ void RcAstroDialog::buildUi() {
         m_groupWidgets.push_back(GroupWidgets{grp, box});
     }
 
-    // Execution options group (Compute Device & optional ML Version)
-    QGroupBox* execGroup = new QGroupBox("Execution", this);
-    QFormLayout* execForm = new QFormLayout(execGroup);
-    execForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    execForm->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
-    execForm->setSpacing(6);
+    // Execution options group (only shown when plugin declares compute devices or multiple ML versions)
+    const bool showDevicePicker = !m_schema.devices.empty();
+    const bool showMlPicker = m_schema.mlVersions.size() > 1;
+    if (showDevicePicker || showMlPicker) {
+        QGroupBox* execGroup = new QGroupBox("Execution", this);
+        QFormLayout* execForm = new QFormLayout(execGroup);
+        execForm->setLabelAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        execForm->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+        execForm->setSpacing(6);
 
-    m_deviceCombo = new QComboBox(this);
-    m_deviceCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    if (!m_schema.devices.empty()) {
-        for (const auto& dev : m_schema.devices) {
-            QString label;
-            if (dev.kind == "auto") {
-                if (!dev.name.empty()) {
-                    label = QString("Auto (%1)").arg(QString::fromStdString(dev.name));
-                } else if (!dev.resolvedDevice.empty()) {
-                    label = QString("Auto (%1)").arg(QString::fromStdString(dev.resolvedDevice));
+        if (showDevicePicker) {
+            m_deviceCombo = new QComboBox(this);
+            m_deviceCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            for (const auto& dev : m_schema.devices) {
+                QString label;
+                if (dev.kind == "auto") {
+                    if (!dev.name.empty()) {
+                        label = QString("Auto (%1)").arg(QString::fromStdString(dev.name));
+                    } else if (!dev.resolvedDevice.empty()) {
+                        label = QString("Auto (%1)").arg(QString::fromStdString(dev.resolvedDevice));
+                    } else {
+                        label = "Auto";
+                    }
+                } else if (!dev.name.empty()) {
+                    label = QString("%1 — %2").arg(QString::fromStdString(dev.id), QString::fromStdString(dev.name));
                 } else {
-                    label = "Auto";
+                    label = QString::fromStdString(dev.id).toUpper();
                 }
-            } else if (!dev.name.empty()) {
-                label = QString("%1 — %2").arg(QString::fromStdString(dev.id), QString::fromStdString(dev.name));
-            } else {
-                label = QString::fromStdString(dev.id).toUpper();
+                m_deviceCombo->addItem(label, QString::fromStdString(dev.id));
             }
-            m_deviceCombo->addItem(label, QString::fromStdString(dev.id));
+
+            QString prefDev = QString::fromStdString(Preferences::instance().getRcAstroDevice());
+            int devIdx = m_deviceCombo->findData(prefDev);
+            if (devIdx >= 0) {
+                m_deviceCombo->setCurrentIndex(devIdx);
+            }
+            execForm->addRow("Compute Device:", m_deviceCombo);
         }
-    } else {
-        m_deviceCombo->addItem("Auto", "auto");
-        m_deviceCombo->addItem("GPU", "gpu");
-        m_deviceCombo->addItem("CPU", "cpu");
-    }
 
-    QString prefDev = QString::fromStdString(Preferences::instance().getRcAstroDevice());
-    int devIdx = m_deviceCombo->findData(prefDev);
-    if (devIdx >= 0) {
-        m_deviceCombo->setCurrentIndex(devIdx);
-    }
-    execForm->addRow("Compute Device:", m_deviceCombo);
-
-    if (m_schema.mlVersions.size() > 1) {
-        m_mlVersionCombo = new QComboBox(this);
-        m_mlVersionCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        m_mlVersionCombo->addItem(
-            QString("Latest (ML %1)").arg(RcAstroClient::formatMlVersion(m_schema.mlVersions.front())),
-            "");
-        for (double ver : m_schema.mlVersions) {
-            QString verStr = RcAstroClient::formatMlVersion(ver);
-            m_mlVersionCombo->addItem(QString("ML %1").arg(verStr), verStr);
+        if (showMlPicker) {
+            m_mlVersionCombo = new QComboBox(this);
+            m_mlVersionCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            m_mlVersionCombo->addItem(
+                QString("Latest (ML %1)").arg(RcAstroClient::formatMlVersion(m_schema.mlVersions.front())),
+                "");
+            for (double ver : m_schema.mlVersions) {
+                QString verStr = RcAstroClient::formatMlVersion(ver);
+                m_mlVersionCombo->addItem(QString("ML %1").arg(verStr), verStr);
+            }
+            execForm->addRow("ML Version:", m_mlVersionCombo);
         }
-        execForm->addRow("ML Version:", m_mlVersionCombo);
-    }
 
-    mainLayout->addWidget(execGroup);
+        mainLayout->addWidget(execGroup);
+    }
     mainLayout->addStretch(1);
 
     // Bottom buttons
@@ -271,9 +273,11 @@ void RcAstroDialog::buildUi() {
     connect(resetBtn, &QPushButton::clicked, this, &RcAstroDialog::onResetClicked);
     btnLayout->addWidget(resetBtn);
 
-    QPushButton* licenseBtn = new QPushButton("License...", this);
-    connect(licenseBtn, &QPushButton::clicked, this, &RcAstroDialog::onLicenseClicked);
-    btnLayout->addWidget(licenseBtn);
+    if (m_schema.license.present) {
+        QPushButton* licenseBtn = new QPushButton("License...", this);
+        connect(licenseBtn, &QPushButton::clicked, this, &RcAstroDialog::onLicenseClicked);
+        btnLayout->addWidget(licenseBtn);
+    }
 
     btnLayout->addStretch(1);
 
@@ -438,7 +442,8 @@ void RcAstroDialog::addParameterRow(QFormLayout* form, const RcAstroParameter& p
 }
 
 void RcAstroDialog::collectCurrentValues(std::map<std::string, bool>& boolVals,
-                                         std::map<std::string, double>& numVals) const {
+                                         std::map<std::string, double>& numVals,
+                                         std::map<std::string, std::string>& strVals) const {
     for (const auto& kv : m_paramWidgets) {
         const ParamWidgets& pw = kv.second;
         if (pw.def.type == "bool" && pw.checkBox) {
@@ -449,6 +454,8 @@ void RcAstroDialog::collectCurrentValues(std::map<std::string, bool>& boolVals,
             numVals[kv.first] = static_cast<double>(pw.intSpin->value());
         } else if (pw.def.type == "float" && pw.doubleSpin) {
             numVals[kv.first] = pw.doubleSpin->value();
+        } else if (pw.def.type == "enum" && pw.comboBox) {
+            strVals[kv.first] = pw.comboBox->currentData().toString().toStdString();
         }
     }
 }
@@ -503,14 +510,15 @@ void RcAstroDialog::updateConditionalStates() {
     // 2. Collect values after applying mode pins
     std::map<std::string, bool> boolVals;
     std::map<std::string, double> numVals;
-    collectCurrentValues(boolVals, numVals);
+    std::map<std::string, std::string> strVals;
+    collectCurrentValues(boolVals, numVals, strVals);
 
     // 3. Apply disabledIf and mode pinning enable/disable states
     for (auto& kv : m_paramWidgets) {
         ParamWidgets& pw = kv.second;
         bool isPinned = pinnedParams.count(kv.first) > 0;
         bool isDisabledByExpr = !pw.def.disabledIf.empty() &&
-                                RcAstroClient::evaluateCondition(pw.def.disabledIf, boolVals, numVals);
+                                RcAstroClient::evaluateCondition(pw.def.disabledIf, boolVals, numVals, strVals);
 
         if (!isPinned && isDisabledByExpr && pw.def.hasDisabledValue) {
             applyParameterValue(kv.first, pw.def.disabledNumber, pw.def.disabledBool, pw.def.disabledString);
@@ -519,6 +527,8 @@ void RcAstroDialog::updateConditionalStates() {
                 numVals[kv.first] = pw.def.disabledBool ? 1.0 : 0.0;
             } else if (pw.def.type == "int" || pw.def.type == "float") {
                 numVals[kv.first] = pw.def.disabledNumber;
+            } else if (pw.def.type == "enum") {
+                strVals[kv.first] = pw.def.disabledString;
             }
         }
 
@@ -531,7 +541,7 @@ void RcAstroDialog::updateConditionalStates() {
     for (auto& kv : m_paramWidgets) {
         ParamWidgets& pw = kv.second;
         bool visible = pw.def.visibleIf.empty() ||
-                       RcAstroClient::evaluateCondition(pw.def.visibleIf, boolVals, numVals);
+                       RcAstroClient::evaluateCondition(pw.def.visibleIf, boolVals, numVals, strVals);
         if (pw.labelWidget) pw.labelWidget->setVisible(visible);
         if (pw.fieldContainer) pw.fieldContainer->setVisible(visible);
     }
@@ -540,7 +550,7 @@ void RcAstroDialog::updateConditionalStates() {
     for (auto& gw : m_groupWidgets) {
         if (!gw.groupBox) continue;
         bool visible = gw.def.visibleIf.empty() ||
-                       RcAstroClient::evaluateCondition(gw.def.visibleIf, boolVals, numVals);
+                       RcAstroClient::evaluateCondition(gw.def.visibleIf, boolVals, numVals, strVals);
         gw.groupBox->setVisible(visible);
     }
 
@@ -549,6 +559,10 @@ void RcAstroDialog::updateConditionalStates() {
 
 void RcAstroDialog::updateLicenseBanner() {
     if (!m_licenseBanner || !m_licenseLabel) return;
+    if (!m_schema.license.present) {
+        m_licenseBanner->setVisible(false);
+        return;
+    }
     if (m_schema.license.valid) {
         if (m_schema.license.status == "trial" && !m_schema.license.message.empty()) {
             m_licenseBanner->setStyleSheet("QWidget { background-color: #2e2a1e; border: 1px solid #66582c; border-radius: 3px; }");
@@ -615,7 +629,12 @@ void RcAstroDialog::refreshWorkspaceElements() {
 
 std::map<std::string, std::string> RcAstroDialog::getConfig() const {
     std::map<std::string, std::string> cfg;
-    cfg["product"] = m_schema.key;
+    if (m_algorithmOverride.empty()) {
+        cfg["product"] = m_schema.key;
+        if (!m_schema.binaryPath.empty()) {
+            cfg["plugin_binary"] = m_schema.binaryPath;
+        }
+    }
 
     QString target = m_targetInputCombo ? m_targetInputCombo->currentText().trimmed() : "";
     cfg["input_name"] = target.toStdString();
@@ -748,7 +767,8 @@ void RcAstroDialog::onRunClicked() {
         QMessageBox::warning(this, windowTitle(), "Please select a target image first.");
         return;
     }
-    emit algorithmExecuted("RcAstro", getConfig());
+    std::string algo = m_algorithmOverride.empty() ? "RcAstro" : m_algorithmOverride;
+    emit algorithmExecuted(algo, getConfig());
 }
 
 void RcAstroDialog::onLicenseClicked() {
@@ -804,7 +824,7 @@ void RcAstroDialog::onLicenseClicked() {
     // Initial check (live online check per README-DEVS section 16)
     RcAstroLicenseReport initRep;
     std::string initErr;
-    if (RcAstroClient::runLicenseCommand({}, initRep, &initErr, "", m_schema.schemaVersion)) {
+    if (RcAstroClient::runLicenseCommand({}, initRep, &initErr, m_schema.binaryPath, m_schema.schemaVersion)) {
         renderReport(initRep, initErr);
     } else {
         // Offline fallback: show local status from schema
@@ -846,7 +866,7 @@ void RcAstroDialog::onLicenseClicked() {
 
     auto refreshSelfSchema = [&]() {
         RcAstroProductSchema updated;
-        if (RcAstroClient::queryProductSchema(m_schema.key, updated, nullptr, "", m_schema.schemaVersion)) {
+        if (RcAstroClient::queryProductSchema(m_schema.key, updated, nullptr, m_schema.binaryPath, m_schema.schemaVersion)) {
             m_schema.license = updated.license;
             updateLicenseBanner();
             emit licenseStatusChanged();
@@ -858,7 +878,7 @@ void RcAstroDialog::onLicenseClicked() {
         if (code.isEmpty()) return;
         RcAstroLicenseReport rep;
         std::string err;
-        RcAstroClient::runLicenseCommand({code}, rep, &err, "", m_schema.schemaVersion);
+        RcAstroClient::runLicenseCommand({code}, rep, &err, m_schema.binaryPath, m_schema.schemaVersion);
         renderReport(rep, err);
         codeEdit->clear();
         refreshSelfSchema();
@@ -867,7 +887,7 @@ void RcAstroDialog::onLicenseClicked() {
     connect(refreshBtn, &QPushButton::clicked, &dlg, [&]() {
         RcAstroLicenseReport rep;
         std::string err;
-        RcAstroClient::runLicenseCommand({}, rep, &err, "", m_schema.schemaVersion);
+        RcAstroClient::runLicenseCommand({}, rep, &err, m_schema.binaryPath, m_schema.schemaVersion);
         renderReport(rep, err);
         refreshSelfSchema();
     });
