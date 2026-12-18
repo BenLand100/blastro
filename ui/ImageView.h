@@ -66,6 +66,9 @@ public:
     
     // Display modes and stretching
     DisplayMode displayMode() const { return m_displayMode; }
+    bool hasActiveDisplayStretch() const { return m_displayMode != Normal; }
+    QString displayModeName() const;
+    ImageVariant renderCurrentStretch();
     void setDisplayMode(DisplayMode mode, bool cycle = false);
     void setAutoStretchLevel(int level);
     void setLocalHistLevel(int level);

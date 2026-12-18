@@ -23,7 +23,9 @@
 #include "pcl/PCLBridge.h"
 #include "core/Logger.h"
 #include "io/QtImageIO.h"
+#include "io/TiffIO.h"
 #include "io/FitsIO.h"
+#include "ui/ExportImageDialog.h"
 #include "io/XisfIO.h"
 #include "algorithms/PixelMathAlgorithm.h"
 #include "algorithms/StackingAlgorithm.h"
@@ -75,7 +77,7 @@
 namespace blastro {
 
 void MainWindow::onOpenImage() {
-    QString filter = "All Images (*.fits *.fit *.fts *.xisf *.png *.jpg *.jpeg *.tiff *.bmp);;FITS Files (*.fits *.fit *.fts);;XISF Files (*.xisf);;Standard Images (*.png *.jpg *.jpeg *.tiff *.bmp)";
+    QString filter = "All Images (*.fits *.fit *.fts *.fz *.xisf *.tif *.tiff *.png *.jpg *.jpeg *.bmp);;FITS Files (*.fits *.fit *.fts *.fz);;XISF Files (*.xisf);;TIFF Images (*.tif *.tiff);;Standard Images (*.png *.jpg *.jpeg *.bmp)";
     QStringList filepaths = QFileDialog::getOpenFileNames(this, "Open Images", "", filter);
     if (filepaths.isEmpty()) return;
 
@@ -187,47 +189,127 @@ void MainWindow::onSaveActiveImage() {
         return;
     }
 
-    QString filter = "FITS Files (*.fits *.fit);;XISF Files (*.xisf);;PNG Image (*.png);;JPEG Image (*.jpg *.jpeg);;All Files (*.*)";
+    // Native lossless BLastro format is 32-bit float FITS (with full headers, WCS, and BLASTR0_HISTORY)
+    QString filter = "FITS Files (*.fits *.fit *.fts);;All Files (*.*)";
     QString defaultPath = activeName;
-    if (!defaultPath.endsWith(".fits", Qt::CaseInsensitive) && 
+    if (!defaultPath.endsWith(".fits", Qt::CaseInsensitive) &&
         !defaultPath.endsWith(".fit", Qt::CaseInsensitive) &&
-        !defaultPath.endsWith(".xisf", Qt::CaseInsensitive) &&
-        !defaultPath.endsWith(".png", Qt::CaseInsensitive) &&
-        !defaultPath.endsWith(".jpg", Qt::CaseInsensitive) &&
-        !defaultPath.endsWith(".jpeg", Qt::CaseInsensitive)) {
-        defaultPath += ".fit";
+        !defaultPath.endsWith(".fts", Qt::CaseInsensitive)) {
+        defaultPath += ".fits";
     }
     QString selectedFilter;
-    QString filepath = QFileDialog::getSaveFileName(this, "Save Image As", defaultPath, filter, &selectedFilter);
+    QString filepath = QFileDialog::getSaveFileName(this, "Save Image (Native FITS)", defaultPath, filter, &selectedFilter);
     if (filepath.isEmpty()) return;
 
     QFileInfo info(filepath);
     QString ext = info.suffix().toLower();
-    if (ext.isEmpty() && selectedFilter.contains("xisf", Qt::CaseInsensitive)) {
-        filepath += ".xisf";
-        ext = "xisf";
+    if (ext.isEmpty()) {
+        filepath += ".fits";
+    } else if (ext != "fits" && ext != "fit" && ext != "fts") {
+        QMessageBox::information(
+            this,
+            "Use Export for Non-FITS Formats",
+            "Save Active Image writes BLastro's native lossless FITS format (.fits/.fit/.fts).\n"
+            "Use File -> Export Active Image (Ctrl+Shift+E) to export to TIFF, PNG, JPEG, XISF, or BMP.");
+        return;
+    }
+
+    try {
+        FitsIO writer;
+        if (writer.writeImage(filepath.toStdString(), activeImg)) {
+            QMessageBox::information(this, "Save Image", "FITS image saved successfully.");
+        } else {
+            QMessageBox::critical(this, "Save Image", "Failed to save FITS image.");
+        }
+    } catch (const std::exception& e) {
+        QMessageBox::critical(this, "Save Image Error", QString("Error saving image:\n%1").arg(e.what()));
+    }
+}
+
+void MainWindow::onExportActiveImage() {
+    ImageVariant activeImg = m_workspaceArea->getActiveImage();
+    QString activeName = m_workspaceArea->getActiveImageName();
+    if (activeName.isEmpty()) {
+        QMessageBox::warning(this, "Export Image", "No active image window to export");
+        return;
+    }
+
+    QString filter = "TIFF Image (*.tif *.tiff);;PNG Image (*.png);;JPEG Image (*.jpg *.jpeg);;PixInsight XISF (*.xisf);;BMP Image (*.bmp);;All Files (*.*)";
+    QString defaultPath = QFileInfo(activeName).completeBaseName();
+    if (defaultPath.isEmpty()) defaultPath = activeName;
+    defaultPath += ".tif";
+
+    QString selectedFilter;
+    QString filepath = QFileDialog::getSaveFileName(this, "Export Image As", defaultPath, filter, &selectedFilter);
+    if (filepath.isEmpty()) return;
+
+    QFileInfo info(filepath);
+    QString ext = info.suffix().toLower();
+    if (ext.isEmpty()) {
+        if (selectedFilter.contains("png", Qt::CaseInsensitive)) {
+            filepath += ".png"; ext = "png";
+        } else if (selectedFilter.contains("jpg", Qt::CaseInsensitive) || selectedFilter.contains("jpeg", Qt::CaseInsensitive)) {
+            filepath += ".jpg"; ext = "jpg";
+        } else if (selectedFilter.contains("xisf", Qt::CaseInsensitive)) {
+            filepath += ".xisf"; ext = "xisf";
+        } else if (selectedFilter.contains("bmp", Qt::CaseInsensitive)) {
+            filepath += ".bmp"; ext = "bmp";
+        } else {
+            filepath += ".tif"; ext = "tif";
+        }
+    }
+
+    if (ext == "fits" || ext == "fit" || ext == "fts") {
+        // Gracefully allow if user explicitly typed a FITS extension
+        try {
+            FitsIO writer;
+            if (writer.writeImage(filepath.toStdString(), activeImg)) {
+                QMessageBox::information(this, "Export Image", "FITS image saved successfully.");
+            } else {
+                QMessageBox::critical(this, "Export Image", "Failed to save FITS image.");
+            }
+        } catch (const std::exception& e) {
+            QMessageBox::critical(this, "Export Image Error", QString("Error exporting image:\n%1").arg(e.what()));
+        }
+        return;
+    }
+
+    WorkspaceImageWindow* activeWin = m_workspaceArea->getImageWindow(activeName);
+    ImageView* activeView = activeWin ? activeWin->imageView() : nullptr;
+    const bool hasStretch = activeView && activeView->hasActiveDisplayStretch();
+    const QString stretchMode = activeView ? activeView->displayModeName() : QString("Linear (Normal)");
+
+    ExportImageDialog dlg(ext, hasStretch, stretchMode, this);
+    if (dlg.exec() != QDialog::Accepted) {
+        return;
+    }
+    ImageExportOptions opts = dlg.options();
+
+    ImageVariant exportImg = activeImg;
+    if (opts.applyCurrentStretch && activeView) {
+        exportImg = activeView->renderCurrentStretch();
     }
 
     bool success = false;
     try {
         if (ext == "xisf") {
             XisfIO writer;
-            success = writer.writeImage(filepath.toStdString(), activeImg);
-        } else if (ext == "fits" || ext == "fit") {
-            FitsIO writer;
-            success = writer.writeImage(filepath.toStdString(), activeImg);
+            success = writer.writeImage(filepath.toStdString(), exportImg);
+        } else if (ext == "tif" || ext == "tiff") {
+            TiffIO writer;
+            success = writer.writeImage(filepath.toStdString(), exportImg, opts);
         } else {
             QtImageIO writer;
-            success = writer.writeImage(filepath.toStdString(), activeImg);
+            success = writer.writeImage(filepath.toStdString(), exportImg, opts);
         }
 
         if (success) {
-            QMessageBox::information(this, "Save Image", "Image saved successfully");
+            QMessageBox::information(this, "Export Image", "Image exported successfully.");
         } else {
-            QMessageBox::critical(this, "Save Image", "Failed to save image");
+            QMessageBox::critical(this, "Export Image", "Failed to export image.");
         }
     } catch (const std::exception& e) {
-        QMessageBox::critical(this, "Save Image Error", QString("Error saving image:\n%1").arg(e.what()));
+        QMessageBox::critical(this, "Export Image Error", QString("Error exporting image:\n%1").arg(e.what()));
     }
 }
 

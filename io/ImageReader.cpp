@@ -19,6 +19,7 @@
 #include "io/ImageReader.h"
 #include "io/FitsIO.h"
 #include "io/XisfIO.h"
+#include "io/TiffIO.h"
 #include "io/QtImageIO.h"
 #include <QFileInfo>
 #include <stdexcept>
@@ -34,6 +35,10 @@ ImageReaderPtr ImageReader::createForFile(const std::string& filepath) {
     auto fits = std::make_shared<FitsIO>();
     if (fits->supportsExtension(ext)) {
         return fits;
+    }
+    auto tiff = std::make_shared<TiffIO>();
+    if (tiff->supportsExtension(ext)) {
+        return tiff;
     }
     return std::make_shared<QtImageIO>();
 }

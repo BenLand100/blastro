@@ -25,6 +25,22 @@
 
 namespace blastro {
 
+struct ImageExportOptions {
+    enum class TiffCompression {
+        None,
+        LZW,
+        Deflate
+    };
+
+    int bitDepth = 16;             // 8, 16, or 32 (32 implies IEEE float for TIFF)
+    bool isFloat = false;          // True for 32-bit float TIFF
+    int jpegQuality = 95;          // 1..100 for JPEG
+    int pngCompression = 6;        // 0..9 for PNG (higher = smaller file)
+    TiffCompression tiffCompression = TiffCompression::LZW;
+    bool embedSrgbProfile = true;  // Tag PNG/JPEG with sRGB ICC profile
+    bool applyCurrentStretch = false;
+};
+
 class ImageWriter {
 public:
     virtual ~ImageWriter() = default;

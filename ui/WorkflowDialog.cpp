@@ -184,7 +184,7 @@ WorkflowDialog::WorkflowDialog(WorkspaceRegistry& workspace, QWidget* parent)
         form->addRow("Export Folder:", dirRow);
 
         m_batchFormatCombo = new QComboBox(tab);
-        m_batchFormatCombo->addItems({"fits", "xisf", "png"});
+        m_batchFormatCombo->addItems({"fits", "tif", "png", "jpg", "xisf"});
         form->addRow("Export Format:", m_batchFormatCombo);
         m_targetTabs->addTab(tab, "Image Batch");
     }

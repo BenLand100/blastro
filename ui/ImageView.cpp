@@ -1180,6 +1180,75 @@ float ImageView::applyMTF(float v, float B, float W, float M) {
     return std::max(0.0f, std::min(1.0f, z));
 }
 
+QString ImageView::displayModeName() const {
+    switch (m_displayMode) {
+        case Normal:      return "Linear (Normal)";
+        case Stretch:     return "Manual Stretch";
+        case Autostretch: return "Autostretch";
+        case LocalHist:   return "Local Histogram";
+        case CustomLUT:   return "Custom LUT";
+    }
+    return "Linear (Normal)";
+}
+
+ImageVariant ImageView::renderCurrentStretch() {
+    ImageVariant srcVar = activeImage();
+    if (m_displayMode == Normal) {
+        return srcVar;
+    }
+    if (m_displayMode == LocalHist) {
+        return renderLocalHistImage(m_localHistLevel);
+    }
+
+    if (std::holds_alternative<GrayscaleImagePtr>(srcVar)) {
+        auto src = std::get<GrayscaleImagePtr>(srcVar);
+        if (!src || !src->buffer()) return srcVar;
+        const int w = src->width();
+        const int h = src->height();
+        auto out = std::make_shared<GrayscaleImage>(w, h);
+        out->metadata() = src->metadata();
+        const float* inPtr = src->buffer()->data();
+        float* outPtr = out->buffer()->data();
+        const float B = static_cast<float>(m_blackpoint[0]);
+        const float W = static_cast<float>(m_whitepoint[0]);
+        const float M = static_cast<float>(m_midpoint[0]);
+        const size_t total = static_cast<size_t>(w) * h;
+
+        #pragma omp parallel for schedule(static)
+        for (size_t i = 0; i < total; ++i) {
+            float v = inPtr[i];
+            outPtr[i] = std::isfinite(v) ? applyMTF(v, B, W, M) : 0.0f;
+        }
+        return out;
+    } else if (std::holds_alternative<RGBImagePtr>(srcVar)) {
+        auto src = std::get<RGBImagePtr>(srcVar);
+        if (!src || !src->r() || !src->g() || !src->b()) return srcVar;
+        const int w = src->width();
+        const int h = src->height();
+        auto out = std::make_shared<RGBImage>(w, h);
+        out->metadata() = src->metadata();
+        const float* inR = src->r()->buffer()->data();
+        const float* inG = src->g()->buffer()->data();
+        const float* inB = src->b()->buffer()->data();
+        float* outR = out->r()->buffer()->data();
+        float* outG = out->g()->buffer()->data();
+        float* outB = out->b()->buffer()->data();
+        const float Br = static_cast<float>(m_blackpoint[0]), Wr = static_cast<float>(m_whitepoint[0]), Mr = static_cast<float>(m_midpoint[0]);
+        const float Bg = static_cast<float>(m_blackpoint[1]), Wg = static_cast<float>(m_whitepoint[1]), Mg = static_cast<float>(m_midpoint[1]);
+        const float Bb = static_cast<float>(m_blackpoint[2]), Wb = static_cast<float>(m_whitepoint[2]), Mb = static_cast<float>(m_midpoint[2]);
+        const size_t total = static_cast<size_t>(w) * h;
+
+        #pragma omp parallel for schedule(static)
+        for (size_t i = 0; i < total; ++i) {
+            outR[i] = std::isfinite(inR[i]) ? applyMTF(inR[i], Br, Wr, Mr) : 0.0f;
+            outG[i] = std::isfinite(inG[i]) ? applyMTF(inG[i], Bg, Wg, Mg) : 0.0f;
+            outB[i] = std::isfinite(inB[i]) ? applyMTF(inB[i], Bb, Wb, Mb) : 0.0f;
+        }
+        return out;
+    }
+    return srcVar;
+}
+
 void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
     Q_UNUSED(rect);
     

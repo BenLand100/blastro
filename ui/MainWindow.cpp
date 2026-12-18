@@ -414,11 +414,19 @@ void MainWindow::createMenus() {
     connect(m_openAct, &QAction::triggered, this, &MainWindow::onOpenImage);
     m_fileMenu->addAction(m_openAct);
 
-    m_saveAct = new QAction("&Save Active Image", this);
+    m_saveAct = new QAction("&Save Active Image...", this);
     m_saveAct->setShortcut(QKeySequence::Save);
+    m_saveAct->setToolTip("Save active image in BLastro's native lossless FITS format");
     connect(m_saveAct, &QAction::triggered, this, &MainWindow::onSaveActiveImage);
     m_saveAct->setEnabled(false); // Grayed out by default
     m_fileMenu->addAction(m_saveAct);
+
+    m_exportAct = new QAction("&Export Active Image...", this);
+    m_exportAct->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_E));
+    m_exportAct->setToolTip("Export active image to TIFF, PNG, JPEG, PixInsight XISF, or BMP");
+    connect(m_exportAct, &QAction::triggered, this, &MainWindow::onExportActiveImage);
+    m_exportAct->setEnabled(false); // Grayed out by default
+    m_fileMenu->addAction(m_exportAct);
 
     m_fileMenu->addSeparator();
 
@@ -910,6 +918,7 @@ void MainWindow::onSubWindowActivated(QMdiSubWindow* window) {
     
     // update save menu enable, etc.
     m_saveAct->setEnabled(hasActiveImage && !hasActiveBatch);
+    m_exportAct->setEnabled(hasActiveImage && !hasActiveBatch);
     m_addToBatchAct->setEnabled(hasActiveImage && !hasActiveBatch);
     m_saveBatchAct->setEnabled(hasActiveBatch);
 

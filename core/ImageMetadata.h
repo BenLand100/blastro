@@ -24,6 +24,20 @@
 
 namespace blastro {
 
+struct FitsCard {
+    enum class Type {
+        String,
+        Int,
+        Float,
+        Bool,
+        Comment
+    };
+    std::string key;
+    std::string value;
+    std::string comment;
+    Type type = Type::String;
+};
+
 struct ImageMetadata {
     bool wcsSolved = false;
     double wcsRaCenter = 0.0;    // CRVAL1
@@ -36,6 +50,7 @@ struct ImageMetadata {
     std::string filter = "None";
 
     std::map<std::string, std::string> fitsKeywords;
+    std::vector<FitsCard> fitsCards;       // Ordered, typed FITS header cards (with comments & COMMENT cards)
     std::vector<std::string> fitsHistory;  // Pre-existing FITS HISTORY cards (non-BLastro or upstream)
     OperationHistory operationHistory;     // Structured BLastro operation history
 };

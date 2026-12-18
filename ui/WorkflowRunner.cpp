@@ -32,6 +32,7 @@
 #include "pcl/PCLBridge.h"
 #include "io/FitsIO.h"
 #include "io/XisfIO.h"
+#include "io/TiffIO.h"
 #include "io/QtImageIO.h"
 
 #include <QDir>
@@ -821,6 +822,9 @@ void WorkflowRunner::executeNextStep() {
             } else if (ext == "xisf") {
                 XisfIO xisf;
                 ok = xisf.writeImage(outPath.toStdString(), processed);
+            } else if (ext == "tif" || ext == "tiff") {
+                TiffIO tiff;
+                ok = tiff.writeImage(outPath.toStdString(), processed);
             } else {
                 QtImageIO qtio;
                 ok = qtio.writeImage(outPath.toStdString(), processed);
@@ -986,6 +990,9 @@ bool WorkflowRunner::executeSaveStep(const QJsonObject& rawStep) {
     } else if (format == "xisf" || ext == "xisf") {
         XisfIO xisf;
         ok = xisf.writeImage(path.toStdString(), img);
+    } else if (format == "tif" || format == "tiff" || ext == "tif" || ext == "tiff") {
+        TiffIO tiff;
+        ok = tiff.writeImage(path.toStdString(), img);
     } else {
         QtImageIO qtio;
         ok = qtio.writeImage(path.toStdString(), img);

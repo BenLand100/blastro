@@ -147,14 +147,36 @@ Open **Automation -> Preprocessing Wizard** to automate calibration, star detect
 
 ---
 
-## 9. Project Management & Session Persistence
+## 9. Image Format Support (Save vs. Export)
+
+BLastro follows the **GIMP Save vs. Export model**: **Save Active Image (`Ctrl + S`)** writes BLastro's native lossless **32-bit float FITS** format (preserving full floating-point dynamic range, typed/commented FITS header cards, exact WCS `CD` matrices, `HISTORY` cards, and the lossless `BLASTRO_HISTORY` JSON extension HDU). All other formats are accessed via **File -> Export Active Image (`Ctrl + Shift + E`)**, which opens the **Export Options** dialog.
+
+### Supported Image Formats
+
+| Format | Extensions | Read Support | Save / Export | Bit Depths & Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **FITS** *(Native)* | `.fits`, `.fit`, `.fts`, `.fz` | 8/16/32-bit int, 32/64-bit float; 2D grayscale, 3D RGB/Batch/Drizzle cubes, MEF & tile-compressed `.fits.fz` | **Save** (`Ctrl + S`) | Writes 32-bit IEEE float (`FLOAT_IMG`), preserves FITS card types/comments, exact WCS `CD` matrices, `COMMENT`/`HISTORY`, `SWCREATE`/`DATE`, and lossless `BLASTRO_HISTORY` HDU. |
+| **TIFF** | `.tif`, `.tiff` | Native `libtiff`: 8/16/32-bit int & 32/64-bit IEEE float (grayscale & RGB, chunky/planar) | **Export** (`Ctrl + Shift + E`) | 16-bit int (default), **32-bit IEEE float** (linear/HDR), or 8-bit int; LZW, Deflate/ZIP, or Uncompressed. |
+| **PNG** | `.png` | 8-bit & **16-bit** (grayscale & RGB) | **Export** (`Ctrl + Shift + E`) | 16-bit (default) or 8-bit; true grayscale output; configurable compression (0–9); optional sRGB ICC profile. |
+| **JPEG** | `.jpg`, `.jpeg` | 8-bit (grayscale & RGB) | **Export** (`Ctrl + Shift + E`) | 8-bit with configurable Quality (1–100%, default 95%) and optional sRGB ICC profile. |
+| **PixInsight XISF** | `.xisf` | 8/16/32-bit int & 32/64-bit float (uncompressed, zlib, LZ4, Zstd, byte-shuffling) | **Export** (`Ctrl + Shift + E`) | Exports 32-bit float XISF with FITS keywords & WCS metadata preserved. |
+| **BMP** | `.bmp` | 8-bit (grayscale & RGB) | **Export** (`Ctrl + Shift + E`) | 8-bit uncompressed standard image. |
+
+### Apply Current Display Stretch on Export
+In the **Export Options** dialog, check **Apply current display stretch** to bake the active viewport's current display mode (**Manual Stretch**, **Autostretch**, or **Local Histogram**) into the exported pixels at full 32-bit float precision before encoding—without modifying your linear workspace image.
+- Defaults **ON** for display formats (PNG, JPEG, BMP) when the viewport is stretched so linear astro images don't export nearly black.
+- Defaults **OFF** for linear astronomical interchange formats (TIFF, XISF), and is always user-toggleable.
+
+---
+
+## 10. Project Management & Session Persistence
 
 - **Projects (`File -> Save Project` / `Open Project`)**: Stored as a directory containing `project.json` (window layout, dialog parameters, image references) and optional copied image files for portability. Opening or saving a project sets the working directory (`CWD`), directing intermediate `{CWD}/process` outputs into the project folder.
 - **Session Auto-Restore**: Closing BLastro saves window geometry and dialog settings to `~/.config/blastro/last_session.json` and restores them on the next launch (bypass with `--no-restore`).
 
 ---
 
-## 10. Command-Line Interface (CLI)
+## 11. Command-Line Interface (CLI)
 
 | Flag | Description |
 | :--- | :--- |
@@ -174,7 +196,7 @@ Open **Automation -> Preprocessing Wizard** to automate calibration, star detect
 
 ---
 
-## 11. RC-Astro CLI Tools & Legacy PCL Plugins
+## 12. RC-Astro CLI Tools & Legacy PCL Plugins
 
 ### RC-Astro CLI Integration (Recommended)
 BLastro natively integrates with the **RC-Astro CLI** (`rc-astro`, schema versions up to v6, including `--host` identification, NDJSON progress streaming, and account-based licensing):
@@ -194,7 +216,7 @@ BLastro retains legacy support for loading PixInsight-compatible PCL modules (`.
 
 ---
 
-## 12. Presets & Composable Workflow Pipelines
+## 13. Presets & Composable Workflow Pipelines
 
 ### Saving and Sharing Presets
 - Every native algorithm window, PCL process interface, and the Preprocessing Wizard includes a compact **down-arrow (`▾`) preset menu button** at the bottom-left corner.

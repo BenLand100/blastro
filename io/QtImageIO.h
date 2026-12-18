@@ -17,8 +17,8 @@
  */
 
 #pragma once
-#include "ImageReader.h"
-#include "ImageWriter.h"
+#include "io/ImageReader.h"
+#include "io/ImageWriter.h"
 #include <QImage>
 
 namespace blastro {
@@ -35,6 +35,7 @@ public:
 
     // ImageWriter interface
     bool writeImage(const std::string& filepath, const ImageVariant& image) override;
+    bool writeImage(const std::string& filepath, const ImageVariant& image, const ImageExportOptions& options);
 };
 
 } // namespace blastro

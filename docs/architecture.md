@@ -67,6 +67,17 @@ for (int i = 0; i < numPixels; ++i) {
   - Records every image-mutating operation (`algorithm`, `pcl`, `image_op`, or non-replayable `unknown` fallback) with its canonical, target-agnostic `params` map (filtered via `ParameterSchema::filterPresettable`), optional structured `state` JSON (e.g. full 6-channel `StretchingDialog` state), UTC timestamp, and human-readable label.
   - Maintains a linear timeline (`entries` + active `cursor`) synced with `WorkspaceImageWindow` Undo/Redo, plus `toWorkflowJson(WorkflowExportOptions)` to compile recorded steps into composable `WorkflowRunner` JSON pipelines (`SingleWorkspace`, `MultiWorkspace`, `WorkspaceBatch`, or `DiskFiles`).
 - **`ImageMetadata` & FITS Serialization** (`core/ImageMetadata.h`, `io/FitsIO.cpp`):
-  - `ImageMetadata` stores both upstream `fitsHistory` cards and the structured `operationHistory` applied to an image so cloning, derived outputs, and disk I/O propagate lineage automatically.
-  - `FitsIO::writeImage()` preserves upstream FITS `HISTORY` cards, emits concise human-readable `HISTORY BLastro: <label>` cards in the Primary HDU, and appends a lossless 1D byte-array extension HDU (`EXTNAME = 'BLASTRO_HISTORY'`, `BLHISTV = 1`, `ENCODING = 'UTF-8/JSON'`) containing the exact applied `OperationHistory` JSON.
-  - `FitsIO::readImage()` restores both upstream `HISTORY` cards and the `BLASTRO_HISTORY` extension HDU when present.
+  - `ImageMetadata` stores both ordered, typed FITS header cards (`fitsCards`, preserving original card types, inline comments, and `COMMENT` cards alongside the quick-lookup `fitsKeywords` map), upstream `fitsHistory` cards, and the structured `operationHistory` applied to an image so cloning, derived outputs, and disk I/O propagate lineage automatically.
+  - `FitsIO::writeImage()` preserves exact WCS `CD1_1..CD2_2` matrices (avoiding parity/distortion corruption), writes `SWCREATE`/`DATE` provenance cards, preserves upstream FITS `HISTORY` cards, emits 70-char wrapped `HISTORY BLastro: <label>` cards in the Primary HDU, and appends a lossless 1D byte-array extension HDU (`EXTNAME = 'BLASTRO_HISTORY'`, `BLHISTV = 1`, `ENCODING = 'UTF-8/JSON'`) containing the exact applied `OperationHistory` JSON.
+  - `FitsIO::readImage()` uses direct CFITSIO reads into `ImageBuffer::data()`, automatically advances to the first image HDU for multi-extension (MEF) and tile-compressed (`.fits.fz`) files, and restores `fitsCards`, `fitsKeywords`, upstream `HISTORY`, and `BLASTRO_HISTORY`.
+
+---
+
+## 4. Image I/O Architecture (`blastro_io`)
+
+`blastro_io` routes reads automatically via `ImageReader::createForFile()` and separates native FITS saving from multi-format export (`ImageExportOptions` in `io/ImageWriter.h`):
+
+- **`FitsIO`** (`io/FitsIO.h/.cpp`): Native 32-bit float FITS reader/writer backed by CFITSIO/CCfits with direct raw-pointer transfers, MEF/tile-compressed `.fz` reading, and full header/WCS/`BLASTRO_HISTORY` fidelity.
+- **`XisfIO`** (`io/XisfIO.h/.cpp`): PixInsight XISF 1.0 reader (uncompressed, zlib, LZ4, Zstd, byte-shuffling) and 32-bit float XISF exporter.
+- **`TiffIO`** (`io/TiffIO.h/.cpp`): Native `libtiff` reader/writer supporting 8-bit, 16-bit, and 32-bit IEEE float grayscale & RGB TIFFs with LZW/Deflate/None compression and horizontal/floating-point predictors (falls back to `QtImageIO` if built without `libtiff`).
+- **`QtImageIO`** (`io/QtImageIO.h/.cpp`): High-bit-depth Qt image reader/writer (`QImageReader::setAllocationLimit(0)`) with OpenMP `scanLine()` loops, native 16-bit PNG read/write (`Format_Grayscale16` / `Format_RGBX64`), configurable JPEG quality (default 95%) & PNG compression, and optional sRGB ICC profile tagging.

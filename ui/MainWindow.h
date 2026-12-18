@@ -171,6 +171,7 @@ private slots:
     void onAddToBatch();
     void onSaveActiveBatch();
     void onSaveActiveImage();
+    void onExportActiveImage();
     void onOpenPixelMath();
     void onOpenStacking();
     void onOpenCalibration();
@@ -329,6 +330,7 @@ private:
     QAction* m_addToBatchAct;
     QAction* m_saveBatchAct;
     QAction* m_saveAct;
+    QAction* m_exportAct;
     QAction* m_exitAct;
     QAction* m_pixelMathAct;
     QAction* m_stackingAct;

@@ -18,11 +18,19 @@ add_library(blastro_io
     ImageReader.cpp
     ImageWriter.cpp
     QtImageIO.cpp
+    TiffIO.cpp
     FitsIO.cpp
     XisfIO.cpp
 )
 target_include_directories(blastro_io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(blastro_io PUBLIC blastro_core Qt6::Gui ${CCFITS_LIBRARY} ${CFITSIO_LIBRARY} OpenMP::OpenMP_CXX)
+
+# Optional libtiff for native 8/16/32-bit float TIFF read/write
+find_package(TIFF QUIET)
+if(TIFF_FOUND)
+    target_compile_definitions(blastro_io PRIVATE BLASTRO_HAS_LIBTIFF)
+    target_link_libraries(blastro_io PRIVATE TIFF::TIFF)
+endif()
 
 # Optional LZ4 and Zstd support for compressed XISF payloads
 find_library(LZ4_LIBRARY lz4)

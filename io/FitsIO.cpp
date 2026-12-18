@@ -16,24 +16,46 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-#include "FitsIO.h"
+#include "io/FitsIO.h"
 #include <CCfits/CCfits>
+#include <fitsio.h>
 #include <valarray>
 #include <stdexcept>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <iostream>
 #include <limits>
+#include <set>
+#include <omp.h>
+#include <QDateTime>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+
+#ifndef BLASTRO_VERSION
+#define BLASTRO_VERSION "0.4.0"
+#endif
 
 namespace blastro {
 
 const double PI = 3.14159265358979323846;
 
-static void populateMetadata(CCfits::FITS* pInfile, ImageMetadata& metadata) {
-    fitsfile* fptr = pInfile->fitsPointer();
+static bool isStructuralFitsKey(const std::string& name) {
+    return name == "SIMPLE" || name == "BITPIX" || name == "NAXIS" ||
+           name == "NAXIS1" || name == "NAXIS2" || name == "NAXIS3" ||
+           name == "EXTEND" || name == "BSCALE" || name == "BZERO" ||
+           name == "XTENSION" || name == "PCOUNT" || name == "GCOUNT" ||
+           name == "TFIELDS" || name == "ZIMAGE" || name == "ZBITPIX" ||
+           name == "ZNAXIS" || name == "ZNAXIS1" || name == "ZNAXIS2" ||
+           name == "ZNAXIS3" || name == "ZCMPTYPE" || name == "ZTILE1" ||
+           name == "ZTILE2" || name == "ZTILE3" || name == "ZQUANTIZ" ||
+           name == "ZDITHER0" || name == "END" || name == "DATASUM" ||
+           name == "CHECKSUM";
+}
+
+// Reads all header cards from the current HDU into `metadata` (appending/updating).
+static void readHeaderCardsFromCurrentHdu(fitsfile* fptr, ImageMetadata& metadata) {
     int nkeys = 0;
     int status = 0;
     fits_get_hdrspace(fptr, &nkeys, nullptr, &status);
@@ -42,40 +64,127 @@ static void populateMetadata(CCfits::FITS* pInfile, ImageMetadata& metadata) {
         char value[FLEN_VALUE] = {0};
         char comment[FLEN_COMMENT] = {0};
         fits_read_keyn(fptr, i, keyname, value, comment, &status);
-        if (status == 0) {
-            std::string name = keyname;
-            if (name == "HISTORY") {
-                char card[FLEN_CARD] = {0};
-                int cardStatus = 0;
-                fits_read_record(fptr, i, card, &cardStatus);
-                if (cardStatus == 0) {
-                    std::string line(card);
-                    if (line.size() > 8) {
-                        line = line.substr(8);
-                        while (!line.empty() && line.back() == ' ') line.pop_back();
-                        if (!line.empty() && line.rfind("BLastro:", 0) != 0) {
-                            metadata.fitsHistory.push_back(line);
-                        }
+        if (status != 0) {
+            status = 0;
+            continue;
+        }
+        std::string name = keyname;
+        if (name.empty() || name == "CONTINUE") {
+            continue;
+        }
+        if (name == "HISTORY") {
+            char card[FLEN_CARD] = {0};
+            int cardStatus = 0;
+            fits_read_record(fptr, i, card, &cardStatus);
+            if (cardStatus == 0) {
+                std::string line(card);
+                if (line.size() > 8) {
+                    line = line.substr(8);
+                    while (!line.empty() && line.back() == ' ') line.pop_back();
+                    if (!line.empty() && line.rfind("BLastro:", 0) != 0) {
+                        metadata.fitsHistory.push_back(line);
                     }
                 }
-                continue;
             }
-            if (name == "SIMPLE" || name == "BITPIX" || name == "NAXIS" || name == "NAXIS1" || name == "NAXIS2" || 
-                name == "NAXIS3" || name == "EXTEND" || name == "BSCALE" || name == "BZERO" || name == "COMMENT") {
-                continue;
-            }
-            std::string valStr = value;
-            if (valStr.size() >= 2 && valStr.front() == '\'' && valStr.back() == '\'') {
-                valStr = valStr.substr(1, valStr.size() - 2);
-                while (!valStr.empty() && valStr.back() == ' ') {
-                    valStr.pop_back();
+            continue;
+        }
+        if (name == "COMMENT") {
+            char card[FLEN_CARD] = {0};
+            int cardStatus = 0;
+            fits_read_record(fptr, i, card, &cardStatus);
+            if (cardStatus == 0) {
+                std::string line(card);
+                if (line.size() > 8) {
+                    line = line.substr(8);
+                    while (!line.empty() && line.back() == ' ') line.pop_back();
+                    if (!line.empty()) {
+                        FitsCard c;
+                        c.key = "COMMENT";
+                        c.value = line;
+                        c.type = FitsCard::Type::Comment;
+                        metadata.fitsCards.push_back(std::move(c));
+                    }
                 }
             }
-            metadata.fitsKeywords[name] = valStr;
-        } else {
-            status = 0;
+            continue;
         }
+        if (isStructuralFitsKey(name)) {
+            continue;
+        }
+
+        std::string rawVal = value;
+        std::string valStr = rawVal;
+        FitsCard::Type cardType = FitsCard::Type::String;
+
+        if (rawVal.size() >= 2 && rawVal.front() == '\'' && rawVal.back() == '\'') {
+            // Check for FITS LONGSTRN continuation via cfitsio
+            char* longVal = nullptr;
+            int lsStatus = 0;
+            if (fits_read_key_longstr(fptr, keyname, &longVal, nullptr, &lsStatus) == 0 && longVal) {
+                valStr = longVal;
+                fits_free_memory(longVal, &lsStatus);
+            } else {
+                valStr = rawVal.substr(1, rawVal.size() - 2);
+            }
+            while (!valStr.empty() && valStr.back() == ' ') {
+                valStr.pop_back();
+            }
+            cardType = FitsCard::Type::String;
+        } else if (rawVal == "T" || rawVal == "F") {
+            cardType = FitsCard::Type::Bool;
+        } else if (!rawVal.empty()) {
+            bool hasFloatChars = (rawVal.find('.') != std::string::npos ||
+                                  rawVal.find('e') != std::string::npos ||
+                                  rawVal.find('E') != std::string::npos);
+            try {
+                size_t idx = 0;
+                if (!hasFloatChars) {
+                    (void)std::stoll(rawVal, &idx);
+                    if (idx == rawVal.size()) {
+                        cardType = FitsCard::Type::Int;
+                    }
+                } else {
+                    (void)std::stod(rawVal, &idx);
+                    if (idx == rawVal.size()) {
+                        cardType = FitsCard::Type::Float;
+                    }
+                }
+            } catch (...) {
+                cardType = FitsCard::Type::String;
+            }
+        }
+
+        std::string commentStr = comment;
+        while (!commentStr.empty() && commentStr.back() == ' ') {
+            commentStr.pop_back();
+        }
+
+        metadata.fitsKeywords[name] = valStr;
+        FitsCard card;
+        card.key = name;
+        card.value = valStr;
+        card.comment = commentStr;
+        card.type = cardType;
+        metadata.fitsCards.push_back(std::move(card));
     }
+}
+
+static void populateMetadata(fitsfile* fptr, ImageMetadata& metadata) {
+    int origHdu = 1;
+    fits_get_hdu_num(fptr, &origHdu);
+
+    // If reading from an extension HDU (e.g. MEF or tile-compressed .fits.fz),
+    // inherit primary HDU keywords first, then overlay the image HDU's keywords.
+    if (origHdu != 1) {
+        int hduType = 0;
+        int status = 0;
+        if (fits_movabs_hdu(fptr, 1, &hduType, &status) == 0) {
+            readHeaderCardsFromCurrentHdu(fptr, metadata);
+        }
+        status = 0;
+        fits_movabs_hdu(fptr, origHdu, &hduType, &status);
+    }
+    readHeaderCardsFromCurrentHdu(fptr, metadata);
 
     auto getDouble = [&](const std::string& key, double& outVal) {
         auto it = metadata.fitsKeywords.find(key);
@@ -88,7 +197,9 @@ static void populateMetadata(CCfits::FITS* pInfile, ImageMetadata& metadata) {
         return false;
     };
 
-    getDouble("EXPTIME", metadata.exposureTime);
+    if (!getDouble("EXPTIME", metadata.exposureTime)) {
+        getDouble("EXPOSURE", metadata.exposureTime);
+    }
     getDouble("GAIN", metadata.gain);
 
     auto itF = metadata.fitsKeywords.find("FILTER");
@@ -125,8 +236,6 @@ static void populateMetadata(CCfits::FITS* pInfile, ImageMetadata& metadata) {
     }
 
     // Read optional BLASTR0_HISTORY extension HDU containing lossless JSON operation history
-    int origHdu = 1;
-    fits_get_hdu_num(fptr, &origHdu);
     int hStatus = 0;
     fits_movnam_hdu(fptr, IMAGE_HDU, const_cast<char*>("BLASTRO_HISTORY"), 0, &hStatus);
     if (hStatus == 0) {
@@ -154,85 +263,259 @@ static void populateMetadata(CCfits::FITS* pInfile, ImageMetadata& metadata) {
     }
 }
 
-static void writeMetadata(CCfits::PHDU& phdu, const ImageMetadata& metadata) {
+static void populateMetadata(CCfits::FITS* pInfile, ImageMetadata& metadata) {
+    populateMetadata(pInfile->fitsPointer(), metadata);
+}
+
+static void writeTypedCard(fitsfile* fptr, const std::string& name, const std::string& val,
+                           const std::string& comment, FitsCard::Type type, bool inferType) {
+    int status = 0;
+    const char* cKey = name.c_str();
+    const char* cCom = comment.empty() ? nullptr : comment.c_str();
+
+    if (type == FitsCard::Type::Comment) {
+        fits_write_comment(fptr, val.c_str(), &status);
+        return;
+    }
+
+    if (inferType) {
+        if (val == "T" || val == "F" || val == "true" || val == "false") {
+            type = FitsCard::Type::Bool;
+        } else {
+            bool hasFloatChars = (val.find('.') != std::string::npos ||
+                                  val.find('e') != std::string::npos ||
+                                  val.find('E') != std::string::npos);
+            try {
+                size_t idx = 0;
+                if (!hasFloatChars) {
+                    (void)std::stoll(val, &idx);
+                    if (idx == val.size()) type = FitsCard::Type::Int;
+                } else {
+                    (void)std::stod(val, &idx);
+                    if (idx == val.size()) type = FitsCard::Type::Float;
+                }
+            } catch (...) {
+                type = FitsCard::Type::String;
+            }
+        }
+    }
+
+    if (type == FitsCard::Type::Bool) {
+        int bVal = (val == "T" || val == "true" || val == "1") ? 1 : 0;
+        fits_update_key(fptr, TLOGICAL, cKey, &bVal, cCom, &status);
+    } else if (type == FitsCard::Type::Int) {
+        try {
+            long long lVal = std::stoll(val);
+            fits_update_key(fptr, TLONGLONG, cKey, &lVal, cCom, &status);
+        } catch (...) {
+            fits_update_key_longstr(fptr, cKey, val.c_str(), cCom, &status);
+        }
+    } else if (type == FitsCard::Type::Float) {
+        try {
+            double dVal = std::stod(val);
+            fits_update_key(fptr, TDOUBLE, cKey, &dVal, cCom, &status);
+        } catch (...) {
+            fits_update_key_longstr(fptr, cKey, val.c_str(), cCom, &status);
+        }
+    } else {
+        if (val.size() > 68) {
+            fits_write_key_longwarn(fptr, &status);
+            status = 0;
+            fits_update_key_longstr(fptr, cKey, val.c_str(), cCom, &status);
+        } else {
+            fits_update_key(fptr, TSTRING, cKey, const_cast<char*>(val.c_str()), cCom, &status);
+        }
+    }
+}
+
+static void writeWrappedHistory(fitsfile* fptr, const std::string& line, bool isBlastroLine) {
+    if (line.empty()) return;
+    constexpr size_t kMaxLen = 70; // 80-char FITS card minus "HISTORY " (8 chars) with margin
+    if (line.size() <= kMaxLen) {
+        int status = 0;
+        fits_write_history(fptr, line.c_str(), &status);
+        return;
+    }
+
+    const std::string contPrefix = isBlastroLine ? "BLastro:   " : "  ";
+    size_t pos = 0;
+    bool first = true;
+    while (pos < line.size()) {
+        std::string prefix = first ? "" : contPrefix;
+        size_t avail = (kMaxLen > prefix.size()) ? (kMaxLen - prefix.size()) : 20;
+        size_t take = std::min(avail, line.size() - pos);
+        if (pos + take < line.size()) {
+            // Try to break at a space for readability
+            size_t sp = line.rfind(' ', pos + take);
+            if (sp != std::string::npos && sp > pos + avail / 2) {
+                take = sp - pos;
+            }
+        }
+        std::string chunk = prefix + line.substr(pos, take);
+        int status = 0;
+        fits_write_history(fptr, chunk.c_str(), &status);
+        pos += take;
+        while (pos < line.size() && line[pos] == ' ') ++pos;
+        first = false;
+    }
+}
+
+static void writeMetadata(CCfits::FITS* pOutfile, const ImageMetadata& metadata) {
+    fitsfile* fptr = pOutfile->fitsPointer();
+
+    auto hasValidDouble = [&](const std::string& key) -> bool {
+        auto it = metadata.fitsKeywords.find(key);
+        if (it == metadata.fitsKeywords.end()) return false;
+        try {
+            size_t idx = 0;
+            double v = std::stod(it->second, &idx);
+            return idx == it->second.size() && std::isfinite(v);
+        } catch (...) {
+            return false;
+        }
+    };
+
+    // Preserve exact WCS CD matrix whenever present so sky parity/handedness and SIP
+    // distortion keywords stay consistent instead of being overwritten by a synthetic rotation.
+    const bool hasExactCD = hasValidDouble("CD1_1") && hasValidDouble("CD1_2") &&
+                            hasValidDouble("CD2_1") && hasValidDouble("CD2_2");
+
+    auto shouldSkipKey = [&](const std::string& name) -> bool {
+        if (isStructuralFitsKey(name)) return true;
+        if (name == "SWCREATE" || name == "DATE" || name == "DRIZZLED") return true;
+        if (name == "EXPTIME" || name == "GAIN" || name == "FILTER" || name == "FILTNAM") return true;
+        if (name == "WCS_SLVD") return true;
+        if (metadata.wcsSolved && (name == "CRVAL1" || name == "CRVAL2")) return true;
+        if (!hasExactCD && (name == "CD1_1" || name == "CD1_2" || name == "CD2_1" || name == "CD2_2")) {
+            return true;
+        }
+        return false;
+    };
+
+    std::set<std::string> writtenKeys;
+
+    // 1. Write ordered, typed cards (preserving original comments, types, and COMMENT cards)
+    for (const auto& card : metadata.fitsCards) {
+        if (card.type == FitsCard::Type::Comment) {
+            writeTypedCard(fptr, "COMMENT", card.value, "", FitsCard::Type::Comment, false);
+            continue;
+        }
+        if (shouldSkipKey(card.key)) continue;
+
+        // Respect deletions from fitsKeywords (e.g. Debayer / CFA Drizzle erasing BAYERPAT)
+        auto kwIt = metadata.fitsKeywords.find(card.key);
+        if (kwIt == metadata.fitsKeywords.end()) continue;
+        const std::string& val = kwIt->second;
+        bool mutated = (val != card.value);
+        writeTypedCard(fptr, card.key, val, card.comment, card.type, mutated);
+        writtenKeys.insert(card.key);
+    }
+
+    // 2. Write any additional keywords added directly to fitsKeywords
     for (const auto& pair : metadata.fitsKeywords) {
         const std::string& name = pair.first;
-        const std::string& val = pair.second;
-
-        if (name == "SIMPLE" || name == "BITPIX" || name == "NAXIS" || name == "NAXIS1" || name == "NAXIS2" || 
-            name == "NAXIS3" || name == "EXTEND" || name == "BSCALE" || name == "BZERO") {
-            continue;
-        }
-
-        if (name == "EXPTIME" || name == "GAIN" || name == "FILTER" || name == "FILTNAM" ||
-            (metadata.wcsSolved && (name == "CRVAL1" || name == "CRVAL2")) ||
-            name == "CD1_1" || name == "CD1_2" ||
-            name == "CD2_1" || name == "CD2_2" || name == "CDELT1" || name == "CDELT2" ||
-            name == "CROTA2" || name == "WCS_SLVD") {
-            continue;
-        }
-
-        try {
-            if (val == "T" || val == "F" || val == "true" || val == "false") {
-                bool bVal = (val == "T" || val == "true");
-                phdu.addKey(name, bVal, "");
-            } else {
-                size_t idx = 0;
-                int iVal = std::stoi(val, &idx);
-                if (idx == val.size()) {
-                    phdu.addKey(name, iVal, "");
-                } else {
-                    double dVal = std::stod(val, &idx);
-                    if (idx == val.size()) {
-                        phdu.addKey(name, dVal, "");
-                    } else {
-                        phdu.addKey(name, val, "");
-                    }
-                }
-            }
-        } catch (...) {
-            phdu.addKey(name, val, "");
-        }
+        if (writtenKeys.count(name) || shouldSkipKey(name)) continue;
+        writeTypedCard(fptr, name, pair.second, "", FitsCard::Type::String, /*inferType=*/true);
+        writtenKeys.insert(name);
     }
 
+    // 3. Canonical exposure / gain / filter keywords
+    int status = 0;
     if (metadata.exposureTime > 0.0) {
-        phdu.addKey("EXPTIME", metadata.exposureTime, "Exposure time in seconds");
+        double v = metadata.exposureTime;
+        fits_update_key(fptr, TDOUBLE, "EXPTIME", &v, "Exposure time in seconds", &status);
+        status = 0;
     }
     if (metadata.gain > 0.0) {
-        phdu.addKey("GAIN", metadata.gain, "Detector gain");
+        double v = metadata.gain;
+        fits_update_key(fptr, TDOUBLE, "GAIN", &v, "Detector gain", &status);
+        status = 0;
     }
     if (metadata.filter != "None" && !metadata.filter.empty()) {
-        phdu.addKey("FILTER", metadata.filter, "Filter used");
+        fits_update_key(fptr, TSTRING, "FILTER", const_cast<char*>(metadata.filter.c_str()),
+                        "Filter used", &status);
+        status = 0;
     }
 
+    // 4. WCS summary (preserve exact CD matrix if already written above; synthesize only as fallback)
     if (metadata.wcsSolved) {
-        phdu.addKey("WCS_SLVD", 1, "WCS solved by BLastro");
-        phdu.addKey("CRVAL1", metadata.wcsRaCenter, "RA at reference pixel");
-        phdu.addKey("CRVAL2", metadata.wcsDecCenter, "DEC at reference pixel");
+        int solved = 1;
+        double ra = metadata.wcsRaCenter;
+        double dec = metadata.wcsDecCenter;
+        fits_update_key(fptr, TINT, "WCS_SLVD", &solved, "WCS solved by BLastro", &status);
+        status = 0;
+        fits_update_key(fptr, TDOUBLE, "CRVAL1", &ra, "RA at reference pixel", &status);
+        status = 0;
+        fits_update_key(fptr, TDOUBLE, "CRVAL2", &dec, "DEC at reference pixel", &status);
+        status = 0;
 
-        double scaleDeg = metadata.wcsPixelScale / 3600.0;
-        double rotRad = metadata.wcsRotation * PI / 180.0;
-        double cd11 = scaleDeg * std::cos(rotRad);
-        double cd12 = scaleDeg * std::sin(rotRad);
-        double cd21 = -scaleDeg * std::sin(rotRad);
-        double cd22 = scaleDeg * std::cos(rotRad);
+        if (!hasExactCD) {
+            double scaleDeg = metadata.wcsPixelScale / 3600.0;
+            double rotRad = metadata.wcsRotation * PI / 180.0;
+            double cd11 = scaleDeg * std::cos(rotRad);
+            double cd12 = scaleDeg * std::sin(rotRad);
+            double cd21 = -scaleDeg * std::sin(rotRad);
+            double cd22 = scaleDeg * std::cos(rotRad);
 
-        phdu.addKey("CD1_1", cd11, "WCS CD matrix 1_1");
-        phdu.addKey("CD1_2", cd12, "WCS CD matrix 1_2");
-        phdu.addKey("CD2_1", cd21, "WCS CD matrix 2_1");
-        phdu.addKey("CD2_2", cd22, "WCS CD matrix 2_2");
-    }
-
-    // Preserve upstream FITS HISTORY cards
-    for (const auto& hLine : metadata.fitsHistory) {
-        if (!hLine.empty()) {
-            phdu.writeHistory(hLine);
+            fits_update_key(fptr, TDOUBLE, "CD1_1", &cd11, "WCS CD matrix 1_1", &status); status = 0;
+            fits_update_key(fptr, TDOUBLE, "CD1_2", &cd12, "WCS CD matrix 1_2", &status); status = 0;
+            fits_update_key(fptr, TDOUBLE, "CD2_1", &cd21, "WCS CD matrix 2_1", &status); status = 0;
+            fits_update_key(fptr, TDOUBLE, "CD2_2", &cd22, "WCS CD matrix 2_2", &status); status = 0;
         }
     }
-    // Emit concise human-readable HISTORY cards for BLastro operations
-    for (const auto& rec : metadata.operationHistory.appliedEntries()) {
-        phdu.writeHistory(rec.fitsHistoryLine());
+
+    // 5. Provenance cards
+    std::string swcreate = std::string("BLastro ") + BLASTRO_VERSION;
+    std::string dateUtc = QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toStdString();
+    fits_update_key(fptr, TSTRING, "SWCREATE", const_cast<char*>(swcreate.c_str()),
+                    "Software that created this FITS file", &status);
+    status = 0;
+    fits_update_key(fptr, TSTRING, "DATE", const_cast<char*>(dateUtc.c_str()),
+                    "UTC date this FITS file was written", &status);
+    status = 0;
+
+    // 6. Preserve upstream FITS HISTORY cards
+    for (const auto& hLine : metadata.fitsHistory) {
+        if (!hLine.empty()) {
+            writeWrappedHistory(fptr, hLine, /*isBlastroLine=*/false);
+        }
     }
+    // 7. Emit concise human-readable HISTORY cards for BLastro operations
+    for (const auto& rec : metadata.operationHistory.appliedEntries()) {
+        writeWrappedHistory(fptr, rec.fitsHistoryLine(), /*isBlastroLine=*/true);
+    }
+}
+
+// Advances to the first HDU containing a >=2D image (supports MEF and tile-compressed .fits.fz).
+static bool moveToFirstImageHdu(fitsfile* fptr, int& outNaxis, long outNaxes[3], int& outBitpix) {
+    int numHdus = 0;
+    int status = 0;
+    if (fits_get_num_hdus(fptr, &numHdus, &status) != 0 || numHdus < 1) {
+        return false;
+    }
+    for (int hdu = 1; hdu <= numHdus; ++hdu) {
+        int hduType = 0;
+        status = 0;
+        if (fits_movabs_hdu(fptr, hdu, &hduType, &status) != 0) continue;
+        if (hduType != IMAGE_HDU) continue;
+        int naxis = 0;
+        if (fits_get_img_dim(fptr, &naxis, &status) != 0 || naxis < 2) continue;
+        long naxes[3] = {0, 0, 1};
+        if (fits_get_img_size(fptr, std::min(naxis, 3), naxes, &status) != 0) continue;
+        if (naxes[0] <= 0 || naxes[1] <= 0) continue;
+        int bitpix = 0;
+        if (fits_get_img_equivtype(fptr, &bitpix, &status) != 0) {
+            status = 0;
+            fits_get_img_type(fptr, &bitpix, &status);
+        }
+        outNaxis = naxis;
+        outNaxes[0] = naxes[0];
+        outNaxes[1] = naxes[1];
+        outNaxes[2] = (naxis >= 3) ? naxes[2] : 1;
+        outBitpix = bitpix;
+        return true;
+    }
+    return false;
 }
 
 static void writeHistoryExtension(CCfits::FITS* pOutfile, const ImageMetadata& metadata) {
@@ -256,7 +539,7 @@ static void writeHistoryExtension(CCfits::FITS* pOutfile, const ImageMetadata& m
     fits_write_img(fptr, TBYTE, 1, naxis, const_cast<char*>(jsonBytes.constData()), &status);
 }
 
-static float determineScaleFactor(int bitpix, const std::valarray<float>& /*contents*/) {
+static float determineScaleFactor(int bitpix) {
     float scaleFactor = 1.0f;
     if (bitpix == 8) {
         scaleFactor = 255.0f;
@@ -270,140 +553,151 @@ static float determineScaleFactor(int bitpix, const std::valarray<float>& /*cont
     return scaleFactor;
 }
 
+static float determineScaleFactor(int bitpix, const std::valarray<float>& /*contents*/) {
+    return determineScaleFactor(bitpix);
+}
+
 bool FitsIO::supportsExtension(const std::string& ext) const {
     std::string lowerExt = ext;
     std::transform(lowerExt.begin(), lowerExt.end(), lowerExt.begin(), ::tolower);
-    return (lowerExt == "fits" || lowerExt == "fit" || lowerExt == "fts" ||
-            lowerExt == ".fits" || lowerExt == ".fit" || lowerExt == ".fts");
+    return (lowerExt == "fits" || lowerExt == "fit" || lowerExt == "fts" || lowerExt == "fz" ||
+            lowerExt == ".fits" || lowerExt == ".fit" || lowerExt == ".fts" || lowerExt == ".fz");
 }
 
 ImageVariant FitsIO::readImage(const std::string& filepath) {
-    try {
-        // Open FITS file for reading
-        std::unique_ptr<CCfits::FITS> pInfile(new CCfits::FITS(filepath, CCfits::Read, true));
-        CCfits::PHDU& image = pInfile->pHDU();
+    fitsfile* fptr = nullptr;
+    int status = 0;
+    if (fits_open_file(&fptr, filepath.c_str(), READONLY, &status) != 0) {
+        char errMsg[FLEN_STATUS] = {0};
+        fits_get_errstatus(status, errMsg);
+        throw std::runtime_error(std::string("CFITSIO Error opening ") + filepath + ": " + errMsg);
+    }
 
-        int axes = image.axes();
-        if (axes < 2) {
-            throw std::runtime_error("FITS file must have at least 2 dimensions");
+    struct FitsGuard {
+        fitsfile* f = nullptr;
+        ~FitsGuard() {
+            if (f) {
+                int s = 0;
+                fits_close_file(f, &s);
+            }
+        }
+    } guard{fptr};
+
+    int axes = 0;
+    long naxes[3] = {0, 0, 1};
+    int bitpix = 0;
+    if (!moveToFirstImageHdu(fptr, axes, naxes, bitpix)) {
+        throw std::runtime_error("FITS file must have at least 2 dimensions");
+    }
+
+    const long width = naxes[0];
+    const long height = naxes[1];
+    const long planeSize = width * height;
+    const float invScale = 1.0f / determineScaleFactor(bitpix);
+
+    if (axes == 2) {
+        auto grayImg = std::make_shared<GrayscaleImage>(width, height);
+        populateMetadata(fptr, grayImg->metadata());
+        float* dst = grayImg->buffer()->data();
+        int anynul = 0;
+        status = 0;
+        if (fits_read_img(fptr, TFLOAT, 1, planeSize, nullptr, dst, &anynul, &status) != 0) {
+            char errMsg[FLEN_STATUS] = {0};
+            fits_get_errstatus(status, errMsg);
+            throw std::runtime_error(std::string("CFITSIO Error reading 2D image: ") + errMsg);
+        }
+        if (invScale != 1.0f) {
+            #pragma omp parallel for schedule(static)
+            for (long idx = 0; idx < planeSize; ++idx) {
+                dst[idx] *= invScale;
+            }
+        }
+        return grayImg;
+    } else if (axes == 3) {
+        const long depth = naxes[2];
+        int drizzled = 0;
+        int dStatus = 0;
+        if (fits_read_key(fptr, TINT, "DRIZZLED", &drizzled, nullptr, &dStatus) != 0) {
+            drizzled = 0;
         }
 
-        long width = image.axis(0);
-        long height = image.axis(1);
-
-        if (axes == 2) {
-            // Grayscale image
-            std::valarray<float> contents;
-            image.read(contents);
-
-            auto grayImg = std::make_shared<GrayscaleImage>(width, height);
-            populateMetadata(pInfile.get(), grayImg->metadata());
-            auto buffer = grayImg->buffer();
-            float scale = determineScaleFactor(image.bitpix(), contents);
-            for (int y = 0; y < height; ++y) {
-                for (int x = 0; x < width; ++x) {
-                    // FITS pixel storage: row-major where axis(0) varies fastest
-                    buffer->setPixel(x, y, contents[y * width + x] / scale);
-                }
+        auto readPlane = [&](long plane1Based, float* outBuf) {
+            long fpixel[3] = {1, 1, plane1Based};
+            int anynul = 0;
+            int rStatus = 0;
+            if (fits_read_pix(fptr, TFLOAT, fpixel, planeSize, nullptr, outBuf, &anynul, &rStatus) != 0) {
+                char errMsg[FLEN_STATUS] = {0};
+                fits_get_errstatus(rStatus, errMsg);
+                throw std::runtime_error(std::string("CFITSIO Error reading 3D plane: ") + errMsg);
             }
-            return grayImg;
-        } else if (axes == 3) {
-            long depth = image.axis(2);
-            int drizzled = 0;
-            try {
-                image.readKey("DRIZZLED", drizzled);
-            } catch (...) {
-                drizzled = 0;
-            }
+        };
 
-            if (drizzled) {
-                const float nanVal = std::numeric_limits<float>::quiet_NaN();
-                if (depth == 2) {
-                    std::valarray<float> dataPlane;
-                    std::valarray<float> weightPlane;
-                    std::vector<long> stride = { 1, 1, 1 };
-                    image.read(dataPlane, { 1, 1, 1 }, { width, height, 1 }, stride);
-                    image.read(weightPlane, { 1, 1, 2 }, { width, height, 2 }, stride);
-
-                    auto grayImg = std::make_shared<GrayscaleImage>(width, height);
-                    populateMetadata(pInfile.get(), grayImg->metadata());
-                    float* dst = grayImg->buffer()->data();
-                    float scale = determineScaleFactor(image.bitpix(), dataPlane);
-                    const long total = width * height;
-                    for (long idx = 0; idx < total; ++idx) {
-                        float w = weightPlane[idx];
-                        float v = dataPlane[idx];
-                        dst[idx] = (w > 0.0f && !std::isnan(v)) ? ((v / w) / scale) : nanVal;
-                    }
-                    return grayImg;
-                } else if (depth == 6) {
-                    std::valarray<float> rPlane, rWeight;
-                    std::valarray<float> gPlane, gWeight;
-                    std::valarray<float> bPlane, bWeight;
-                    std::vector<long> stride = { 1, 1, 1 };
-                    image.read(rPlane,  { 1, 1, 1 }, { width, height, 1 }, stride);
-                    image.read(rWeight, { 1, 1, 2 }, { width, height, 2 }, stride);
-                    image.read(gPlane,  { 1, 1, 3 }, { width, height, 3 }, stride);
-                    image.read(gWeight, { 1, 1, 4 }, { width, height, 4 }, stride);
-                    image.read(bPlane,  { 1, 1, 5 }, { width, height, 5 }, stride);
-                    image.read(bWeight, { 1, 1, 6 }, { width, height, 6 }, stride);
-
-                    auto rgbImg = std::make_shared<RGBImage>(width, height);
-                    populateMetadata(pInfile.get(), rgbImg->metadata());
-                    float* dstR = rgbImg->r()->buffer()->data();
-                    float* dstG = rgbImg->g()->buffer()->data();
-                    float* dstB = rgbImg->b()->buffer()->data();
-
-                    float scaleR = determineScaleFactor(image.bitpix(), rPlane);
-                    float scaleG = determineScaleFactor(image.bitpix(), gPlane);
-                    float scaleB = determineScaleFactor(image.bitpix(), bPlane);
-
-                    const long total = width * height;
-                    for (long idx = 0; idx < total; ++idx) {
-                        float wr = rWeight[idx];
-                        float wg = gWeight[idx];
-                        float wb = bWeight[idx];
-                        dstR[idx] = (wr > 0.0f && !std::isnan(rPlane[idx])) ? ((rPlane[idx] / wr) / scaleR) : nanVal;
-                        dstG[idx] = (wg > 0.0f && !std::isnan(gPlane[idx])) ? ((gPlane[idx] / wg) / scaleG) : nanVal;
-                        dstB[idx] = (wb > 0.0f && !std::isnan(bPlane[idx])) ? ((bPlane[idx] / wb) / scaleB) : nanVal;
-                    }
-                    return rgbImg;
-                } else {
-                    throw std::runtime_error("Drizzled FITS cube must have depth of 2 or 6");
+        if (drizzled) {
+            const float nanVal = std::numeric_limits<float>::quiet_NaN();
+            if (depth == 2) {
+                auto grayImg = std::make_shared<GrayscaleImage>(width, height);
+                populateMetadata(fptr, grayImg->metadata());
+                float* dst = grayImg->buffer()->data();
+                std::vector<float> weightPlane(planeSize);
+                readPlane(1, dst);
+                readPlane(2, weightPlane.data());
+                #pragma omp parallel for schedule(static)
+                for (long idx = 0; idx < planeSize; ++idx) {
+                    float w = weightPlane[idx];
+                    float v = dst[idx];
+                    dst[idx] = (w > 0.0f && !std::isnan(v)) ? ((v / w) * invScale) : nanVal;
                 }
+                return grayImg;
+            } else if (depth == 6) {
+                auto rgbImg = std::make_shared<RGBImage>(width, height);
+                populateMetadata(fptr, rgbImg->metadata());
+                float* dstR = rgbImg->r()->buffer()->data();
+                float* dstG = rgbImg->g()->buffer()->data();
+                float* dstB = rgbImg->b()->buffer()->data();
+                std::vector<float> rWeight(planeSize), gWeight(planeSize), bWeight(planeSize);
+                readPlane(1, dstR);
+                readPlane(2, rWeight.data());
+                readPlane(3, dstG);
+                readPlane(4, gWeight.data());
+                readPlane(5, dstB);
+                readPlane(6, bWeight.data());
+
+                #pragma omp parallel for schedule(static)
+                for (long idx = 0; idx < planeSize; ++idx) {
+                    float wr = rWeight[idx];
+                    float wg = gWeight[idx];
+                    float wb = bWeight[idx];
+                    dstR[idx] = (wr > 0.0f && !std::isnan(dstR[idx])) ? ((dstR[idx] / wr) * invScale) : nanVal;
+                    dstG[idx] = (wg > 0.0f && !std::isnan(dstG[idx])) ? ((dstG[idx] / wg) * invScale) : nanVal;
+                    dstB[idx] = (wb > 0.0f && !std::isnan(dstB[idx])) ? ((dstB[idx] / wb) * invScale) : nanVal;
+                }
+                return rgbImg;
             } else {
-                std::valarray<float> contents;
-                image.read(contents);
-
-                if (depth == 3) {
-                    // Read as RGB image
-                    auto rgbImg = std::make_shared<RGBImage>(width, height);
-                    populateMetadata(pInfile.get(), rgbImg->metadata());
-                    auto bufR = rgbImg->r()->buffer();
-                    auto bufG = rgbImg->g()->buffer();
-                    auto bufB = rgbImg->b()->buffer();
-
-                    float scale = determineScaleFactor(image.bitpix(), contents);
-                    long planeSize = width * height;
-                    for (int y = 0; y < height; ++y) {
-                        for (int x = 0; x < width; ++x) {
-                            long idx = y * width + x;
-                            bufR->setPixel(x, y, contents[idx] / scale);
-                            bufG->setPixel(x, y, contents[planeSize + idx] / scale);
-                            bufB->setPixel(x, y, contents[2 * planeSize + idx] / scale);
-                        }
-                    }
-                    return rgbImg;
-                } else {
-                    // 3D FITS cube that is not 3 planes is treated as a Batch of grayscale images
-                    throw std::runtime_error("3D FITS cube with depth != 3 must be loaded as a Batch");
+                throw std::runtime_error("Drizzled FITS cube must have depth of 2 or 6");
+            }
+        } else if (depth == 3) {
+            auto rgbImg = std::make_shared<RGBImage>(width, height);
+            populateMetadata(fptr, rgbImg->metadata());
+            float* dstR = rgbImg->r()->buffer()->data();
+            float* dstG = rgbImg->g()->buffer()->data();
+            float* dstB = rgbImg->b()->buffer()->data();
+            readPlane(1, dstR);
+            readPlane(2, dstG);
+            readPlane(3, dstB);
+            if (invScale != 1.0f) {
+                #pragma omp parallel for schedule(static)
+                for (long idx = 0; idx < planeSize; ++idx) {
+                    dstR[idx] *= invScale;
+                    dstG[idx] *= invScale;
+                    dstB[idx] *= invScale;
                 }
             }
+            return rgbImg;
         } else {
-            throw std::runtime_error("Unsupported FITS dimensions");
+            throw std::runtime_error("3D FITS cube with depth != 3 must be loaded as a Batch");
         }
-    } catch (CCfits::FitsException& ex) {
-        throw std::runtime_error(std::string("CCfits Error: ") + ex.message());
+    } else {
+        throw std::runtime_error("Unsupported FITS dimensions");
     }
 }
 
@@ -594,42 +888,34 @@ bool FitsIO::writeImage(const std::string& filepath, const ImageVariant& image) 
 
         // CCfits::FITS constructor creates the file
         std::unique_ptr<CCfits::FITS> pOutfile(new CCfits::FITS(writePath, FLOAT_IMG, numAxes, naxes.data()));
-        CCfits::PHDU& phdu = pOutfile->pHDU();
 
         if (std::holds_alternative<GrayscaleImagePtr>(image)) {
-            writeMetadata(phdu, std::get<GrayscaleImagePtr>(image)->metadata());
+            writeMetadata(pOutfile.get(), std::get<GrayscaleImagePtr>(image)->metadata());
         } else {
-            writeMetadata(phdu, std::get<RGBImagePtr>(image)->metadata());
+            writeMetadata(pOutfile.get(), std::get<RGBImagePtr>(image)->metadata());
         }
 
-        long planeSize = width * height;
-        std::valarray<float> arrayData(planeSize * planes);
+        const long planeSize = width * height;
+        fitsfile* fptr = pOutfile->fitsPointer();
+        int status = 0;
 
         if (planes == 1) {
             auto img = std::get<GrayscaleImagePtr>(image);
-            auto buffer = img->buffer();
-            for (int y = 0; y < height; ++y) {
-                for (int x = 0; x < width; ++x) {
-                    arrayData[y * width + x] = buffer->pixel(x, y);
-                }
+            float* src = img->buffer()->data();
+            if (fits_write_img(fptr, TFLOAT, 1, planeSize, src, &status) != 0) {
+                return false;
             }
         } else {
             auto img = std::get<RGBImagePtr>(image);
-            auto bufR = img->r()->buffer();
-            auto bufG = img->g()->buffer();
-            auto bufB = img->b()->buffer();
-            for (int y = 0; y < height; ++y) {
-                for (int x = 0; x < width; ++x) {
-                    long idx = y * width + x;
-                    arrayData[idx] = bufR->pixel(x, y);
-                    arrayData[planeSize + idx] = bufG->pixel(x, y);
-                    arrayData[2 * planeSize + idx] = bufB->pixel(x, y);
-                }
+            long fpixelR[3] = {1, 1, 1};
+            long fpixelG[3] = {1, 1, 2};
+            long fpixelB[3] = {1, 1, 3};
+            if (fits_write_pix(fptr, TFLOAT, fpixelR, planeSize, img->r()->buffer()->data(), &status) != 0 ||
+                fits_write_pix(fptr, TFLOAT, fpixelG, planeSize, img->g()->buffer()->data(), &status) != 0 ||
+                fits_write_pix(fptr, TFLOAT, fpixelB, planeSize, img->b()->buffer()->data(), &status) != 0) {
+                return false;
             }
         }
-
-        // Write the data to FITS primary HDU
-        phdu.write(1, planeSize * planes, arrayData);
 
         // Append lossless BLASTR0_HISTORY extension HDU if operation history is present
         if (std::holds_alternative<GrayscaleImagePtr>(image)) {
@@ -677,7 +963,7 @@ bool FitsIO::writeBatch(const std::string& filepath, ImageBatchPtr batch) {
         // Write primary batch metadata
         if (count > 0) {
             FrameMetadata meta0 = batch->frameMetadata(0);
-            writeMetadata(phdu, meta0.baseMetadata);
+            writeMetadata(pOutfile.get(), meta0.baseMetadata);
         }
 
         for (int i = 0; i < count; ++i) {
@@ -707,34 +993,38 @@ bool FitsIO::writeBatch(const std::string& filepath, ImageBatchPtr batch) {
             }
         }
 
-        long planeSize = width * height;
-        std::valarray<float> arrayData(planeSize * count);
+        const long planeSize = width * height;
+        fitsfile* fptr = pOutfile->fitsPointer();
+        int status = 0;
+        std::vector<float> grayScratch;
 
         for (int i = 0; i < count; ++i) {
             ImageVariant frameImg = batch->getImage(i);
+            long fpixel[3] = {1, 1, i + 1};
             if (std::holds_alternative<GrayscaleImagePtr>(frameImg)) {
                 auto img = std::get<GrayscaleImagePtr>(frameImg);
-                auto buffer = img->buffer();
-                for (int y = 0; y < height; ++y) {
-                    for (int x = 0; x < width; ++x) {
-                        arrayData[i * planeSize + y * width + x] = buffer->pixel(x, y);
-                    }
+                if (fits_write_pix(fptr, TFLOAT, fpixel, planeSize, img->buffer()->data(), &status) != 0) {
+                    return false;
                 }
             } else {
                 auto img = std::get<RGBImagePtr>(frameImg);
-                auto bufR = img->r()->buffer();
-                auto bufG = img->g()->buffer();
-                auto bufB = img->b()->buffer();
-                for (int y = 0; y < height; ++y) {
-                    for (int x = 0; x < width; ++x) {
-                        float gray = (bufR->pixel(x, y) + bufG->pixel(x, y) + bufB->pixel(x, y)) / 3.0f;
-                        arrayData[i * planeSize + y * width + x] = gray;
-                    }
+                const float* r = img->r()->buffer()->data();
+                const float* g = img->g()->buffer()->data();
+                const float* b = img->b()->buffer()->data();
+                grayScratch.resize(planeSize);
+                #pragma omp parallel for schedule(static)
+                for (long idx = 0; idx < planeSize; ++idx) {
+                    grayScratch[idx] = (r[idx] + g[idx] + b[idx]) * (1.0f / 3.0f);
+                }
+                if (fits_write_pix(fptr, TFLOAT, fpixel, planeSize, grayScratch.data(), &status) != 0) {
+                    return false;
                 }
             }
         }
 
-        phdu.write(1, planeSize * count, arrayData);
+        if (count > 0) {
+            writeHistoryExtension(pOutfile.get(), batch->frameMetadata(0).baseMetadata);
+        }
         return true;
     } catch (CCfits::FitsException& ex) {
         std::cerr << "FITS write batch error: " << ex.message() << std::endl;
@@ -761,23 +1051,19 @@ bool FitsIO::writeDrizzleImage(const std::string& filepath, GrayscaleImagePtr da
         std::unique_ptr<CCfits::FITS> pOutfile(new CCfits::FITS(writePath, FLOAT_IMG, numAxes, naxes.data()));
         CCfits::PHDU& phdu = pOutfile->pHDU();
 
-        writeMetadata(phdu, data->metadata());
+        writeMetadata(pOutfile.get(), data->metadata());
         phdu.addKey("DRIZZLED", 1, "Image contains Drizzle Data and Weight planes");
 
-        long planeSize = width * height;
-        std::valarray<float> arrayData(planeSize * 2);
-
-        auto dataBuf = data->buffer();
-        auto weightBuf = weight->buffer();
-        
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                arrayData[y * width + x] = dataBuf->pixel(x, y);
-                arrayData[planeSize + y * width + x] = weightBuf->pixel(x, y);
-            }
+        const long planeSize = width * height;
+        fitsfile* fptr = pOutfile->fitsPointer();
+        int status = 0;
+        long fp1[3] = {1, 1, 1};
+        long fp2[3] = {1, 1, 2};
+        if (fits_write_pix(fptr, TFLOAT, fp1, planeSize, data->buffer()->data(), &status) != 0 ||
+            fits_write_pix(fptr, TFLOAT, fp2, planeSize, weight->buffer()->data(), &status) != 0) {
+            return false;
         }
-
-        phdu.write(1, planeSize * 2, arrayData);
+        writeHistoryExtension(pOutfile.get(), data->metadata());
         return true;
     } catch (CCfits::FitsException& ex) {
         std::cerr << "FITS write drizzle error: " << ex.message() << std::endl;
@@ -811,31 +1097,23 @@ bool FitsIO::writeDrizzleRGBImage(const std::string& filepath,
         std::unique_ptr<CCfits::FITS> pOutfile(new CCfits::FITS(writePath, FLOAT_IMG, numAxes, naxes.data()));
         CCfits::PHDU& phdu = pOutfile->pHDU();
 
-        writeMetadata(phdu, rData->metadata());
+        writeMetadata(pOutfile.get(), rData->metadata());
         phdu.addKey("DRIZZLED", 1, "Image contains Drizzle Data and Weight planes");
 
-        long planeSize = width * height;
-        std::valarray<float> arrayData(planeSize * 6);
-
-        auto rDataBuf = rData->buffer();
-        auto rWeightBuf = rWeight->buffer();
-        auto gDataBuf = gData->buffer();
-        auto gWeightBuf = gWeight->buffer();
-        auto bDataBuf = bData->buffer();
-        auto bWeightBuf = bWeight->buffer();
-        
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                arrayData[y * width + x] = rDataBuf->pixel(x, y);
-                arrayData[planeSize + y * width + x] = rWeightBuf->pixel(x, y);
-                arrayData[2 * planeSize + y * width + x] = gDataBuf->pixel(x, y);
-                arrayData[3 * planeSize + y * width + x] = gWeightBuf->pixel(x, y);
-                arrayData[4 * planeSize + y * width + x] = bDataBuf->pixel(x, y);
-                arrayData[5 * planeSize + y * width + x] = bWeightBuf->pixel(x, y);
-            }
+        const long planeSize = width * height;
+        fitsfile* fptr = pOutfile->fitsPointer();
+        int status = 0;
+        long fp1[3] = {1, 1, 1}, fp2[3] = {1, 1, 2}, fp3[3] = {1, 1, 3};
+        long fp4[3] = {1, 1, 4}, fp5[3] = {1, 1, 5}, fp6[3] = {1, 1, 6};
+        if (fits_write_pix(fptr, TFLOAT, fp1, planeSize, rData->buffer()->data(), &status) != 0 ||
+            fits_write_pix(fptr, TFLOAT, fp2, planeSize, rWeight->buffer()->data(), &status) != 0 ||
+            fits_write_pix(fptr, TFLOAT, fp3, planeSize, gData->buffer()->data(), &status) != 0 ||
+            fits_write_pix(fptr, TFLOAT, fp4, planeSize, gWeight->buffer()->data(), &status) != 0 ||
+            fits_write_pix(fptr, TFLOAT, fp5, planeSize, bData->buffer()->data(), &status) != 0 ||
+            fits_write_pix(fptr, TFLOAT, fp6, planeSize, bWeight->buffer()->data(), &status) != 0) {
+            return false;
         }
-
-        phdu.write(1, planeSize * 6, arrayData);
+        writeHistoryExtension(pOutfile.get(), rData->metadata());
         return true;
     } catch (CCfits::FitsException& ex) {
         std::cerr << "FITS write drizzle RGB error: " << ex.message() << std::endl;
@@ -873,12 +1151,11 @@ ImageVariant FitsIO::readImagePatch(const std::string& filepath, int xStart, int
             image.read(contents, fp, lp, stride);
 
             auto grayImg = std::make_shared<GrayscaleImage>(patchW, patchH);
-            auto buffer = grayImg->buffer();
-            float scale = determineScaleFactor(image.bitpix(), contents);
-            for (int y = 0; y < patchH; ++y) {
-                for (int x = 0; x < patchW; ++x) {
-                    buffer->setPixel(x, y, contents[y * patchW + x] / scale);
-                }
+            float* dst = grayImg->buffer()->data();
+            const float invScale = 1.0f / determineScaleFactor(image.bitpix(), contents);
+            const long total = static_cast<long>(patchW) * patchH;
+            for (long idx = 0; idx < total; ++idx) {
+                dst[idx] = contents[idx] * invScale;
             }
             return grayImg;
         } else if (axes == 3) {
@@ -892,19 +1169,16 @@ ImageVariant FitsIO::readImagePatch(const std::string& filepath, int xStart, int
                 image.read(contents, fp, lp, stride);
 
                 auto rgbImg = std::make_shared<RGBImage>(patchW, patchH);
-                auto bufR = rgbImg->r()->buffer();
-                auto bufG = rgbImg->g()->buffer();
-                auto bufB = rgbImg->b()->buffer();
+                float* dstR = rgbImg->r()->buffer()->data();
+                float* dstG = rgbImg->g()->buffer()->data();
+                float* dstB = rgbImg->b()->buffer()->data();
 
-                float scale = determineScaleFactor(image.bitpix(), contents);
-                long planeSize = patchW * patchH;
-                for (int y = 0; y < patchH; ++y) {
-                    for (int x = 0; x < patchW; ++x) {
-                        long idx = y * patchW + x;
-                        bufR->setPixel(x, y, contents[idx] / scale);
-                        bufG->setPixel(x, y, contents[planeSize + idx] / scale);
-                        bufB->setPixel(x, y, contents[2 * planeSize + idx] / scale);
-                    }
+                const float invScale = 1.0f / determineScaleFactor(image.bitpix(), contents);
+                const long planeSize = static_cast<long>(patchW) * patchH;
+                for (long idx = 0; idx < planeSize; ++idx) {
+                    dstR[idx] = contents[idx] * invScale;
+                    dstG[idx] = contents[planeSize + idx] * invScale;
+                    dstB[idx] = contents[2 * planeSize + idx] * invScale;
                 }
                 return rgbImg;
             } else {
@@ -962,29 +1236,16 @@ bool FitsIO::writeImagePatch(const std::string& filepath, const ImageVariant& pa
 
         if (planes == 1) {
             auto img = std::get<GrayscaleImagePtr>(patch);
-            auto buffer = img->buffer();
-            for (int y = 0; y < patchH; ++y) {
-                for (int x = 0; x < patchW; ++x) {
-                    arrayData[y * patchW + x] = buffer->pixel(x, y);
-                }
-            }
+            std::memcpy(&arrayData[0], img->buffer()->data(), static_cast<size_t>(planeSize) * sizeof(float));
             std::vector<long> fp = { xStart + 1, yStart + 1 };
             std::vector<long> lp = { xStart + patchW, yStart + patchH };
             std::vector<long> stride = { 1, 1 };
             phdu.write(fp, lp, stride, arrayData);
         } else {
             auto img = std::get<RGBImagePtr>(patch);
-            auto bufR = img->r()->buffer();
-            auto bufG = img->g()->buffer();
-            auto bufB = img->b()->buffer();
-            for (int y = 0; y < patchH; ++y) {
-                for (int x = 0; x < patchW; ++x) {
-                    long idx = y * patchW + x;
-                    arrayData[idx] = bufR->pixel(x, y);
-                    arrayData[planeSize + idx] = bufG->pixel(x, y);
-                    arrayData[2 * planeSize + idx] = bufB->pixel(x, y);
-                }
-            }
+            std::memcpy(&arrayData[0], img->r()->buffer()->data(), static_cast<size_t>(planeSize) * sizeof(float));
+            std::memcpy(&arrayData[planeSize], img->g()->buffer()->data(), static_cast<size_t>(planeSize) * sizeof(float));
+            std::memcpy(&arrayData[2 * planeSize], img->b()->buffer()->data(), static_cast<size_t>(planeSize) * sizeof(float));
             std::vector<long> fp = { xStart + 1, yStart + 1, 1 };
             std::vector<long> lp = { xStart + patchW, yStart + patchH, 3 };
             std::vector<long> stride = { 1, 1, 1 };

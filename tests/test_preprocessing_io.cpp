@@ -46,7 +46,10 @@
 #include "core/Preferences.h"
 #include "io/FitsIO.h"
 #include "io/XisfIO.h"
+#include "io/TiffIO.h"
+#include "io/QtImageIO.h"
 #include "io/ImageReader.h"
+#include <fitsio.h>
 #include <QUuid>
 #include <QtEndian>
 #include <limits>
@@ -1323,6 +1326,205 @@ void testOperationHistoryFitsAndWorkflow() {
     std::cout << "[+] OperationHistory, FITS Serialization & Workflow Compilation Test PASSED." << std::endl << std::endl;
 }
 
+void testFitsMetadataAndStandardFormats() {
+    std::cout << "Running FITS Metadata/MEF & Standard Image Format (TIFF/PNG/JPEG) Tests..." << std::endl;
+
+    QString tmpDir = QDir::temp().filePath("blastro_io_formats_test_" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+    QDir().mkpath(tmpDir);
+
+    // 1. FITS WCS CD matrix parity (det(CD) < 0), card types/comments, COMMENT, SWCREATE, long HISTORY wrapping
+    {
+        auto img = std::make_shared<RGBImage>(16, 16);
+        for (int i = 0; i < 16 * 16; ++i) {
+            img->r()->buffer()->data()[i] = static_cast<float>(i) / 255.0f;
+            img->g()->buffer()->data()[i] = 0.25f;
+            img->b()->buffer()->data()[i] = 0.75f;
+        }
+        auto& meta = img->metadata();
+        meta.wcsSolved = true;
+        meta.wcsRaCenter = 83.8221;
+        meta.wcsDecCenter = -5.3911;
+        meta.wcsPixelScale = 1.8;
+        meta.wcsRotation = 12.5;
+        // Standard negative-parity sky CD matrix (det < 0)
+        meta.fitsKeywords["CD1_1"] = "-0.00048815";
+        meta.fitsKeywords["CD1_2"] = "0.00010822";
+        meta.fitsKeywords["CD2_1"] = "0.00010822";
+        meta.fitsKeywords["CD2_2"] = "0.00048815";
+        meta.fitsKeywords["OBJECT"] = "12345"; // Numeric string must stay a string if typed as String
+        FitsCard objCard;
+        objCard.key = "OBJECT";
+        objCard.value = "12345";
+        objCard.comment = "Target catalog identifier";
+        objCard.type = FitsCard::Type::String;
+        meta.fitsCards.push_back(objCard);
+        FitsCard comCard;
+        comCard.key = "COMMENT";
+        comCard.value = "Preserved observatory comment line";
+        comCard.type = FitsCard::Type::Comment;
+        meta.fitsCards.push_back(comCard);
+        // Long BLastro history record (>70 chars) to test wrapping & reload deduplication
+        meta.operationHistory.push(OperationRecord::makeAlgorithm(
+            "BackgroundExtraction",
+            {{"method", "RBF"}, {"rbf_smoothing", "0.10"}},
+            QJsonObject(),
+            "BackgroundExtraction (method=RBF, smoothing=0.10, sample_grid=24x24, sigma_clip=2.5, long_extra_metadata_suffix)"));
+
+        FitsIO fits;
+        std::string fpath = QDir(tmpDir).filePath("wcs_cards.fits").toStdString();
+        assert(fits.writeImage(fpath, img));
+
+        auto reloaded = std::get<RGBImagePtr>(fits.readImage(fpath));
+        const auto& rmeta = reloaded->metadata();
+        assert(rmeta.wcsSolved);
+        // Exact negative CD1_1 preserved (not overwritten with positive synthetic cos!)
+        double cd11 = std::stod(rmeta.fitsKeywords.at("CD1_1"));
+        double cd22 = std::stod(rmeta.fitsKeywords.at("CD2_2"));
+        assert(std::abs(cd11 - (-0.00048815)) < 1e-8);
+        assert(std::abs(cd22 - 0.00048815) < 1e-8);
+        // Provenance cards written
+        assert(rmeta.fitsKeywords.count("SWCREATE") == 1);
+        assert(rmeta.fitsKeywords.at("SWCREATE").rfind("BLastro", 0) == 0);
+        assert(rmeta.fitsKeywords.count("DATE") == 1);
+        // Card type, comment, and COMMENT card preserved
+        bool foundObj = false, foundComment = false;
+        for (const auto& c : rmeta.fitsCards) {
+            if (c.key == "OBJECT") {
+                foundObj = true;
+                assert(c.type == FitsCard::Type::String);
+                assert(c.value == "12345");
+                assert(c.comment == "Target catalog identifier");
+            }
+            if (c.type == FitsCard::Type::Comment && c.value == "Preserved observatory comment line") {
+                foundComment = true;
+            }
+        }
+        assert(foundObj && foundComment);
+        // Wrapped BLastro HISTORY lines must NOT leak into upstream fitsHistory
+        assert(rmeta.fitsHistory.empty());
+        assert(rmeta.operationHistory.cursor() == 1);
+    }
+
+    // 2. Multi-Extension FITS (Primary HDU NAXIS=0, Image in HDU 2)
+    {
+        std::string mefPath = QDir(tmpDir).filePath("mef_ext2.fits").toStdString();
+        fitsfile* fptr = nullptr;
+        int status = 0;
+        std::string createPath = "!" + mefPath;
+        assert(fits_create_file(&fptr, createPath.c_str(), &status) == 0);
+        // Primary HDU: empty (NAXIS = 0) with primary keyword
+        assert(fits_create_img(fptr, SHORT_IMG, 0, nullptr, &status) == 0);
+        assert(fits_write_key(fptr, TSTRING, "INSTRUME", const_cast<char*>("MEF_CAM"), "Primary cam", &status) == 0);
+        // Extension HDU 2: 8x8 float image
+        long naxes[2] = {8, 8};
+        assert(fits_create_img(fptr, FLOAT_IMG, 2, naxes, &status) == 0);
+        std::vector<float> pix(64);
+        for (int i = 0; i < 64; ++i) pix[i] = 0.01f * static_cast<float>(i);
+        assert(fits_write_img(fptr, TFLOAT, 1, 64, pix.data(), &status) == 0);
+        assert(fits_close_file(fptr, &status) == 0);
+
+        FitsIO fits;
+        auto mefVar = fits.readImage(mefPath);
+        assert(std::holds_alternative<GrayscaleImagePtr>(mefVar));
+        auto mefImg = std::get<GrayscaleImagePtr>(mefVar);
+        assert(mefImg->width() == 8 && mefImg->height() == 8);
+        assert(std::abs(mefImg->buffer()->data()[25] - 0.25f) < 1e-5f);
+        assert(mefImg->metadata().fitsKeywords.at("INSTRUME") == "MEF_CAM");
+    }
+
+    // 3. 16-bit PNG round-trip (Grayscale & RGB) verifying >8-bit precision
+    {
+        auto gray = std::make_shared<GrayscaleImage>(16, 16);
+        // Values spaced by ~1/10000 (indistinguishable in 8-bit, exact in 16-bit)
+        for (int i = 0; i < 256; ++i) {
+            gray->buffer()->data()[i] = 0.5f + static_cast<float>(i) * 0.0001f;
+        }
+        QtImageIO qtio;
+        ImageExportOptions png16Opts;
+        png16Opts.bitDepth = 16;
+        png16Opts.pngCompression = 6;
+        png16Opts.embedSrgbProfile = true;
+
+        std::string grayPng = QDir(tmpDir).filePath("gray16.png").toStdString();
+        assert(qtio.writeImage(grayPng, gray, png16Opts));
+        auto loadedGrayVar = ImageReader::readImageAuto(grayPng);
+        assert(std::holds_alternative<GrayscaleImagePtr>(loadedGrayVar));
+        auto loadedGray = std::get<GrayscaleImagePtr>(loadedGrayVar);
+        for (int i = 0; i < 256; ++i) {
+            float expected = 0.5f + static_cast<float>(i) * 0.0001f;
+            // 16-bit quantization error is <= 0.5/65535 (~7.6e-6), vs 8-bit ~2e-3
+            assert(std::abs(loadedGray->buffer()->data()[i] - expected) < 3e-5f);
+        }
+
+        auto rgb = std::make_shared<RGBImage>(16, 16);
+        for (int i = 0; i < 256; ++i) {
+            rgb->r()->buffer()->data()[i] = 0.2f + static_cast<float>(i) * 0.0001f;
+            rgb->g()->buffer()->data()[i] = 0.4f + static_cast<float>(i) * 0.0001f;
+            rgb->b()->buffer()->data()[i] = 0.6f + static_cast<float>(i) * 0.0001f;
+        }
+        std::string rgbPng = QDir(tmpDir).filePath("rgb16.png").toStdString();
+        assert(qtio.writeImage(rgbPng, rgb, png16Opts));
+        auto loadedRgbVar = ImageReader::readImageAuto(rgbPng);
+        assert(std::holds_alternative<RGBImagePtr>(loadedRgbVar));
+        auto loadedRgb = std::get<RGBImagePtr>(loadedRgbVar);
+        assert(std::abs(loadedRgb->r()->buffer()->data()[100] - 0.21f) < 3e-5f);
+        assert(std::abs(loadedRgb->g()->buffer()->data()[100] - 0.41f) < 3e-5f);
+        assert(std::abs(loadedRgb->b()->buffer()->data()[100] - 0.61f) < 3e-5f);
+
+        // JPEG export with high quality
+        ImageExportOptions jpgOpts;
+        jpgOpts.bitDepth = 8;
+        jpgOpts.jpegQuality = 95;
+        std::string rgbJpg = QDir(tmpDir).filePath("rgb95.jpg").toStdString();
+        assert(qtio.writeImage(rgbJpg, rgb, jpgOpts));
+        auto loadedJpg = std::get<RGBImagePtr>(ImageReader::readImageAuto(rgbJpg));
+        assert(loadedJpg->width() == 16 && loadedJpg->height() == 16);
+        assert(std::abs(loadedJpg->r()->buffer()->data()[128] - 0.2128f) < 0.02f);
+    }
+
+    // 4. Native libtiff TIFF round-trip (16-bit int & 32-bit float, Grayscale & RGB, LZW/Deflate)
+    if (TiffIO::isAvailable()) {
+        TiffIO tiff;
+
+        // 32-bit float RGB TIFF with Deflate compression (including HDR values > 1.0!)
+        auto rgbF = std::make_shared<RGBImage>(16, 16);
+        for (int i = 0; i < 256; ++i) {
+            rgbF->r()->buffer()->data()[i] = 0.001234f * static_cast<float>(i);
+            rgbF->g()->buffer()->data()[i] = 1.5f + 0.001f * static_cast<float>(i);
+            rgbF->b()->buffer()->data()[i] = 0.5f;
+        }
+        ImageExportOptions tif32Opts;
+        tif32Opts.bitDepth = 32;
+        tif32Opts.isFloat = true;
+        tif32Opts.tiffCompression = ImageExportOptions::TiffCompression::Deflate;
+
+        std::string tif32Path = QDir(tmpDir).filePath("rgb_float32.tif").toStdString();
+        assert(tiff.writeImage(tif32Path, rgbF, tif32Opts));
+        auto loadedTif32 = std::get<RGBImagePtr>(ImageReader::readImageAuto(tif32Path));
+        assert(std::abs(loadedTif32->r()->buffer()->data()[100] - 0.1234f) < 1e-6f);
+        assert(std::abs(loadedTif32->g()->buffer()->data()[100] - 1.6f) < 1e-6f);
+        assert(std::abs(loadedTif32->b()->buffer()->data()[100] - 0.5f) < 1e-6f);
+
+        // 16-bit grayscale TIFF with LZW compression
+        auto gray16 = std::make_shared<GrayscaleImage>(16, 16);
+        for (int i = 0; i < 256; ++i) {
+            gray16->buffer()->data()[i] = 0.3f + static_cast<float>(i) * 0.0001f;
+        }
+        ImageExportOptions tif16Opts;
+        tif16Opts.bitDepth = 16;
+        tif16Opts.isFloat = false;
+        tif16Opts.tiffCompression = ImageExportOptions::TiffCompression::LZW;
+
+        std::string tif16Path = QDir(tmpDir).filePath("gray16.tiff").toStdString();
+        assert(tiff.writeImage(tif16Path, gray16, tif16Opts));
+        auto loadedTif16 = std::get<GrayscaleImagePtr>(ImageReader::readImageAuto(tif16Path));
+        assert(std::abs(loadedTif16->buffer()->data()[123] - (0.3f + 123 * 0.0001f)) < 3e-5f);
+    }
+
+    QDir(tmpDir).removeRecursively();
+    std::cout << "[+] FITS Metadata/MEF & Standard Image Format (TIFF/PNG/JPEG) Tests PASSED." << std::endl << std::endl;
+}
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -1340,6 +1542,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testStageCacheAndWorkdirExpansion);
     RUN_TEST(testCFASparseDrizzlePipeline);
     RUN_TEST(testOperationHistoryFitsAndWorkflow);
+    RUN_TEST(testFitsMetadataAndStandardFormats);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Preprocessing & I/O Tests PASSED!" << std::endl;
