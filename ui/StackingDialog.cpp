@@ -137,13 +137,14 @@ StackingDialog::StackingDialog(WorkspaceRegistry& workspace, QWidget* parent)
     m_outputRejMapsChk->setChecked(false);
     formLayout->addRow("", m_outputRejMapsChk);
 
-    m_scaleAdditiveChk = new QCheckBox("Additive Normalization (Median to Reference)", this);
-    m_scaleAdditiveChk->setChecked(true);
-    formLayout->addRow("", m_scaleAdditiveChk);
-
-    m_scaleMultiplicativeChk = new QCheckBox("Multiplicative Normalization (Sn to Reference)", this);
-    m_scaleMultiplicativeChk->setChecked(true);
-    formLayout->addRow("", m_scaleMultiplicativeChk);
+    m_normalizationCombo = new QComboBox(this);
+    m_normalizationCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_normalizationCombo->addItem("None", "none");
+    m_normalizationCombo->addItem("Additive (Median Offset)", "additive");
+    m_normalizationCombo->addItem("Additive + Scaling (Median + Sn)", "additive_scaling");
+    m_normalizationCombo->addItem("Multiplicative (Proportional Median)", "multiplicative");
+    m_normalizationCombo->setCurrentIndex(2); // Default: Additive + Scaling (Lights)
+    formLayout->addRow("Normalization:", m_normalizationCombo);
 
     mainLayout->addLayout(formLayout);
 
@@ -302,8 +303,7 @@ std::map<std::string, std::string> StackingDialog::getConfig() const {
     config["stacking_mode"] = Preferences::instance().getStackingMode();
     config["patch_size"] = std::to_string(m_patchSize);
     config["threads"] = std::to_string(m_threads);
-    config["scale_additive"] = m_scaleAdditiveChk->isChecked() ? "true" : "false";
-    config["scale_multiplicative"] = m_scaleMultiplicativeChk->isChecked() ? "true" : "false";
+    config["normalization"] = m_normalizationCombo->currentData().toString().toStdString();
     return config;
 }
 
@@ -345,8 +345,7 @@ QJsonObject StackingDialog::serializeState() const {
     obj["sigma_high"] = m_highClipSpin->value();
     obj["patch_size"] = m_patchSize;
     obj["threads"] = m_threads;
-    obj["scale_additive"] = m_scaleAdditiveChk->isChecked();
-    obj["scale_multiplicative"] = m_scaleMultiplicativeChk->isChecked();
+    obj["normalization"] = m_normalizationCombo->currentData().toString();
     return obj;
 }
 
@@ -373,10 +372,16 @@ void StackingDialog::restoreState(const QJsonObject& obj) {
         m_patchSize = obj["patch_size"].toInt();
     if (obj.contains("threads"))
         m_threads = obj["threads"].toInt();
-    if (obj.contains("scale_additive"))
-        m_scaleAdditiveChk->setChecked(obj["scale_additive"].toBool());
-    if (obj.contains("scale_multiplicative"))
-        m_scaleMultiplicativeChk->setChecked(obj["scale_multiplicative"].toBool());
+    if (obj.contains("normalization")) {
+        int idx = m_normalizationCombo->findData(obj["normalization"].toString());
+        if (idx >= 0) m_normalizationCombo->setCurrentIndex(idx);
+    } else if (obj.contains("scale_additive") || obj.contains("scale_multiplicative")) {
+        bool add = obj.value("scale_additive").toBool(false);
+        bool mult = obj.value("scale_multiplicative").toBool(false);
+        QString mode = (add && mult) ? "additive_scaling" : (add ? "additive" : (mult ? "multiplicative" : "none"));
+        int idx = m_normalizationCombo->findData(mode);
+        if (idx >= 0) m_normalizationCombo->setCurrentIndex(idx);
+    }
 }
 
 } // namespace blastro

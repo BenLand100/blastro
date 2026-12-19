@@ -60,6 +60,27 @@ static GrayscaleImagePtr getRegistrationChannel(const ImageVariant& img) {
     return nullptr;
 }
 
+static std::string resolveNormalizationConfig(const std::map<std::string, std::string>& config,
+                                              const std::string& prefix,
+                                              const std::string& defaultNorm) {
+    const std::string key = prefix + "_normalization";
+    auto it = config.find(key);
+    if (it != config.end() && !it->second.empty()) {
+        return it->second;
+    }
+    const std::string addKey = prefix + "_scale_additive";
+    const std::string multKey = prefix + "_scale_multiplicative";
+    if (config.count(addKey) || config.count(multKey)) {
+        bool useAdd = config.count(addKey) && (config.at(addKey) == "true");
+        bool useMult = config.count(multKey) && (config.at(multKey) == "true");
+        if (useAdd && useMult) return "additive_scaling";
+        if (useAdd) return "additive";
+        if (useMult) return "multiplicative";
+        return "none";
+    }
+    return defaultNorm;
+}
+
 
 std::function<bool()> PreprocessingPipeline::s_cancelCallback = nullptr;
 
@@ -526,8 +547,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                         {"rejection", config.count("bias_dark_rejection") ? config.at("bias_dark_rejection") : "sigmaclip"},
                         {"sigma_low", config.count("bias_dark_sigma_low") ? config.at("bias_dark_sigma_low") : "3.0"},
                         {"sigma_high", config.count("bias_dark_sigma_high") ? config.at("bias_dark_sigma_high") : "3.0"},
-                        {"scale_additive", config.count("bias_dark_scale_additive") ? config.at("bias_dark_scale_additive") : "false"},
-                        {"scale_multiplicative", config.count("bias_dark_scale_multiplicative") ? config.at("bias_dark_scale_multiplicative") : "false"},
+                        {"normalization", resolveNormalizationConfig(config, "bias_dark", "none")},
                         {"quantile_low", "0.2"},
                         {"quantile_high", "0.2"}
                     }, [&]() {
@@ -598,8 +618,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                         {"rejection", config.count("bias_dark_rejection") ? config.at("bias_dark_rejection") : "sigmaclip"},
                         {"sigma_low", config.count("bias_dark_sigma_low") ? config.at("bias_dark_sigma_low") : "3.0"},
                         {"sigma_high", config.count("bias_dark_sigma_high") ? config.at("bias_dark_sigma_high") : "3.0"},
-                        {"scale_additive", config.count("bias_dark_scale_additive") ? config.at("bias_dark_scale_additive") : "false"},
-                        {"scale_multiplicative", config.count("bias_dark_scale_multiplicative") ? config.at("bias_dark_scale_multiplicative") : "false"},
+                        {"normalization", resolveNormalizationConfig(config, "bias_dark", "none")},
                         {"quantile_low", "0.2"},
                         {"quantile_high", "0.2"}
                     }, [&]() {
@@ -706,8 +725,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                         {"rejection", config.count("flat_rejection") ? config.at("flat_rejection") : "sigmaclip"},
                         {"sigma_low", config.count("flat_sigma_low") ? config.at("flat_sigma_low") : "3.0"},
                         {"sigma_high", config.count("flat_sigma_high") ? config.at("flat_sigma_high") : "3.0"},
-                        {"scale_additive", config.count("flat_scale_additive") ? config.at("flat_scale_additive") : "false"},
-                        {"scale_multiplicative", config.count("flat_scale_multiplicative") ? config.at("flat_scale_multiplicative") : "false"},
+                        {"normalization", resolveNormalizationConfig(config, "flat", "multiplicative")},
                         {"quantile_low", "0.2"},
                         {"quantile_high", "0.2"}
                     }, [&]() {
@@ -1501,8 +1519,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
 
             Logger::info("Preprocessing", QString("Stacking final preprocessed master light for batch %1...").arg(QString::fromStdString(name)));
             
-            bool scaleAdditive = config.count("light_scale_additive") ? (config.at("light_scale_additive") == "true") : true;
-            bool scaleMultiplicative = config.count("light_scale_multiplicative") ? (config.at("light_scale_multiplicative") == "true") : true;
+            std::string lightNorm = resolveNormalizationConfig(config, "light", "additive_scaling");
             bool autocrop = config.count("autocrop") ? (config.at("autocrop") == "true") : false;
             bool correctPedestal = config.count("correct_pedestal") ? (config.at("correct_pedestal") == "true") : false;
             bool clampMax = config.count("clamp_max") ? (config.at("clamp_max") == "true") : false;
@@ -1522,8 +1539,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 {"quantile_high", "0.2"},
                 {"weighting", config.count("light_weight_method") ? config.at("light_weight_method") : "none"},
                 {"output_rejection_maps", config.count("light_output_rejection_maps") ? config.at("light_output_rejection_maps") : "false"},
-                {"scale_additive", scaleAdditive ? "true" : "false"},
-                {"scale_multiplicative", scaleMultiplicative ? "true" : "false"}
+                {"normalization", lightNorm}
             }, [&]() {
                 if (!keepIntermediate) {
                     if (workspace.contains(alignedBatchName)) {

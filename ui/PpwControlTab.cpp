@@ -291,6 +291,16 @@ QWidget* PreprocessingWizardDialog::createControlTab() {
 
     controlLayout->addSpacing(4);
 
+    auto initNormalizationCombo = [](QComboBox* combo, const QString& defaultMode) {
+        combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        combo->addItem("None", "none");
+        combo->addItem("Additive (Median Offset)", "additive");
+        combo->addItem("Additive + Scaling (Median + Sn)", "additive_scaling");
+        combo->addItem("Multiplicative (Proportional Median)", "multiplicative");
+        int idx = combo->findData(defaultMode);
+        if (idx >= 0) combo->setCurrentIndex(idx);
+    };
+
     // ── Section 3: Bias / Dark Stacking Settings (collapsed) ─────────────────
     {
         auto [hdr, body, form] = makeSectionHeader("Bias / Dark Stacking Settings", false);
@@ -302,10 +312,8 @@ QWidget* PreprocessingWizardDialog::createControlTab() {
             m_biasDarkSigmaLowSpin,     m_biasDarkSigmaHighSpin,
             "average", "sigmaclip", 3.0, 3.0);
 
-        m_biasDarkScaleAdditiveChk->setChecked(false);
-        form->addRow("Additive Normalization:", m_biasDarkScaleAdditiveChk);
-        m_biasDarkScaleMultiplicativeChk->setChecked(false);
-        form->addRow("Multiplicative Normalization:", m_biasDarkScaleMultiplicativeChk);
+        initNormalizationCombo(m_biasDarkNormalizationCombo, "none");
+        form->addRow("Normalization:", m_biasDarkNormalizationCombo);
     }
 
     controlLayout->addSpacing(4);
@@ -321,10 +329,8 @@ QWidget* PreprocessingWizardDialog::createControlTab() {
             m_flatSigmaLowSpin,     m_flatSigmaHighSpin,
             "average", "sigmaclip", 3.0, 3.0);
 
-        m_flatScaleAdditiveChk->setChecked(false);
-        form->addRow("Additive Normalization:", m_flatScaleAdditiveChk);
-        m_flatScaleMultiplicativeChk->setChecked(true);
-        form->addRow("Multiplicative Normalization:", m_flatScaleMultiplicativeChk);
+        initNormalizationCombo(m_flatNormalizationCombo, "multiplicative");
+        form->addRow("Normalization:", m_flatNormalizationCombo);
     }
 
     controlLayout->addSpacing(4);
@@ -579,11 +585,8 @@ QWidget* PreprocessingWizardDialog::createControlTab() {
         m_lightOutputRejMapsChk->setChecked(false);
         form->addRow("Rejection Maps:", m_lightOutputRejMapsChk);
 
-        m_lightScaleAdditiveChk->setChecked(true);
-        form->addRow("Additive Normalization:", m_lightScaleAdditiveChk);
-
-        m_lightScaleMultiplicativeChk->setChecked(true);
-        form->addRow("Multiplicative Normalization:", m_lightScaleMultiplicativeChk);
+        initNormalizationCombo(m_lightNormalizationCombo, "additive_scaling");
+        form->addRow("Normalization:", m_lightNormalizationCombo);
     }
 
     controlLayout->addSpacing(4);
@@ -762,15 +765,13 @@ QJsonObject PreprocessingWizardDialog::serializeControlState() const {
     obj["bias_dark_rejection"] = m_biasDarkRejectionCombo->currentData().toString();
     obj["bias_dark_sigma_low"] = m_biasDarkSigmaLowSpin->value();
     obj["bias_dark_sigma_high"] = m_biasDarkSigmaHighSpin->value();
-    obj["bias_dark_scale_additive"] = m_biasDarkScaleAdditiveChk->isChecked();
-    obj["bias_dark_scale_multiplicative"] = m_biasDarkScaleMultiplicativeChk->isChecked();
+    obj["bias_dark_normalization"] = m_biasDarkNormalizationCombo->currentData().toString();
     // Flat Stacking
     obj["flat_stack_method"] = m_flatStackMethodCombo->currentData().toString();
     obj["flat_rejection"] = m_flatRejectionCombo->currentData().toString();
     obj["flat_sigma_low"] = m_flatSigmaLowSpin->value();
     obj["flat_sigma_high"] = m_flatSigmaHighSpin->value();
-    obj["flat_scale_additive"] = m_flatScaleAdditiveChk->isChecked();
-    obj["flat_scale_multiplicative"] = m_flatScaleMultiplicativeChk->isChecked();
+    obj["flat_normalization"] = m_flatNormalizationCombo->currentData().toString();
     // Registration
     obj["star_min_snr"] = m_starMinSnrSpin->value();
     obj["star_min_fwhm"] = m_starMinFwhmSpin->value();
@@ -806,9 +807,8 @@ QJsonObject PreprocessingWizardDialog::serializeControlState() const {
     obj["bge_auto_exclude"] = m_bgeAutoExcludeChk->isChecked();
     obj["bge_max_deviation"] = m_bgeMaxDeviationSpin->value();
     obj["bge_max_structure"] = m_bgeMaxStructureSpin->value();
-    // Scaling Normalizations
-    obj["scale_additive"] = m_lightScaleAdditiveChk->isChecked();
-    obj["scale_multiplicative"] = m_lightScaleMultiplicativeChk->isChecked();
+    // Light Stacking Normalization
+    obj["light_normalization"] = m_lightNormalizationCombo->currentData().toString();
     // Postprocessing
     obj["autocrop"] = m_autocropChk->isChecked();
     obj["correct_pedestal"] = m_correctPedestalChk->isChecked();
@@ -856,14 +856,24 @@ void PreprocessingWizardDialog::restoreControlState(const QJsonObject& obj) {
     if (obj.contains("bias_dark_rejection")) setCombo(m_biasDarkRejectionCombo, obj["bias_dark_rejection"].toString());
     if (obj.contains("bias_dark_sigma_low")) m_biasDarkSigmaLowSpin->setValue(obj["bias_dark_sigma_low"].toDouble());
     if (obj.contains("bias_dark_sigma_high")) m_biasDarkSigmaHighSpin->setValue(obj["bias_dark_sigma_high"].toDouble());
-    if (obj.contains("bias_dark_scale_additive")) m_biasDarkScaleAdditiveChk->setChecked(obj["bias_dark_scale_additive"].toBool());
-    if (obj.contains("bias_dark_scale_multiplicative")) m_biasDarkScaleMultiplicativeChk->setChecked(obj["bias_dark_scale_multiplicative"].toBool());
+    if (obj.contains("bias_dark_normalization")) {
+        setCombo(m_biasDarkNormalizationCombo, obj["bias_dark_normalization"].toString());
+    } else if (obj.contains("bias_dark_scale_additive") || obj.contains("bias_dark_scale_multiplicative")) {
+        bool add = obj.value("bias_dark_scale_additive").toBool(false);
+        bool mult = obj.value("bias_dark_scale_multiplicative").toBool(false);
+        setCombo(m_biasDarkNormalizationCombo, (add && mult) ? "additive_scaling" : (add ? "additive" : (mult ? "multiplicative" : "none")));
+    }
     if (obj.contains("flat_stack_method")) setCombo(m_flatStackMethodCombo, obj["flat_stack_method"].toString());
     if (obj.contains("flat_rejection")) setCombo(m_flatRejectionCombo, obj["flat_rejection"].toString());
     if (obj.contains("flat_sigma_low")) m_flatSigmaLowSpin->setValue(obj["flat_sigma_low"].toDouble());
     if (obj.contains("flat_sigma_high")) m_flatSigmaHighSpin->setValue(obj["flat_sigma_high"].toDouble());
-    if (obj.contains("flat_scale_additive")) m_flatScaleAdditiveChk->setChecked(obj["flat_scale_additive"].toBool());
-    if (obj.contains("flat_scale_multiplicative")) m_flatScaleMultiplicativeChk->setChecked(obj["flat_scale_multiplicative"].toBool());
+    if (obj.contains("flat_normalization")) {
+        setCombo(m_flatNormalizationCombo, obj["flat_normalization"].toString());
+    } else if (obj.contains("flat_scale_additive") || obj.contains("flat_scale_multiplicative")) {
+        bool add = obj.value("flat_scale_additive").toBool(false);
+        bool mult = obj.value("flat_scale_multiplicative").toBool(false);
+        setCombo(m_flatNormalizationCombo, (add && mult) ? "additive_scaling" : (add ? "additive" : (mult ? "multiplicative" : "none")));
+    }
     if (obj.contains("star_min_snr")) m_starMinSnrSpin->setValue(obj["star_min_snr"].toDouble());
     if (obj.contains("star_min_fwhm")) m_starMinFwhmSpin->setValue(obj["star_min_fwhm"].toDouble());
     if (obj.contains("star_detection_method")) setCombo(m_starDetectionMethodCombo, obj["star_detection_method"].toString());
@@ -896,8 +906,13 @@ void PreprocessingWizardDialog::restoreControlState(const QJsonObject& obj) {
     if (obj.contains("bge_auto_exclude")) m_bgeAutoExcludeChk->setChecked(obj["bge_auto_exclude"].toBool());
     if (obj.contains("bge_max_deviation")) m_bgeMaxDeviationSpin->setValue(obj["bge_max_deviation"].toDouble());
     if (obj.contains("bge_max_structure")) m_bgeMaxStructureSpin->setValue(obj["bge_max_structure"].toDouble());
-    if (obj.contains("scale_additive")) m_lightScaleAdditiveChk->setChecked(obj["scale_additive"].toBool());
-    if (obj.contains("scale_multiplicative")) m_lightScaleMultiplicativeChk->setChecked(obj["scale_multiplicative"].toBool());
+    if (obj.contains("light_normalization")) {
+        setCombo(m_lightNormalizationCombo, obj["light_normalization"].toString());
+    } else if (obj.contains("scale_additive") || obj.contains("scale_multiplicative")) {
+        bool add = obj.value("scale_additive").toBool(false);
+        bool mult = obj.value("scale_multiplicative").toBool(false);
+        setCombo(m_lightNormalizationCombo, (add && mult) ? "additive_scaling" : (add ? "additive" : (mult ? "multiplicative" : "none")));
+    }
     if (obj.contains("autocrop")) m_autocropChk->setChecked(obj["autocrop"].toBool());
     if (obj.contains("correct_pedestal")) m_correctPedestalChk->setChecked(obj["correct_pedestal"].toBool());
     if (obj.contains("clamp_max")) m_clampMaxChk->setChecked(obj["clamp_max"].toBool());

@@ -54,8 +54,7 @@ private:
     QDoubleSpinBox* m_lowClipSpin;
     QDoubleSpinBox* m_highClipSpin;
     QCheckBox* m_outputRejMapsChk;
-    QCheckBox* m_scaleAdditiveChk;
-    QCheckBox* m_scaleMultiplicativeChk;
+    QComboBox* m_normalizationCombo;
     QLabel* m_clipLabel = nullptr;
     QLabel* m_slashLabel = nullptr;
 

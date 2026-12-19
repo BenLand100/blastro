@@ -632,8 +632,18 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
     std::string mode = config.count("stacking_mode") ? config.at("stacking_mode") : "chunked";
     int patchSize = config.count("patch_size") ? std::stoi(config.at("patch_size")) : 1024;
 
-    bool useAdditive = config.count("scale_additive") ? (config.at("scale_additive") == "true") : false;
-    bool useMultiplicative = config.count("scale_multiplicative") ? (config.at("scale_multiplicative") == "true") : false;
+    std::string normalization = "none";
+    if (config.count("normalization") && !config.at("normalization").empty()) {
+        normalization = config.at("normalization");
+    } else if (config.count("scale_additive") || config.count("scale_multiplicative")) {
+        // Legacy boolean fallback for older presets/scripts
+        bool useAdditive = config.count("scale_additive") ? (config.at("scale_additive") == "true") : false;
+        bool useMultiplicative = config.count("scale_multiplicative") ? (config.at("scale_multiplicative") == "true") : false;
+        if (useAdditive && useMultiplicative) normalization = "additive_scaling";
+        else if (useAdditive) normalization = "additive";
+        else if (useMultiplicative) normalization = "multiplicative";
+        else normalization = "none";
+    }
     std::string weighting = config.count("weighting") ? config.at("weighting")
                           : (config.count("weight_method") ? config.at("weight_method") : "none");
     bool outputRejectionMaps = config.count("output_rejection_maps") ? (config.at("output_rejection_maps") == "true") : false;
@@ -646,7 +656,7 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
         omp_set_num_threads(threads);
     }
 
-    Logger::header("Stacking", QString("Starting execution. Input batch: %1, output master: %2, method: %3, rejection: %4, weighting: %5, rejMaps: %6, mode: %7, additive scale: %8, multiplicative scale: %9, threads: %10")
+    Logger::header("Stacking", QString("Starting execution. Input batch: %1, output master: %2, method: %3, rejection: %4, weighting: %5, rejMaps: %6, mode: %7, normalization: %8, threads: %9")
                    .arg(QString::fromStdString(inputName))
                    .arg(QString::fromStdString(outputName))
                    .arg(QString::fromStdString(method))
@@ -654,7 +664,7 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
                    .arg(QString::fromStdString(weighting))
                    .arg(outputRejectionMaps)
                    .arg(QString::fromStdString(mode))
-                   .arg(useAdditive).arg(useMultiplicative).arg(threads));
+                   .arg(QString::fromStdString(normalization)).arg(threads));
 
     QElapsedTimer totalTimer;
     totalTimer.start();
@@ -717,8 +727,27 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
     std::vector<double> coeffAG(numSelected, 1.0), coeffBG(numSelected, 0.0);
     std::vector<double> coeffAB(numSelected, 1.0), coeffBB(numSelected, 0.0);
 
-    if (useAdditive || useMultiplicative) {
-        Logger::info("Stacking", QString("Using frame %1 as the normalization reference.").arg(refIdx));
+    if (normalization != "none") {
+        Logger::info("Stacking", QString("Using frame %1 as the normalization reference (%2).")
+                     .arg(refIdx).arg(QString::fromStdString(normalization)));
+
+        auto computeNormCoeffs = [&](double refMed, double refSn, double med, double sn, double& outA, double& outB) {
+            if (normalization == "additive") {
+                outA = 1.0;
+                outB = refMed - med;
+            } else if (normalization == "additive_scaling") {
+                double scale = (sn > 1e-9) ? (refSn / sn) : 1.0;
+                outA = scale;
+                outB = refMed - med * scale;
+            } else if (normalization == "multiplicative") {
+                double scale = (std::abs(med) > 1e-9) ? (refMed / med) : 1.0;
+                outA = scale;
+                outB = 0.0;
+            } else {
+                outA = 1.0;
+                outB = 0.0;
+            }
+        };
 
         double refMedR = 0.0, refSnR = 1.0;
         double refMedG = 0.0, refSnG = 1.0;
@@ -753,28 +782,14 @@ void StackingAlgorithm::execute(WorkspaceRegistry& workspace,
                 MathUtils::estimateImageStats(rgb->g()->buffer()->data(), rgb->width() * rgb->height(), medG, snG, 2000);
                 MathUtils::estimateImageStats(rgb->b()->buffer()->data(), rgb->width() * rgb->height(), medB, snB, 2000);
 
-                double scaleR = useMultiplicative ? (refSnR / (snR > 1e-9 ? snR : 1e-9)) : 1.0;
-                double offsetR = useAdditive ? refMedR : medR;
-                coeffAR[i] = scaleR;
-                coeffBR[i] = offsetR - medR * scaleR;
-
-                double scaleG = useMultiplicative ? (refSnG / (snG > 1e-9 ? snG : 1e-9)) : 1.0;
-                double offsetG = useAdditive ? refMedG : medG;
-                coeffAG[i] = scaleG;
-                coeffBG[i] = offsetG - medG * scaleG;
-
-                double scaleB = useMultiplicative ? (refSnB / (snB > 1e-9 ? snB : 1e-9)) : 1.0;
-                double offsetB = useAdditive ? refMedB : medB;
-                coeffAB[i] = scaleB;
-                coeffBB[i] = offsetB - medB * scaleB;
+                computeNormCoeffs(refMedR, refSnR, medR, snR, coeffAR[i], coeffBR[i]);
+                computeNormCoeffs(refMedG, refSnG, medG, snG, coeffAG[i], coeffBG[i]);
+                computeNormCoeffs(refMedB, refSnB, medB, snB, coeffAB[i], coeffBB[i]);
             } else {
                 auto gray = std::get<GrayscaleImagePtr>(frame);
                 MathUtils::estimateImageStats(gray->buffer()->data(), gray->width() * gray->height(), medG, snG, 2000);
 
-                double scaleG = useMultiplicative ? (refSnG / (snG > 1e-9 ? snG : 1e-9)) : 1.0;
-                double offsetG = useAdditive ? refMedG : medG;
-                coeffAG[i] = scaleG;
-                coeffBG[i] = offsetG - medG * scaleG;
+                computeNormCoeffs(refMedG, refSnG, medG, snG, coeffAG[i], coeffBG[i]);
             }
             batch->clearCache(idx);
         }

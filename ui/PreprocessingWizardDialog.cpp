@@ -94,15 +94,13 @@ PreprocessingWizardDialog::PreprocessingWizardDialog(WorkspaceRegistry& workspac
       m_biasDarkRejectionCombo(new QComboBox(this)),
       m_biasDarkSigmaLowSpin(new QDoubleSpinBox(this)),
       m_biasDarkSigmaHighSpin(new QDoubleSpinBox(this)),
-      m_biasDarkScaleAdditiveChk(new QCheckBox(this)),
-      m_biasDarkScaleMultiplicativeChk(new QCheckBox(this)),
+      m_biasDarkNormalizationCombo(new QComboBox(this)),
       // Flat Stacking
       m_flatStackMethodCombo(new QComboBox(this)),
       m_flatRejectionCombo(new QComboBox(this)),
       m_flatSigmaLowSpin(new QDoubleSpinBox(this)),
       m_flatSigmaHighSpin(new QDoubleSpinBox(this)),
-      m_flatScaleAdditiveChk(new QCheckBox(this)),
-      m_flatScaleMultiplicativeChk(new QCheckBox(this)),
+      m_flatNormalizationCombo(new QComboBox(this)),
       // Registration
       m_starMinSnrSpin(new QDoubleSpinBox(this)),
       m_starMinFwhmSpin(new QDoubleSpinBox(this)),
@@ -137,8 +135,7 @@ PreprocessingWizardDialog::PreprocessingWizardDialog(WorkspaceRegistry& workspac
       m_lightRejectionCombo(new QComboBox(this)),
       m_lightSigmaLowSpin(new QDoubleSpinBox(this)),
       m_lightSigmaHighSpin(new QDoubleSpinBox(this)),
-      m_lightScaleAdditiveChk(new QCheckBox(this)),
-      m_lightScaleMultiplicativeChk(new QCheckBox(this)),
+      m_lightNormalizationCombo(new QComboBox(this)),
       // Postprocessing
       m_autocropChk(new QCheckBox("Autocrop Stacks (Crop to common bounding rectangle)", this)),
       m_correctPedestalChk(new QCheckBox("Correct Pedestal (Remove Negative Values)", this)),

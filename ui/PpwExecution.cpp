@@ -162,15 +162,13 @@ void PreprocessingWizardDialog::onRunCalibrationRegister() {
     config["bias_dark_rejection"]    = m_biasDarkRejectionCombo->currentData().toString().toStdString();
     config["bias_dark_sigma_low"]    = QString::number(m_biasDarkSigmaLowSpin->value()).toStdString();
     config["bias_dark_sigma_high"]   = QString::number(m_biasDarkSigmaHighSpin->value()).toStdString();
-    config["bias_dark_scale_additive"]       = m_biasDarkScaleAdditiveChk->isChecked() ? "true" : "false";
-    config["bias_dark_scale_multiplicative"] = m_biasDarkScaleMultiplicativeChk->isChecked() ? "true" : "false";
+    config["bias_dark_normalization"]        = m_biasDarkNormalizationCombo->currentData().toString().toStdString();
     // Flat stacking settings
     config["flat_stack_method"]  = m_flatStackMethodCombo->currentData().toString().toStdString();
     config["flat_rejection"]     = m_flatRejectionCombo->currentData().toString().toStdString();
     config["flat_sigma_low"]     = QString::number(m_flatSigmaLowSpin->value()).toStdString();
     config["flat_sigma_high"]    = QString::number(m_flatSigmaHighSpin->value()).toStdString();
-    config["flat_scale_additive"]            = m_flatScaleAdditiveChk->isChecked() ? "true" : "false";
-    config["flat_scale_multiplicative"]      = m_flatScaleMultiplicativeChk->isChecked() ? "true" : "false";
+    config["flat_normalization"]             = m_flatNormalizationCombo->currentData().toString().toStdString();
 
     auto joinPaths = [](const std::vector<std::string>& paths) -> std::string {
         std::string res;
@@ -443,10 +441,8 @@ void PreprocessingWizardDialog::onResumeStacking() {
     config["light_sigma_low"]    = QString::number(m_lightSigmaLowSpin->value()).toStdString();
     config["light_sigma_high"]   = QString::number(m_lightSigmaHighSpin->value()).toStdString();
     config["light_output_rejection_maps"] = m_lightOutputRejMapsChk->isChecked() ? "true" : "false";
-    config["light_scale_additive"]       = m_lightScaleAdditiveChk->isChecked() ? "true" : "false";
-    config["light_scale_multiplicative"] = m_lightScaleMultiplicativeChk->isChecked() ? "true" : "false";
-    config["scale_additive"]             = m_lightScaleAdditiveChk->isChecked() ? "true" : "false";
-    config["scale_multiplicative"]       = m_lightScaleMultiplicativeChk->isChecked() ? "true" : "false";
+    config["light_normalization"]            = m_lightNormalizationCombo->currentData().toString().toStdString();
+    config["normalization"]                  = m_lightNormalizationCombo->currentData().toString().toStdString();
 
     // Postprocessing settings
     config["autocrop"] = m_autocropChk->isChecked() ? "true" : "false";

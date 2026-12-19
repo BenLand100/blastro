@@ -887,12 +887,41 @@ void testStackingMethodsAndNormalization() {
         [normFrames](int i) { return normFrames[i]; },
         normNames));
     auto normCfg = stackConfig("norm_batch", "norm_stacked", "ram");
-    normCfg["scale_additive"] = "true";
-    normCfg["scale_multiplicative"] = "false";
+    normCfg["normalization"] = "additive";
     stacker.execute(ws, normCfg);
     auto normOut = std::get<GrayscaleImagePtr>(ws.getElement("norm_stacked"));
     // Reference frame 0 has median ~0.103, so normalized stack should be ~0.103, NOT ~0.303
     assert(approxEqual(normOut->buffer()->pixel(16, 16), 0.103, 0.01));
+
+    // Multiplicative normalization (flats): scales proportionally around zero, preserving vignetting ratio
+    std::vector<ImageVariant> flatFrames;
+    std::vector<std::string> flatNames;
+    const float flatFactors[3] = {1.0f, 2.0f, 0.5f};
+    for (int i = 0; i < 3; ++i) {
+        auto img = std::make_shared<GrayscaleImage>(W, H);
+        float* d = img->buffer()->data();
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                // Center=0.4, corners=0.2 (2:1 vignetting profile) scaled by flatFactors[i]
+                float vignette = (x < 4 && y < 4) ? 0.2f : 0.4f;
+                d[y * W + x] = vignette * flatFactors[i];
+            }
+        }
+        flatFrames.push_back(img);
+        flatNames.push_back("flat_" + std::to_string(i));
+    }
+    ws.registerElement("mult_flat_batch", std::make_shared<ImageBatch>(
+        static_cast<int>(flatFrames.size()),
+        [flatFrames](int i) { return flatFrames[i]; },
+        flatNames));
+    auto multCfg = stackConfig("mult_flat_batch", "mult_flat_stacked", "ram");
+    multCfg["normalization"] = "multiplicative";
+    multCfg["rejection"] = "none";
+    stacker.execute(ws, multCfg);
+    auto multOut = std::get<GrayscaleImagePtr>(ws.getElement("mult_flat_stacked"));
+    // Reference frame 0 has center=0.4, corner=0.2; multiplicative normalization preserves both exactly
+    assert(approxEqual(multOut->buffer()->pixel(16, 16), 0.4, 1e-4));
+    assert(approxEqual(multOut->buffer()->pixel(0, 0), 0.2, 1e-4));
 
     std::cout << "[+] Stacking Methods & Normalization Test PASSED." << std::endl << std::endl;
 }

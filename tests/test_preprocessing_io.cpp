@@ -353,8 +353,7 @@ void testPreprocessingPostprocessing() {
         {"out_dir", tempDir},
         {"run_bge", "false"},
         {"align_mutually", "false"},
-        {"light_scale_additive", "false"},
-        {"light_scale_multiplicative", "false"},
+        {"light_normalization", "none"},
         {"correct_pedestal", "true"},
         {"clamp_max", "true"},
         {"platesolve_stacks", "false"}
@@ -1162,8 +1161,7 @@ void testCFASparseDrizzlePipeline() {
         {"bge_grid_rows", "6"},
         {"light_stack_method", "average"},
         {"light_rejection", "none"},
-        {"scale_additive", "true"},
-        {"scale_multiplicative", "true"},
+        {"light_normalization", "additive_scaling"},
         {"autocrop", "true"}
     };
     pipe.execute(ws, cfg2);

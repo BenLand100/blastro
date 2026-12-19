@@ -138,7 +138,7 @@ Open **Automation -> Preprocessing Wizard** to automate calibration, star detect
 
 - **Supported Formats**: Accepts FITS (`.fits`, `.fit`, `.fts`) and monolithic XISF 1.0 (`.xisf`) files, including pre-built PixInsight WBPP calibration masters (`MasterBias`, `MasterDark`, `MasterFlat`) which are loaded directly without re-stacking.
 - **Stage 1 (Calibration, Star Finding & Registration)**: Matches bias/dark/flat masters to light frames by sensor gain, dimensions, exposure, binning, and filter, then detects stars and registers frames so you can inspect and filter them before stacking.
-- **Stage 2 (Background Normalization, Alignment & Stacking)**: Re-projects reference background sample grids onto target frames, performs single-pass mutual alignment (defaulting to **Drizzle** at `1.0×` scale for both mono and OSC), and stacks with optional additive/multiplicative normalization.
+- **Stage 2 (Background Normalization, Alignment & Stacking)**: Re-projects reference background sample grids onto target frames, performs single-pass mutual alignment (defaulting to **Drizzle** at `1.0×` scale for both mono and OSC), and stacks with selectable normalization (`None`, `Additive`, `Additive + Scaling`, or `Multiplicative`).
 - **Output Controls**:
   - **Open Calibration Stacks / Open Light Masters**: Automatically opens master frames in the workspace upon completion.
   - **Keep Intermediate Files**: Moves calibrated flats, calibrated/debayered lights, and aligned lights into structured subfolders (`flat_calib`, `light_calib`, `light_align`) inside your output directory.

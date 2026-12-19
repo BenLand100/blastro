@@ -146,16 +146,14 @@ private:
     QComboBox* m_biasDarkRejectionCombo;
     QDoubleSpinBox* m_biasDarkSigmaLowSpin;
     QDoubleSpinBox* m_biasDarkSigmaHighSpin;
-    QCheckBox* m_biasDarkScaleAdditiveChk;
-    QCheckBox* m_biasDarkScaleMultiplicativeChk;
+    QComboBox* m_biasDarkNormalizationCombo;
 
     // Control Tab — Flat Stacking section
     QComboBox* m_flatStackMethodCombo;
     QComboBox* m_flatRejectionCombo;
     QDoubleSpinBox* m_flatSigmaLowSpin;
     QDoubleSpinBox* m_flatSigmaHighSpin;
-    QCheckBox* m_flatScaleAdditiveChk;
-    QCheckBox* m_flatScaleMultiplicativeChk;
+    QComboBox* m_flatNormalizationCombo;
 
     // Control Tab — Registration (Star Finding) section
     QDoubleSpinBox* m_starMinSnrSpin;
@@ -196,8 +194,7 @@ private:
     QDoubleSpinBox* m_lightSigmaLowSpin;
     QDoubleSpinBox* m_lightSigmaHighSpin;
     QCheckBox* m_lightOutputRejMapsChk;
-    QCheckBox* m_lightScaleAdditiveChk;
-    QCheckBox* m_lightScaleMultiplicativeChk;
+    QComboBox* m_lightNormalizationCombo;
 
     // Control Tab — Postprocessing section
     QCheckBox* m_autocropChk;

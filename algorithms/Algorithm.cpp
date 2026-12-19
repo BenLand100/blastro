@@ -177,8 +177,7 @@ ParameterSchema Algorithm::schemaForName(const std::string& name) {
             P::makeBool("output_rejection_maps", "Output Rejection Maps", false, "Register per-pixel low/high rejection fraction maps in the workspace."),
             P::makeEnum("stacking_mode", "Memory Mode", "chunked", {"chunked", "ram", "full"}, "Chunked patch stacking vs full RAM stacking."),
             P::makeInt("patch_size", "Patch Size", 1024, true, 2, true, 16384, "Tile dimension in pixels for chunked mode."),
-            P::makeBool("scale_additive", "Additive Normalization", false, "Match frame sky background medians."),
-            P::makeBool("scale_multiplicative", "Multiplicative Normalization", false, "Match frame signal scale factors."),
+            P::makeEnum("normalization", "Normalization", "none", {"none", "additive", "additive_scaling", "multiplicative"}, "Per-frame normalization before stacking: none (bias/dark), additive (median offset), additive_scaling (median + Sn scale for lights), or multiplicative (proportional median scale for flats)."),
             P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
         });
     }

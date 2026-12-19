@@ -34,6 +34,12 @@ To process large astronomical frames with thousands of stars quickly, `StarFinde
 - **All-NaN Pixel Propagation**: If every frame contains `NaN` at a pixel coordinate, the output pixel must be set to `NaN`.
 - **Sorting Safety**: Always filter out `NaN` values before passing arrays to `std::sort` for median or quantile evaluation.
 
+### Per-Frame Stacking Normalization (`normalization`)
+- **`none`**: Leaves pixel values untouched ($I' = I$; default for Bias and Dark masters).
+- **`additive`**: Aligns frame background medians via additive offset ($I' = I - m_i + m_{\text{ref}}$).
+- **`additive_scaling`**: Aligns both median and Rousseeuw $S_n$ dispersion ($I' = \frac{s_{\text{ref}}}{s_i}(I - m_i) + m_{\text{ref}}$; default for Light frames).
+- **`multiplicative`**: Scales proportionally around zero ($I' = I \cdot \frac{m_{\text{ref}}}{m_i}$; default for Flat masters to preserve vignetting ratios).
+
 ---
 
 ## 3. High-Performance Image Alignment & Interpolation
