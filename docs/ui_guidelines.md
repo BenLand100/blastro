@@ -113,8 +113,8 @@ All algorithm dialogs follow these sizing rules:
 - **`WorkflowDialog` (`Automation -> Workflow Builder & Runner...`)**: Reorders/edits recorded steps and executes them via `WorkflowRunner` across a single workspace image, multiple workspace images, a workspace `ImageBatch`, or a list/folder of files on disk. Kept enabled during `setProcessingState(true)` so users can click **Cancel**.
 - **Specialized Dialogs & Widgets**:
   - `ExportImageDialog`: Multi-format export UI (TIFF/PNG/JPEG/XISF/BMP) with optional bake-current-display-stretch.
-  - `BatchFilterDialog` & `StatsPlotWidget`: Interactive metric-range scatter filtering for `ImageBatch` and PPW frame selection.
-  - `BatchImageWidget`: Batch frame navigation and inclusion controls embedded in `WorkspaceImageWindow`.
+  - `BatchFilterDialog` & `StatsPlotWidget`: Interactive metric-range scatter filtering stored directly on `ImageBatch`. Effective frame inclusion (`ImageBatch::isFrameSelected`) is a dynamic logical AND of the frame's physical manual checkbox (`isFrameManuallySelected`) and all active metric filters. `StatsPlotWidget` renders 3-state dots (green filled = included, red filled = excluded by the plotted metric, red unfilled = excluded by manual checkbox or another metric) and only lists registration metrics (`dx`/`dy`/`theta`) when registered frames exist.
+  - `BatchImageWidget`: Batch frame navigation and inclusion controls embedded in `WorkspaceImageWindow`. The checkbox and Spacebar toggle manual inclusion only, while the red `X` overlay and dropdown `[X]` styling reflect the dynamic logical AND.
   - `HistogramBaseWidget` (`HtWidget`, `GhsWidget`, `CurvesWidget`): Interactive histogram and spline stretch widgets used inside `StretchingDialog`.
   - `PCCResultsWindow`: Transient diagnostic window plotting R/G and B/G photometric regressions and SPCC system spectral response curves.
 

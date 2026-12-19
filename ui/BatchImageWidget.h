@@ -57,6 +57,7 @@ private slots:
 
 private:
     void updateComboBoxItems();
+    void updateSelectionDisplay();
     void updateBottomBarReadout();
 
     ImageBatchPtr m_batch;

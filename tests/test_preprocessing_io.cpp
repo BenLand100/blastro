@@ -1949,6 +1949,108 @@ void testRealReferenceFitsNormalization() {
 }
 
 
+void testBatchDynamicFilteringAndSerialization() {
+    std::cout << "--- Testing ImageBatch Dynamic Logical-AND Filtering & Serialization ---" << std::endl;
+
+    auto dummyLoader = [](int) -> ImageVariant {
+        return std::make_shared<GrayscaleImage>(8, 8);
+    };
+    ImageBatchPtr batch = std::make_shared<ImageBatch>(
+        4, dummyLoader,
+        std::vector<std::string>{"f0", "f1", "f2", "f3"},
+        std::vector<std::string>{"/tmp/f0.fits", "/tmp/f1.fits", "/tmp/f2.fits", "/tmp/f3.fits"});
+
+    // Populate star-found (unregistered!) metadata
+    const int stars[4] = {100, 80, 40, 120};
+    const double fwhms[4] = {2.0, 2.5, 4.5, 3.5};
+    const double snrs[4] = {50.0, 45.0, 20.0, 60.0};
+    const double skies[4] = {0.01, 0.02, 0.05, 0.015};
+    for (int i = 0; i < 4; ++i) {
+        FrameMetadata meta;
+        meta.registered = false;
+        meta.starCount = stars[i];
+        meta.fwhm = fwhms[i];
+        meta.snr = snrs[i];
+        meta.skyBackground = skies[i];
+        batch->setFrameMetadata(i, meta);
+    }
+
+    // 1. Initially all frames are included
+    for (int i = 0; i < 4; ++i) {
+        assert(batch->isFrameManuallySelected(i));
+        assert(batch->isFrameSelected(i));
+        assert(batch->frameFilterStatus(i, "fwhm") == FrameFilterStatus::Included);
+    }
+
+    // 2. Filtering on FWHM in an unregistered batch must NOT exclude all frames due to dx/dy/theta
+    batch->setMetricFilter("fwhm", 1.5, 3.0);
+    assert(batch->isFrameSelected(0) == true);   // fwhm 2.0
+    assert(batch->isFrameSelected(1) == true);   // fwhm 2.5
+    assert(batch->isFrameSelected(2) == false);  // fwhm 4.5
+    assert(batch->isFrameSelected(3) == false);  // fwhm 3.5
+
+    // Manual checkboxes remain checked even when excluded by metric filter
+    for (int i = 0; i < 4; ++i) {
+        assert(batch->isFrameManuallySelected(i) == true);
+    }
+
+    // 3. Check 3-state status on FWHM vs Star Count
+    assert(batch->frameFilterStatus(0, "fwhm") == FrameFilterStatus::Included);
+    assert(batch->frameFilterStatus(2, "fwhm") == FrameFilterStatus::ExcludedByMetric);
+    assert(batch->frameFilterStatus(2, "starCount") == FrameFilterStatus::ExcludedByOther);
+
+    // 4. Add a second metric filter (starCount >= 90) and uncheck frame 0 manually
+    batch->setMetricFilter("starCount", 90.0, 150.0);
+    batch->setFrameManuallySelected(0, false);
+
+    // Frame 0: passes fwhm & starCount, fails manual -> ExcludedByOther on both metrics
+    assert(batch->isFrameSelected(0) == false);
+    assert(batch->frameFilterStatus(0, "fwhm") == FrameFilterStatus::ExcludedByOther);
+    assert(batch->frameFilterStatus(0, "starCount") == FrameFilterStatus::ExcludedByOther);
+
+    // Frame 1: passes fwhm (2.5), fails starCount (80 < 90), manual true
+    assert(batch->isFrameSelected(1) == false);
+    assert(batch->frameFilterStatus(1, "fwhm") == FrameFilterStatus::ExcludedByOther);
+    assert(batch->frameFilterStatus(1, "starCount") == FrameFilterStatus::ExcludedByMetric);
+
+    // Frame 2: fails both fwhm and starCount
+    assert(batch->isFrameSelected(2) == false);
+    assert(batch->frameFilterStatus(2, "fwhm") == FrameFilterStatus::ExcludedByMetric);
+    assert(batch->frameFilterStatus(2, "starCount") == FrameFilterStatus::ExcludedByMetric);
+
+    // Frame 3: fails fwhm (3.5), passes starCount (120)
+    assert(batch->isFrameSelected(3) == false);
+    assert(batch->frameFilterStatus(3, "fwhm") == FrameFilterStatus::ExcludedByMetric);
+    assert(batch->frameFilterStatus(3, "starCount") == FrameFilterStatus::ExcludedByOther);
+
+    // 5. ProjectDataSerializer round-trip preserves manual selection and metric filters
+    WorkspaceRegistry reg;
+    reg.registerElement("test_batch", batch);
+    QJsonObject serialized = ProjectDataSerializer::serializeWorkspace("/tmp", reg);
+
+    WorkspaceRegistry restoredReg;
+    ProjectDataSerializer::restoreWorkspaceData(serialized, "/tmp", restoredReg);
+    assert(restoredReg.contains("test_batch"));
+    auto restoredBatch = std::get<ImageBatchPtr>(restoredReg.getElement("test_batch"));
+    assert(restoredBatch->count() == 4);
+    assert(restoredBatch->isFrameManuallySelected(0) == false);
+    assert(restoredBatch->isFrameManuallySelected(1) == true);
+    assert(restoredBatch->hasMetricFilter("fwhm"));
+    assert(restoredBatch->hasMetricFilter("starCount"));
+    assert(std::abs(restoredBatch->metricFilter("fwhm").second - 3.0) < 1e-9);
+    assert(restoredBatch->isFrameSelected(0) == false);
+    assert(restoredBatch->isFrameSelected(1) == false);
+
+    // 6. Clearing all metric filters restores frames 1, 2, 3 while keeping frame 0 manually unchecked
+    batch->clearAllMetricFilters();
+    assert(batch->isFrameSelected(0) == false);
+    assert(batch->isFrameSelected(1) == true);
+    assert(batch->isFrameSelected(2) == true);
+    assert(batch->isFrameSelected(3) == true);
+
+    std::cout << "[+] ImageBatch Dynamic Logical-AND Filtering & Serialization Test PASSED." << std::endl << std::endl;
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     blastro_test::installSilentMessageHandler();
@@ -1969,6 +2071,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testCoreSubsystemsAndThreadSafety);
     RUN_TEST(testFitsXisfTiffBitDepthsAndErrors);
     RUN_TEST(testRealReferenceFitsNormalization);
+    RUN_TEST(testBatchDynamicFilteringAndSerialization);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Preprocessing & I/O Tests PASSED!" << std::endl;

@@ -458,12 +458,14 @@ void PreprocessingWizardDialog::changeEvent(QEvent* event) {
                     if (QTableWidgetItem* checkItem = m_selectionTable->item(row, 0)) {
                         int frameIdx = checkItem->data(Qt::UserRole).toInt();
                         if (frameIdx >= 0 && frameIdx < batch->count()) {
-                            bool selected = batch->isFrameSelected(frameIdx);
-                            checkItem->setCheckState(selected ? Qt::Checked : Qt::Unchecked);
+                            bool manual = batch->isFrameManuallySelected(frameIdx);
+                            checkItem->setCheckState(manual ? Qt::Checked : Qt::Unchecked);
                         }
                     }
                 }
                 m_selectionTable->blockSignals(false);
+                updateSelectionTableFilterFlags();
+                onMetricChanged(m_metricCombo->currentIndex());
                 m_plotWidget->update();
             }
         }

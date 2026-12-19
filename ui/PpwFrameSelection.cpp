@@ -106,11 +106,10 @@ void PreprocessingWizardDialog::onMetricChanged(int index) {
 
     m_plotWidget->setBatch(batch, metric);
 
-    std::string rangeKey = m_registeredLightsName + "_" + metric;
-    if (m_filterRanges.find(rangeKey) == m_filterRanges.end()) {
-        m_filterRanges[rangeKey] = { m_plotWidget->absoluteMin(), m_plotWidget->absoluteMax() };
+    std::pair<double, double> range = { m_plotWidget->dataMin(), m_plotWidget->dataMax() };
+    if (batch->hasMetricFilter(metric)) {
+        range = batch->metricFilter(metric);
     }
-    auto range = m_filterRanges[rangeKey];
 
     int decimals = 2;
     double step = 0.5;
@@ -145,55 +144,9 @@ void PreprocessingWizardDialog::onRangeChanged(double minVal, double maxVal) {
     auto batch = std::get<ImageBatchPtr>(m_workspace.getElement(m_registeredLightsName));
     std::string metric = m_plotWidget->currentMetric();
 
-    std::string rangeKey = m_registeredLightsName + "_" + metric;
-    m_filterRanges[rangeKey] = {minVal, maxVal};
-
-    const std::vector<std::string> metrics = {"starCount", "fwhm", "snr", "skyBackground"};
-    std::vector<bool> matches(batch->count(), true);
-    for (int i = 0; i < batch->count(); ++i) {
-        auto meta = batch->frameMetadata(i);
-        bool match = true;
-        if (!meta.registered) {
-            match = false;
-        } else {
-            for (const auto& m : metrics) {
-                std::string key = m_registeredLightsName + "_" + m;
-                if (m_filterRanges.find(key) == m_filterRanges.end()) {
-                    m_filterRanges[key] = getAbsoluteRangeForBatch(batch, m);
-                }
-                auto range = m_filterRanges[key];
-                double val = 0.0;
-                if (m == "starCount") val = meta.starCount;
-                else if (m == "fwhm") val = meta.fwhm;
-                else if (m == "snr") val = meta.snr;
-                else if (m == "skyBackground") val = meta.skyBackground;
-
-                if (val < range.first - 1e-9 || val > range.second + 1e-9) {
-                    match = false;
-                    break;
-                }
-            }
-        }
-        matches[i] = match;
-        batch->setFrameSelected(i, match);
-    }
-
-    m_selectionTable->blockSignals(true);
-    for (int row = 0; row < m_selectionTable->rowCount(); ++row) {
-        QTableWidgetItem* checkItem = m_selectionTable->item(row, 0);
-        if (!checkItem) continue;
-        int frameIdx = checkItem->data(Qt::UserRole).toInt();
-        if (frameIdx < 0 || frameIdx >= batch->count()) continue;
-        auto meta = batch->frameMetadata(frameIdx);
-        if (!meta.registered) {
-            checkItem->setCheckState(Qt::Unchecked);
-            checkItem->setFlags(Qt::ItemIsSelectable);
-        } else {
-            checkItem->setCheckState(matches[frameIdx] ? Qt::Checked : Qt::Unchecked);
-            checkItem->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
-        }
-    }
-    m_selectionTable->blockSignals(false);
+    batch->setMetricFilter(metric, minVal, maxVal);
+    updateSelectionTableFilterFlags();
+    m_plotWidget->update();
 
     notifyBatchViewsUpdated();
 }
@@ -204,10 +157,11 @@ void PreprocessingWizardDialog::saveCurrentSelectionStates() {
     auto batch = std::get<ImageBatchPtr>(m_workspace.getElement(m_registeredLightsName));
     for (int row = 0; row < m_selectionTable->rowCount(); ++row) {
         if (QTableWidgetItem* checkItem = m_selectionTable->item(row, 0)) {
+            if (!(checkItem->flags() & Qt::ItemIsUserCheckable)) continue;
             int frameIdx = checkItem->data(Qt::UserRole).toInt();
             if (frameIdx >= 0 && frameIdx < batch->count()) {
                 bool checked = (checkItem->checkState() == Qt::Checked);
-                batch->setFrameSelected(frameIdx, checked);
+                batch->setFrameManuallySelected(frameIdx, checked);
             }
         }
     }
@@ -259,7 +213,6 @@ void PreprocessingWizardDialog::onFilterSelectionChanged(int index) {
         m_selectionTable->setRowCount(0);
         m_selectionTable->blockSignals(true);
 
-        const std::vector<std::string> metrics = {"starCount", "fwhm", "snr", "skyBackground"};
         const QColor warnRowBg(255, 193, 7, 32);
         const QColor warnText("#FFB74D");
         const QColor errText("#F44336");
@@ -270,33 +223,11 @@ void PreprocessingWizardDialog::onFilterSelectionChanged(int index) {
             auto* checkItem = new CheckStateTableWidgetItem();
             checkItem->setData(Qt::UserRole, i);
             auto meta = batch->frameMetadata(i);
-            bool match = batch->isFrameSelected(i);
-            if (!meta.registered) {
-                match = false;
-            } else {
-                for (const auto& m : metrics) {
-                    std::string key = m_registeredLightsName + "_" + m;
-                    if (m_filterRanges.find(key) == m_filterRanges.end()) {
-                        m_filterRanges[key] = getAbsoluteRangeForBatch(batch, m);
-                    }
-                    auto range = m_filterRanges[key];
-                    double val = 0.0;
-                    if (m == "starCount") val = meta.starCount;
-                    else if (m == "fwhm") val = meta.fwhm;
-                    else if (m == "snr") val = meta.snr;
-                    else if (m == "skyBackground") val = meta.skyBackground;
-
-                    if (val < range.first - 1e-9 || val > range.second + 1e-9) {
-                        match = false;
-                        break;
-                    }
-                }
-            }
             if (!meta.registered) {
                 checkItem->setCheckState(Qt::Unchecked);
                 checkItem->setFlags(Qt::ItemIsSelectable);
             } else {
-                checkItem->setCheckState(match ? Qt::Checked : Qt::Unchecked);
+                checkItem->setCheckState(batch->isFrameManuallySelected(i) ? Qt::Checked : Qt::Unchecked);
                 checkItem->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
             }
             m_selectionTable->setItem(i, 0, checkItem);
@@ -354,6 +285,7 @@ void PreprocessingWizardDialog::onFilterSelectionChanged(int index) {
             }
 
             QTableWidgetItem* flagItem = new QTableWidgetItem(flags.join(", "));
+            flagItem->setData(Qt::UserRole, flags.join(", "));
             flagItem->setFlags(Qt::ItemIsSelectable | Qt::ItemIsEnabled);
             if (!flags.isEmpty()) {
                 flagItem->setForeground(meta.registered ? warnText : errText);
@@ -369,33 +301,52 @@ void PreprocessingWizardDialog::onFilterSelectionChanged(int index) {
             m_selectionTable->setItem(i, 7, flagItem);
         }
         m_selectionTable->blockSignals(false);
+        updateSelectionTableFilterFlags();
         m_selectionTable->setSortingEnabled(wasSorting);
         m_selectionTable->resizeColumnsToContents();
     }
 }
 
-std::pair<double, double> PreprocessingWizardDialog::getAbsoluteRangeForBatch(ImageBatchPtr batch, const std::string& metric) {
-    if (!batch || batch->count() == 0) return {0.0, 1.0};
-    int count = batch->count();
-    double minVal = std::numeric_limits<double>::max();
-    double maxVal = -std::numeric_limits<double>::max();
-    for (int i = 0; i < count; ++i) {
-        auto meta = batch->frameMetadata(i);
-        double v = 0.0;
-        if (metric == "starCount") v = meta.starCount;
-        else if (metric == "fwhm") v = meta.fwhm;
-        else if (metric == "snr") v = meta.snr;
-        else if (metric == "skyBackground") v = meta.skyBackground;
+void PreprocessingWizardDialog::updateSelectionTableFilterFlags() {
+    if (m_registeredLightsName.empty() || !m_workspace.contains(m_registeredLightsName)) return;
+    auto batch = std::get<ImageBatchPtr>(m_workspace.getElement(m_registeredLightsName));
+    const QColor errText("#F44336");
+    const QColor warnText("#FFB74D");
+    const QColor normalText("#dddddd");
 
-        if (v < minVal) minVal = v;
-        if (v > maxVal) maxVal = v;
+    m_selectionTable->blockSignals(true);
+    for (int row = 0; row < m_selectionTable->rowCount(); ++row) {
+        QTableWidgetItem* checkItem = m_selectionTable->item(row, 0);
+        QTableWidgetItem* nameItem = m_selectionTable->item(row, 1);
+        QTableWidgetItem* flagItem = m_selectionTable->item(row, 7);
+        if (!checkItem || !flagItem) continue;
+        int frameIdx = checkItem->data(Qt::UserRole).toInt();
+        if (frameIdx < 0 || frameIdx >= batch->count()) continue;
+
+        auto meta = batch->frameMetadata(frameIdx);
+        bool manual = batch->isFrameManuallySelected(frameIdx);
+        bool effective = batch->isFrameSelected(frameIdx);
+        bool filteredOut = meta.registered && manual && !effective;
+
+        QString baseFlags = flagItem->data(Qt::UserRole).toString();
+        QStringList displayFlags;
+        if (filteredOut) displayFlags << "Filtered";
+        if (!baseFlags.isEmpty()) displayFlags << baseFlags;
+        flagItem->setText(displayFlags.join(", "));
+
+        if (!meta.registered || filteredOut) {
+            flagItem->setForeground(errText);
+        } else if (!baseFlags.isEmpty()) {
+            flagItem->setForeground(warnText);
+        } else {
+            flagItem->setForeground(normalText);
+        }
+
+        if (nameItem) {
+            nameItem->setForeground(effective ? normalText : errText);
+        }
     }
-    if (minVal == maxVal) {
-        double pad = (metric == "skyBackground") ? 1e-4 : 1.0;
-        minVal -= pad;
-        maxVal += pad;
-    }
-    return {minVal, maxVal};
+    m_selectionTable->blockSignals(false);
 }
 
 void PreprocessingWizardDialog::onSpinBoxChanged() {
@@ -447,7 +398,8 @@ void PreprocessingWizardDialog::onSelectionTableItemChanged(QTableWidgetItem* it
     if (frameIdx < 0 || frameIdx >= batch->count()) return;
     
     bool checked = (item->checkState() == Qt::Checked);
-    batch->setFrameSelected(frameIdx, checked);
+    batch->setFrameManuallySelected(frameIdx, checked);
+    updateSelectionTableFilterFlags();
     m_plotWidget->update();
     
     notifyBatchViewsUpdated();

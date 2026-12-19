@@ -27,8 +27,16 @@
 #include <memory>
 #include <mutex>
 #include <array>
+#include <map>
+#include <string>
 
 namespace blastro {
+
+enum class FrameFilterStatus {
+    Included,          // Passes manual checkbox AND all active metric filters
+    ExcludedByMetric,  // Fails the currently plotted metric's active filter
+    ExcludedByOther    // Passes the currently plotted metric, but fails manual checkbox or another metric's filter
+};
 
 using ImageVariant = std::variant<GrayscaleImagePtr, RGBImagePtr>;
 
@@ -61,8 +69,25 @@ public:
     ImageVariant getImage(int index);
 
     std::string frameName(int index) const;
+    // Dynamic inclusion: logical AND of manual checkbox and all active metric filters
     bool isFrameSelected(int index) const;
+    // Sets the manual checkbox state (alias for setFrameManuallySelected)
     void setFrameSelected(int index, bool selected);
+
+    bool isFrameManuallySelected(int index) const;
+    void setFrameManuallySelected(int index, bool selected);
+
+    // Metric filter ranges (logical AND criteria)
+    void setMetricFilter(const std::string& metric, double minVal, double maxVal);
+    void clearMetricFilter(const std::string& metric);
+    void clearAllMetricFilters();
+    bool hasMetricFilter(const std::string& metric) const;
+    std::pair<double, double> metricFilter(const std::string& metric) const;
+    std::map<std::string, std::pair<double, double>> metricFilters() const;
+
+    bool frameMetricValue(int index, const std::string& metric, double& outVal) const;
+    bool framePassesMetricFilter(int index, const std::string& metric) const;
+    FrameFilterStatus frameFilterStatus(int index, const std::string& metric) const;
 
     std::string frameFilepath(int index) const;
     void setFrameFilepath(int index, const std::string& path);
@@ -87,12 +112,17 @@ public:
     std::vector<std::pair<double, double>> bgeControlPointsForFrame(int frameIndex) const;
 
 private:
+    bool frameMetricValueUnlocked(int index, const std::string& metric, double& outVal) const;
+    bool framePassesMetricFilterUnlocked(int index, const std::string& metric) const;
+    bool isFrameSelectedUnlocked(int index) const;
+
     int m_count;
     std::vector<FrameLoader> m_loaders;
     std::vector<ImageVariant> m_cache;
     std::vector<std::string> m_names;
     std::vector<std::string> m_filepaths;
     std::vector<bool> m_selected;
+    std::map<std::string, std::pair<double, double>> m_metricFilters;
     std::vector<FrameMetadata> m_metadata;
     std::vector<std::pair<double, double>> m_bgeControlPoints;
     int m_bgeRefFrameIndex = -1;

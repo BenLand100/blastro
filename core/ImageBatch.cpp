@@ -18,6 +18,7 @@
 
 #include "core/ImageBatch.h"
 #include "core/MathUtils.h"
+#include <cmath>
 #include <stdexcept>
 
 namespace blastro {
@@ -94,7 +95,80 @@ std::string ImageBatch::frameName(int index) const {
     return m_names[index];
 }
 
+bool ImageBatch::frameMetricValueUnlocked(int index, const std::string& metric, double& outVal) const {
+    const FrameMetadata& meta = m_metadata[index];
+    if (metric == "starCount") {
+        outVal = static_cast<double>(meta.starCount);
+        return true;
+    }
+    if (metric == "fwhm") {
+        outVal = meta.fwhm;
+        return true;
+    }
+    if (metric == "snr") {
+        outVal = meta.snr;
+        return true;
+    }
+    if (metric == "skyBackground") {
+        outVal = meta.skyBackground;
+        return true;
+    }
+    if (metric == "dx") {
+        if (!meta.registered) return false;
+        outVal = meta.dx;
+        return true;
+    }
+    if (metric == "dy") {
+        if (!meta.registered) return false;
+        outVal = meta.dy;
+        return true;
+    }
+    if (metric == "theta") {
+        if (!meta.registered) return false;
+        outVal = meta.theta * 180.0 / M_PI;
+        return true;
+    }
+    return false;
+}
+
+bool ImageBatch::framePassesMetricFilterUnlocked(int index, const std::string& metric) const {
+    auto it = m_metricFilters.find(metric);
+    if (it == m_metricFilters.end()) {
+        return true;
+    }
+    double val = 0.0;
+    if (!frameMetricValueUnlocked(index, metric, val)) {
+        return false;
+    }
+    const double eps = 1e-9;
+    return val >= it->second.first - eps && val <= it->second.second + eps;
+}
+
+bool ImageBatch::isFrameSelectedUnlocked(int index) const {
+    if (!m_selected[index]) {
+        return false;
+    }
+    for (const auto& pair : m_metricFilters) {
+        if (!framePassesMetricFilterUnlocked(index, pair.first)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool ImageBatch::isFrameSelected(int index) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (index < 0 || index >= m_count) {
+        throw std::out_of_range("Batch index out of range");
+    }
+    return isFrameSelectedUnlocked(index);
+}
+
+void ImageBatch::setFrameSelected(int index, bool selected) {
+    setFrameManuallySelected(index, selected);
+}
+
+bool ImageBatch::isFrameManuallySelected(int index) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (index < 0 || index >= m_count) {
         throw std::out_of_range("Batch index out of range");
@@ -102,12 +176,85 @@ bool ImageBatch::isFrameSelected(int index) const {
     return m_selected[index];
 }
 
-void ImageBatch::setFrameSelected(int index, bool selected) {
+void ImageBatch::setFrameManuallySelected(int index, bool selected) {
     std::lock_guard<std::mutex> lock(m_mutex);
     if (index < 0 || index >= m_count) {
         throw std::out_of_range("Batch index out of range");
     }
     m_selected[index] = selected;
+}
+
+void ImageBatch::setMetricFilter(const std::string& metric, double minVal, double maxVal) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (minVal > maxVal) {
+        std::swap(minVal, maxVal);
+    }
+    m_metricFilters[metric] = {minVal, maxVal};
+}
+
+void ImageBatch::clearMetricFilter(const std::string& metric) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_metricFilters.erase(metric);
+}
+
+void ImageBatch::clearAllMetricFilters() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_metricFilters.clear();
+}
+
+bool ImageBatch::hasMetricFilter(const std::string& metric) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_metricFilters.find(metric) != m_metricFilters.end();
+}
+
+std::pair<double, double> ImageBatch::metricFilter(const std::string& metric) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_metricFilters.find(metric);
+    if (it != m_metricFilters.end()) {
+        return it->second;
+    }
+    return {0.0, 0.0};
+}
+
+std::map<std::string, std::pair<double, double>> ImageBatch::metricFilters() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_metricFilters;
+}
+
+bool ImageBatch::frameMetricValue(int index, const std::string& metric, double& outVal) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (index < 0 || index >= m_count) {
+        throw std::out_of_range("Batch index out of range");
+    }
+    return frameMetricValueUnlocked(index, metric, outVal);
+}
+
+bool ImageBatch::framePassesMetricFilter(int index, const std::string& metric) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (index < 0 || index >= m_count) {
+        throw std::out_of_range("Batch index out of range");
+    }
+    return framePassesMetricFilterUnlocked(index, metric);
+}
+
+FrameFilterStatus ImageBatch::frameFilterStatus(int index, const std::string& metric) const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (index < 0 || index >= m_count) {
+        throw std::out_of_range("Batch index out of range");
+    }
+    if (!framePassesMetricFilterUnlocked(index, metric)) {
+        return FrameFilterStatus::ExcludedByMetric;
+    }
+    if (!m_selected[index]) {
+        return FrameFilterStatus::ExcludedByOther;
+    }
+    for (const auto& pair : m_metricFilters) {
+        if (pair.first == metric) continue;
+        if (!framePassesMetricFilterUnlocked(index, pair.first)) {
+            return FrameFilterStatus::ExcludedByOther;
+        }
+    }
+    return FrameFilterStatus::Included;
 }
 
 std::string ImageBatch::frameFilepath(int index) const {

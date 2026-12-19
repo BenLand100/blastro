@@ -22,8 +22,9 @@
 #include <QDoubleSpinBox>
 #include <QLabel>
 #include <QPushButton>
-#include <map>
+#include <string>
 #include <utility>
+#include <vector>
 #include "core/ImageBatch.h"
 #include "StatsPlotWidget.h"
 
@@ -45,13 +46,13 @@ private slots:
     void selectAll();
     void deselectAll();
     void invertSelection();
+    void resetAllFilters();
 
 private:
-    void applyFilter();
+    void applyFilterRange(double minVal, double maxVal);
     void updateLabels();
+    void updateMetricComboLabels();
     void updateSpinBoxRanges();
-    void resetFilters();
-    std::pair<double, double> getAbsoluteRange(const std::string& metric);
 
     ImageBatchPtr m_batch;
     int m_currentFrameIdx;
@@ -62,7 +63,7 @@ private:
     QDoubleSpinBox* m_maxSpin;
     QLabel* m_summaryLabel;
 
-    std::map<std::string, std::pair<double, double>> m_filterRanges;
+    std::vector<std::pair<QString, std::string>> m_availableMetrics;
 };
 
 } // namespace blastro

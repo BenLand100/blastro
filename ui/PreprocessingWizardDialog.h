@@ -258,8 +258,7 @@ private:
     bool m_stage1Completed = false;
     bool m_automatedMode = false;
 
-    std::pair<double, double> getAbsoluteRangeForBatch(ImageBatchPtr batch, const std::string& metric);
-    std::map<std::string, std::pair<double, double>> m_filterRanges;
+    void updateSelectionTableFilterFlags();
 
     // Platesolve Hint Auto-Sampling & Manual Override Tracking State
     bool m_raManuallyEdited = false;

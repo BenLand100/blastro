@@ -94,7 +94,7 @@ QJsonObject ProjectDataSerializer::serializeWorkspace(const QString& projectDir,
                     auto pe = pathEntry(QString::fromStdString(batch->frameFilepath(i)), projectDir);
                     frame["path"] = pe["path"];
                     frame["path_type"] = pe["path_type"];
-                    frame["selected"] = batch->isFrameSelected(i);
+                    frame["selected"] = batch->isFrameManuallySelected(i);
 
                     FrameMetadata meta = batch->frameMetadata(i);
                     QJsonObject metaObj;
@@ -131,6 +131,17 @@ QJsonObject ProjectDataSerializer::serializeWorkspace(const QString& projectDir,
                     frames.append(frame);
                 }
                 elemObj["frames"] = frames;
+                auto filters = batch->metricFilters();
+                if (!filters.empty()) {
+                    QJsonObject filtersObj;
+                    for (const auto& pair : filters) {
+                        QJsonObject rangeObj;
+                        rangeObj["min"] = pair.second.first;
+                        rangeObj["max"] = pair.second.second;
+                        filtersObj[QString::fromStdString(pair.first)] = rangeObj;
+                    }
+                    elemObj["metric_filters"] = filtersObj;
+                }
             }
         }
         elements.append(elemObj);
@@ -171,7 +182,7 @@ void ProjectDataSerializer::restoreWorkspaceData(const QJsonObject& obj,
                 for (int i = 0; i < batch->count() && i < frames.size(); ++i) {
                     QJsonObject frame = frames[i].toObject();
                     if (frame.contains("selected")) {
-                        batch->setFrameSelected(i, frame["selected"].toBool());
+                        batch->setFrameManuallySelected(i, frame["selected"].toBool());
                     }
                     if (frame.contains("metadata")) {
                         QJsonObject metaObj = frame["metadata"].toObject();
@@ -207,6 +218,17 @@ void ProjectDataSerializer::restoreWorkspaceData(const QJsonObject& obj,
                             }
                         }
                         batch->setFrameMetadata(i, meta);
+                    }
+                }
+                if (elem.contains("metric_filters")) {
+                    QJsonObject filtersObj = elem["metric_filters"].toObject();
+                    for (auto it = filtersObj.begin(); it != filtersObj.end(); ++it) {
+                        QJsonObject rangeObj = it.value().toObject();
+                        if (rangeObj.contains("min") && rangeObj.contains("max")) {
+                            batch->setMetricFilter(it.key().toStdString(),
+                                                   rangeObj["min"].toDouble(),
+                                                   rangeObj["max"].toDouble());
+                        }
                     }
                 }
                 workspace.registerElement(name, batch);

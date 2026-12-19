@@ -176,8 +176,8 @@ BatchImageWidget::BatchImageWidget(ImageBatchPtr batch, QWidget* parent)
     });
     
     connect(m_checkBox, &QCheckBox::toggled, this, [this](bool checked) {
-        m_batch->setFrameSelected(m_currentIndex, checked);
-        m_imageView->setFrameSelectedStatus(checked);
+        m_batch->setFrameManuallySelected(m_currentIndex, checked);
+        updateSelectionDisplay();
         updateComboBoxItems();
     });
 
@@ -189,12 +189,7 @@ BatchImageWidget::BatchImageWidget(ImageBatchPtr batch, QWidget* parent)
     connect(m_filterBtn, &QPushButton::clicked, this, [this]() {
         BatchFilterDialog* dlg = new BatchFilterDialog(m_batch, m_currentIndex, this);
         connect(dlg, &BatchFilterDialog::selectionChanged, this, [this]() {
-            // Update checkbox state for the currently displayed frame
-            m_checkBox->blockSignals(true);
-            m_checkBox->setChecked(m_batch->isFrameSelected(m_currentIndex));
-            m_checkBox->blockSignals(false);
-
-            m_imageView->setFrameSelectedStatus(m_batch->isFrameSelected(m_currentIndex));
+            updateSelectionDisplay();
             updateComboBoxItems();
         });
         dlg->exec();
@@ -230,12 +225,7 @@ void BatchImageWidget::onIndexChanged(int index) {
     m_spinBox->setValue(index + 1);
     m_spinBox->blockSignals(false);
     
-    m_checkBox->blockSignals(true);
-    m_checkBox->setChecked(m_batch->isFrameSelected(index));
-    m_checkBox->setEnabled(true);
-    m_checkBox->blockSignals(false);
-    
-    m_imageView->setFrameSelectedStatus(m_batch->isFrameSelected(index));
+    updateSelectionDisplay();
     
     m_infoLabel->setText(QString("Frame: %1 / %2").arg(m_currentIndex + 1).arg(m_batch->count()));
     
@@ -268,14 +258,10 @@ void BatchImageWidget::keyPressEvent(QKeyEvent* event) {
         }
         event->accept();
     } else if (event->key() == Qt::Key_Space) {
-        bool currentStatus = m_batch->isFrameSelected(m_currentIndex);
-        m_batch->setFrameSelected(m_currentIndex, !currentStatus);
+        bool currentManual = m_batch->isFrameManuallySelected(m_currentIndex);
+        m_batch->setFrameManuallySelected(m_currentIndex, !currentManual);
         
-        m_checkBox->blockSignals(true);
-        m_checkBox->setChecked(!currentStatus);
-        m_checkBox->blockSignals(false);
-        
-        m_imageView->setFrameSelectedStatus(!currentStatus);
+        updateSelectionDisplay();
         updateComboBoxItems();
         event->accept();
     } else {
@@ -297,6 +283,28 @@ void BatchImageWidget::addFrame(const std::string& name, const std::string& file
     
     // Switch to the newly added frame
     onIndexChanged(m_batch->count() - 1);
+}
+
+void BatchImageWidget::updateSelectionDisplay() {
+    if (!m_batch || m_currentIndex < 0 || m_currentIndex >= m_batch->count()) return;
+
+    bool manual = m_batch->isFrameManuallySelected(m_currentIndex);
+    bool effective = m_batch->isFrameSelected(m_currentIndex);
+
+    m_checkBox->blockSignals(true);
+    m_checkBox->setChecked(manual);
+    m_checkBox->setEnabled(true);
+    m_checkBox->blockSignals(false);
+
+    if (manual && !effective) {
+        m_checkBox->setToolTip("Manually included, but currently excluded by an active metric filter");
+    } else if (!manual) {
+        m_checkBox->setToolTip("Manually excluded");
+    } else {
+        m_checkBox->setToolTip("Included in batch operations");
+    }
+
+    m_imageView->setFrameSelectedStatus(effective);
 }
 
 void BatchImageWidget::updateComboBoxItems() {
@@ -392,13 +400,7 @@ void BatchImageWidget::setBatch(ImageBatchPtr batch, bool preserveZoom) {
     m_spinBox->blockSignals(false);
 
     updateComboBoxItems();
-
-    m_checkBox->blockSignals(true);
-    m_checkBox->setChecked(m_batch->isFrameSelected(m_currentIndex));
-    m_checkBox->setEnabled(true);
-    m_checkBox->blockSignals(false);
-
-    m_imageView->setFrameSelectedStatus(m_batch->isFrameSelected(m_currentIndex));
+    updateSelectionDisplay();
     m_infoLabel->setText(QString("Frame: %1 / %2").arg(m_currentIndex + 1).arg(m_batch->count()));
 
     try {

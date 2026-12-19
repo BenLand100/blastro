@@ -32,6 +32,8 @@ StatsPlotWidget::StatsPlotWidget(QWidget* parent)
       m_maxVal(0.0),
       m_rangeMin(0.0),
       m_rangeMax(1.0),
+      m_dataMin(0.0),
+      m_dataMax(1.0),
       m_dragMode(DragNone) {
     setMouseTracking(true);
     setMinimumHeight(200);
@@ -61,20 +63,37 @@ void StatsPlotWidget::updateRanges() {
     if (!m_batch || m_batch->count() == 0) {
         m_rangeMin = 0.0;
         m_rangeMax = 1.0;
+        m_dataMin = 0.0;
+        m_dataMax = 1.0;
         m_minVal = 0.0;
         m_maxVal = 1.0;
         return;
     }
 
     int count = m_batch->count();
-    double minVal = getValForFrame(0);
-    double maxVal = minVal;
+    bool hasAny = false;
+    double minVal = 0.0;
+    double maxVal = 0.0;
 
-    for (int i = 1; i < count; ++i) {
-        double v = getValForFrame(i);
-        if (v < minVal) minVal = v;
-        if (v > maxVal) maxVal = v;
+    for (int i = 0; i < count; ++i) {
+        double v = 0.0;
+        if (!m_batch->frameMetricValue(i, m_metric, v)) continue;
+        if (!hasAny) {
+            minVal = maxVal = v;
+            hasAny = true;
+        } else {
+            if (v < minVal) minVal = v;
+            if (v > maxVal) maxVal = v;
+        }
     }
+
+    if (!hasAny) {
+        minVal = 0.0;
+        maxVal = 0.0;
+    }
+
+    m_dataMin = minVal;
+    m_dataMax = maxVal;
 
     // Add a 10% margin so points aren't right on the edge
     double diff = maxVal - minVal;
@@ -242,21 +261,71 @@ void StatsPlotWidget::paintEvent(QPaintEvent* event) {
     for (int i = 0; i < count; ++i) {
         double val = getValForFrame(i);
         QPointF p = dataToPixel(i, val);
-        bool selected = m_batch->isFrameSelected(i);
+        FrameFilterStatus status = m_batch->frameFilterStatus(i, m_metric);
 
-        // Dot color
-        QColor dotColor = selected ? QColor("#4caf50") : QColor("#f44336"); // Green vs Red
-        painter.setBrush(dotColor);
-        painter.setPen(QPen(dotColor.darker(150), 1.0));
+        double radius = (i == m_highlightIndex) ? 5.0 : 4.0;
 
         if (i == m_highlightIndex) {
-            // Draw highlight border for the current frame
-            painter.setBrush(dotColor);
-            painter.setPen(QPen(Qt::white, 2.0));
-            painter.drawEllipse(p, 6.0, 6.0);
-        } else {
-            painter.drawEllipse(p, 4.0, 4.0);
+            // Draw outer white highlight ring so filled vs. unfilled dot status remains legible
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(Qt::white, 1.8));
+            painter.drawEllipse(p, radius + 2.5, radius + 2.5);
         }
+
+        if (status == FrameFilterStatus::Included) {
+            QColor green("#4caf50");
+            painter.setBrush(green);
+            painter.setPen(QPen(green.darker(150), 1.0));
+        } else if (status == FrameFilterStatus::ExcludedByMetric) {
+            QColor red("#f44336");
+            painter.setBrush(red);
+            painter.setPen(QPen(red.darker(150), 1.0));
+        } else {
+            // ExcludedByOther: unfilled red circle (filled with plot background so line doesn't bleed through)
+            painter.setBrush(QColor("#1e1e1e"));
+            painter.setPen(QPen(QColor("#f44336"), 1.8));
+        }
+
+        painter.drawEllipse(p, radius, radius);
+    }
+
+    // Draw compact inline legend in the top margin
+    QFont legendFont("monospace", 8);
+    painter.setFont(legendFont);
+    QFontMetrics fm(legendFont);
+
+    struct LegendEntry {
+        QString label;
+        FrameFilterStatus status;
+    };
+    const LegendEntry entries[] = {
+        {"Included", FrameFilterStatus::Included},
+        {"Excluded (metric)", FrameFilterStatus::ExcludedByMetric},
+        {"Excluded (other)", FrameFilterStatus::ExcludedByOther}
+    };
+
+    double cursorX = leftMargin + plotW;
+    const double legendY = topMargin * 0.5;
+    for (int k = 2; k >= 0; --k) {
+        int textW = fm.horizontalAdvance(entries[k].label);
+        cursorX -= textW;
+        painter.setPen(QColor("#aaaaaa"));
+        painter.drawText(QRectF(cursorX, 0, textW + 2, topMargin), Qt::AlignLeft | Qt::AlignVCenter, entries[k].label);
+
+        double dotX = cursorX - 8.0;
+        if (entries[k].status == FrameFilterStatus::Included) {
+            painter.setBrush(QColor("#4caf50"));
+            painter.setPen(QPen(QColor("#4caf50").darker(150), 1.0));
+        } else if (entries[k].status == FrameFilterStatus::ExcludedByMetric) {
+            painter.setBrush(QColor("#f44336"));
+            painter.setPen(QPen(QColor("#f44336").darker(150), 1.0));
+        } else {
+            painter.setBrush(QColor("#1e1e1e"));
+            painter.setPen(QPen(QColor("#f44336"), 1.6));
+        }
+        painter.drawEllipse(QPointF(dotX, legendY), 3.5, 3.5);
+
+        cursorX = dotX - 14.0;
     }
 }
 

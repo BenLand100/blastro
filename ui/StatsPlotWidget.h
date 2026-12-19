@@ -39,6 +39,8 @@ public:
     double maxFilter() const { return m_maxVal; }
     double absoluteMin() const { return m_rangeMin; }
     double absoluteMax() const { return m_rangeMax; }
+    double dataMin() const { return m_dataMin; }
+    double dataMax() const { return m_dataMax; }
 
 signals:
     void pointClicked(int index);
@@ -64,6 +66,8 @@ private:
     double m_maxVal;
     double m_rangeMin;
     double m_rangeMax;
+    double m_dataMin;
+    double m_dataMax;
 
     // Interaction states
     enum DragMode {
