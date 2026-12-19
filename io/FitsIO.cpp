@@ -32,6 +32,10 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#if defined(__linux__)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #ifndef BLASTRO_VERSION
 #define BLASTRO_VERSION "0.4.0"
@@ -40,6 +44,26 @@
 namespace blastro {
 
 const double PI = 3.14159265358979323846;
+
+// For large batch/scratch FITS writes on Linux, kick off asynchronous writeback
+// immediately (non-blocking) and advise the kernel to drop clean pages from the
+// page cache so multi-gigabyte intermediate batches stream steadily to storage
+// instead of piling up into a vm.dirty_ratio stall.
+static void adviseWriteBehindAndDropCache(const std::string& filepath, size_t byteSize) {
+#if defined(__linux__)
+    constexpr size_t kMinBytes = 16 * 1024 * 1024; // 16 MiB
+    if (byteSize < kMinBytes) return;
+    int fd = ::open(filepath.c_str(), O_RDONLY);
+    if (fd >= 0) {
+        (void)::sync_file_range(fd, 0, 0, SYNC_FILE_RANGE_WRITE);
+        (void)::posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+        ::close(fd);
+    }
+#else
+    (void)filepath;
+    (void)byteSize;
+#endif
+}
 
 static bool isStructuralFitsKey(const std::string& name) {
     return name == "SIMPLE" || name == "BITPIX" || name == "NAXIS" ||
@@ -925,6 +949,8 @@ bool FitsIO::writeImage(const std::string& filepath, const ImageVariant& image) 
         } else {
             writeHistoryExtension(pOutfile.get(), std::get<RGBImagePtr>(image)->metadata());
         }
+        pOutfile.reset();
+        adviseWriteBehindAndDropCache(filepath, static_cast<size_t>(planeSize) * static_cast<size_t>(planes) * sizeof(float));
         return true;
     } catch (CCfits::FitsException& ex) {
         std::cerr << "FITS write error: " << ex.message() << std::endl;
@@ -1027,6 +1053,8 @@ bool FitsIO::writeBatch(const std::string& filepath, ImageBatchPtr batch) {
         if (count > 0) {
             writeHistoryExtension(pOutfile.get(), batch->frameMetadata(0).baseMetadata);
         }
+        pOutfile.reset();
+        adviseWriteBehindAndDropCache(filepath, static_cast<size_t>(planeSize) * static_cast<size_t>(count) * sizeof(float));
         return true;
     } catch (CCfits::FitsException& ex) {
         std::cerr << "FITS write batch error: " << ex.message() << std::endl;
@@ -1066,6 +1094,8 @@ bool FitsIO::writeDrizzleImage(const std::string& filepath, GrayscaleImagePtr da
             return false;
         }
         writeHistoryExtension(pOutfile.get(), data->metadata());
+        pOutfile.reset();
+        adviseWriteBehindAndDropCache(filepath, static_cast<size_t>(planeSize) * 2 * sizeof(float));
         return true;
     } catch (CCfits::FitsException& ex) {
         std::cerr << "FITS write drizzle error: " << ex.message() << std::endl;
@@ -1116,6 +1146,8 @@ bool FitsIO::writeDrizzleRGBImage(const std::string& filepath,
             return false;
         }
         writeHistoryExtension(pOutfile.get(), rData->metadata());
+        pOutfile.reset();
+        adviseWriteBehindAndDropCache(filepath, static_cast<size_t>(planeSize) * 6 * sizeof(float));
         return true;
     } catch (CCfits::FitsException& ex) {
         std::cerr << "FITS write drizzle RGB error: " << ex.message() << std::endl;

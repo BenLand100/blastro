@@ -17,6 +17,9 @@ This document tracks planned future features and open TODOs.
 - **Masks & Selection System**: Luminance masks, Range Selection, Star Masks, Color Masks, and mask application/inversion across algorithms.
 - **Modern Stacking Rejection & Local Normalization**: Generalized ESD and Linear Fit Clipping rejection modes, and Local Normalization in stacking.
 
+## Performance & I/O
+- **Global Concurrent Disk Write Limiter**: Add a global bounded-concurrency write semaphore/limiter across `io/` (FITS/XISF/TIFF writers) so high-thread-count batch algorithms (Calibration, Debayer, BGE, Align/Drizzle, etc.) keep CPU processing fully parallel while capping simultaneous large-file disk writers to prevent SSD write-cache exhaustion, file fragmentation, and `vm.dirty_ratio` stalls.
+
 ## UI & UX
 - **Disk-Backed Undo/Redo Swap**: Extend the bounded in-memory Undo/Redo stack (`WorkspaceImageWindow`, default 20 steps) to optionally evict older image checkpoints to temporary disk swap files for deep history on large mosaics/stacks.
 
