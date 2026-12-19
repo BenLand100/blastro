@@ -286,7 +286,7 @@ bool ProjectUISerializer::saveProject(const QString& projectDir,
 // ─── loadProject ─────────────────────────────────────────────────────────────
 
 bool ProjectUISerializer::loadProject(const QString& projectDir,
-                                       WorkspaceRegistry& /*workspace*/,
+                                       WorkspaceRegistry& workspace,
                                        QMdiArea* mdi,
                                        MainWindow* mainWin,
                                        const UIDialogSet& dialogs) {
@@ -343,6 +343,12 @@ bool ProjectUISerializer::loadProject(const QString& projectDir,
                 }
                 if (!paths.isEmpty()) {
                     mainWin->loadBatchPaths(paths, name);
+                    if (workspace.contains(name.toStdString())) {
+                        WorkspaceElement wsElem = workspace.getElement(name.toStdString());
+                        if (std::holds_alternative<ImageBatchPtr>(wsElem)) {
+                            ProjectDataSerializer::applyBatchState(elem, projectDir, std::get<ImageBatchPtr>(wsElem));
+                        }
+                    }
                 }
             }
         }

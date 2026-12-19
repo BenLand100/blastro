@@ -513,7 +513,19 @@ void CalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
     if (std::holds_alternative<ImageBatchPtr>(inputElem)) {
         auto inputBatch = std::get<ImageBatchPtr>(inputElem);
         int count = inputBatch->count();
-        Logger::info("Calibration", QString("Calibrating batch of %1 frames...").arg(count));
+
+        std::vector<int> selectedIndices;
+        selectedIndices.reserve(count);
+        for (int i = 0; i < count; ++i) {
+            if (inputBatch->isFrameSelected(i)) {
+                selectedIndices.push_back(i);
+            }
+        }
+        if (selectedIndices.empty()) {
+            throw std::runtime_error("No selected frames in the batch to calibrate");
+        }
+        const int selectedCount = static_cast<int>(selectedIndices.size());
+        Logger::info("Calibration", QString("Calibrating %1 of %2 frames...").arg(selectedCount).arg(count));
         
         std::string tempDir = (config.count("output_dir") && !config.at("output_dir").empty())
             ? TempDirectory::ensureDir(config.at("output_dir"))
@@ -522,11 +534,12 @@ void CalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
             throw std::runtime_error("Failed to create intermediate directory for calibration");
         }
 
-        std::vector<std::string> names(count);
-        std::vector<std::string> filepaths(count);
+        std::vector<std::string> names(selectedCount);
+        std::vector<std::string> filepaths(selectedCount);
         
         // Dynamically estimate memory usage per frame
-        ImageVariant firstFrame = inputBatch->getImage(0);
+        int firstSelectedIdx = selectedIndices[0];
+        ImageVariant firstFrame = inputBatch->getImage(firstSelectedIdx);
         int channels = std::holds_alternative<RGBImagePtr>(firstFrame) ? 3 : 1;
         int frameW = 0, frameH = 0;
         if (channels == 3) {
@@ -538,13 +551,13 @@ void CalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
             frameW = gray->width();
             frameH = gray->height();
         }
-        inputBatch->clearCache(0); // Evict first frame immediately
+        inputBatch->clearCache(firstSelectedIdx); // Evict first frame immediately
 
         double memPerFrameBytes = 2.0 * channels * frameW * frameH * 4.0; // Input + Output
         double maxRamBytes = Preferences::instance().getMaxRamUsage() * 1024.0 * 1024.0 * 1024.0;
         int maxParallelFrames = static_cast<int>(maxRamBytes / memPerFrameBytes);
         if (maxParallelFrames < 1) maxParallelFrames = 1;
-        int parallelFrames = std::min({maxParallelFrames, count, threads});
+        int parallelFrames = std::min({maxParallelFrames, selectedCount, threads});
 
         Logger::info("Calibration", QString("Parallel frame calibration: using %1 threads based on RAM limit of %2 GB (requires %3 MB per frame)")
                      .arg(parallelFrames)
@@ -556,7 +569,7 @@ void CalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
 
         bool cancelled = false;
         #pragma omp parallel for num_threads(parallelFrames) schedule(dynamic) shared(cancelled)
-        for (int i = 0; i < count; ++i) {
+        for (int outIdx = 0; outIdx < selectedCount; ++outIdx) {
             if (cancelled) continue;
 
             if (PreprocessingPipeline::isCancelled()) {
@@ -564,6 +577,7 @@ void CalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
                 continue;
             }
 
+            int i = selectedIndices[outIdx];
             QElapsedTimer frameTimer;
             frameTimer.start();
             
@@ -597,21 +611,21 @@ void CalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
                 Logger::error("Calibration", QString("Failed to write intermediate calibrated frame to %1").arg(QString::fromStdString(fullOutPath)));
             }
 
-            names[i] = inputBatch->frameName(i) + "_calibrated";
-            filepaths[i] = fullOutPath;
+            names[outIdx] = inputBatch->frameName(i) + "_calibrated";
+            filepaths[outIdx] = fullOutPath;
 
             // Evict frame from RAM to keep memory usage flat
             inputBatch->clearCache(i);
 
+            int done = ++completedFrames;
             Logger::info("Calibration", QString("Frame %1/%2 (%3) calibrated and written to disk in %4 ms")
-                         .arg(i + 1).arg(count)
+                         .arg(done).arg(selectedCount)
                          .arg(QString::fromStdString(inputBatch->frameName(i)))
                          .arg(frameTimer.elapsed()));
 
-            int done = ++completedFrames;
             if (progress) {
                 std::lock_guard<std::mutex> lock(progressMutex);
-                progress(static_cast<int>(100.0 * done / count));
+                progress(static_cast<int>(100.0 * done / selectedCount));
             }
         }
 
@@ -619,9 +633,9 @@ void CalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
             throw std::runtime_error("Preprocessing cancelled by user.");
         }
 
-        // Return a disk-backed ImageBatch pointing to the temporary FITS files
+        // Return a disk-backed ImageBatch containing only the calibrated frames
         auto calibBatch = std::make_shared<ImageBatch>(
-            count,
+            selectedCount,
             [filepaths](int index) -> ImageVariant {
                 FitsIO reader;
                 return reader.readImage(filepaths[index]);
@@ -630,16 +644,17 @@ void CalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
             filepaths
         );
 
-        for (int i = 0; i < count; ++i) {
-            calibBatch->setFrameSelected(i, inputBatch->isFrameSelected(i));
-            calibBatch->setFrameMetadata(i, inputBatch->frameMetadata(i));
+        for (int outIdx = 0; outIdx < selectedCount; ++outIdx) {
+            calibBatch->setFrameSelected(outIdx, true);
+            calibBatch->setFrameMetadata(outIdx, inputBatch->frameMetadata(selectedIndices[outIdx]));
         }
 
         bool visible = config.count("visible") ? (config.at("visible") == "true") : true;
         if (progress) progress(100);
         workspace.registerElement(outputName, calibBatch, visible);
-        Logger::success("Calibration", QString("Batch calibration of %1 frames completed in %2 ms (avg %3 ms per frame)")
-                        .arg(count).arg(totalTimer.elapsed()).arg(totalTimer.elapsed() / (count > 0 ? count : 1)));
+        Logger::success("Calibration", QString("Batch calibration of %1/%2 frames completed in %3 ms (avg %4 ms per frame)")
+                        .arg(selectedCount).arg(count).arg(totalTimer.elapsed())
+                        .arg(totalTimer.elapsed() / (selectedCount > 0 ? selectedCount : 1)));
     } else {
         // Single image calibration
         Logger::info("Calibration", "Calibrating single image...");

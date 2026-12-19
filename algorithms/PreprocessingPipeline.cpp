@@ -1481,7 +1481,8 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                                 auto dimBatch = (!isAlignedBatch || !workspace.contains(name))
                                     ? batch
                                     : std::get<ImageBatchPtr>(workspace.getElement(name));
-                                auto imgVar = dimBatch->getImage(i);
+                                int dimIdx = (dimBatch == batch) ? i : 0;
+                                auto imgVar = dimBatch->getImage(dimIdx);
                                 if (std::holds_alternative<GrayscaleImagePtr>(imgVar)) {
                                     auto g = std::get<GrayscaleImagePtr>(imgVar);
                                     if (g) { w = g->width(); h = g->height(); }
@@ -1489,7 +1490,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                                     auto rgb = std::get<RGBImagePtr>(imgVar);
                                     if (rgb) { w = rgb->width(); h = rgb->height(); }
                                 }
-                                dimBatch->clearCache(i);
+                                dimBatch->clearCache(dimIdx);
                                 if (dimBatch == batch && isAlignedBatch && drizzleScale > 0.0) {
                                     w = static_cast<int>(std::round(w / drizzleScale));
                                     h = static_cast<int>(std::round(h / drizzleScale));

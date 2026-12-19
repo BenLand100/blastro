@@ -110,6 +110,10 @@ QJsonObject ProjectDataSerializer::serializeWorkspace(const QString& projectDir,
                     metaObj["star_count"] = meta.starCount;
                     metaObj["fwhm"] = meta.fwhm;
                     metaObj["snr"] = meta.snr;
+                    metaObj["sky_background"] = meta.skyBackground;
+                    metaObj["date_obs"] = QString::fromStdString(meta.dateObs);
+                    metaObj["source_width"] = meta.sourceWidth;
+                    metaObj["source_height"] = meta.sourceHeight;
 
                     QJsonObject wcsObj;
                     wcsObj["solved"] = meta.baseMetadata.wcsSolved;
@@ -153,6 +157,102 @@ QJsonObject ProjectDataSerializer::serializeWorkspace(const QString& projectDir,
 
 // ─── restoreWorkspaceData ────────────────────────────────────────────────────
 
+void ProjectDataSerializer::applyBatchState(const QJsonObject& elem,
+                                            const QString& projectDir,
+                                            const ImageBatchPtr& batch) {
+    if (!batch) return;
+
+    QJsonArray frames = elem["frames"].toArray();
+    // Build a lookup of frame JSON entries by resolved path so skipped/missing files
+    // do not misalign metadata or selection state.
+    QMap<QString, QJsonObject> byPath;
+    std::vector<QJsonObject> orderedFrames;
+    orderedFrames.reserve(frames.size());
+    for (const auto& fval : frames) {
+        QJsonObject frame = fval.toObject();
+        QString absPath = resolvePath(frame, projectDir);
+        if (!absPath.isEmpty()) {
+            byPath.insert(QDir::cleanPath(absPath), frame);
+            orderedFrames.push_back(frame);
+        }
+    }
+
+    for (int i = 0; i < batch->count(); ++i) {
+        QJsonObject frame;
+        QString batchPath = QDir::cleanPath(QString::fromStdString(batch->frameFilepath(i)));
+        if (!batchPath.isEmpty() && byPath.contains(batchPath)) {
+            frame = byPath.value(batchPath);
+        } else if (i < static_cast<int>(orderedFrames.size())) {
+            frame = orderedFrames[i];
+        } else {
+            continue;
+        }
+
+        if (frame.contains("selected")) {
+            batch->setFrameManuallySelected(i, frame["selected"].toBool());
+        }
+        if (frame.contains("metadata")) {
+            QJsonObject metaObj = frame["metadata"].toObject();
+            FrameMetadata meta = batch->frameMetadata(i);
+            meta.registered = metaObj["registered"].toBool();
+            meta.dx = metaObj["dx"].toDouble();
+            meta.dy = metaObj["dy"].toDouble();
+            meta.theta = metaObj["theta"].toDouble();
+            meta.starCount = metaObj["star_count"].toInt();
+            meta.fwhm = metaObj["fwhm"].toDouble();
+            meta.snr = metaObj["snr"].toDouble();
+            if (metaObj.contains("sky_background")) {
+                meta.skyBackground = metaObj["sky_background"].toDouble();
+            }
+            if (metaObj.contains("date_obs")) {
+                meta.dateObs = metaObj["date_obs"].toString().toStdString();
+            }
+            if (metaObj.contains("source_width")) {
+                meta.sourceWidth = metaObj["source_width"].toInt();
+            }
+            if (metaObj.contains("source_height")) {
+                meta.sourceHeight = metaObj["source_height"].toInt();
+            }
+            if (metaObj.contains("transform")) {
+                QJsonArray transArr = metaObj["transform"].toArray();
+                for (int k = 0; k < 6 && k < transArr.size(); ++k) {
+                    meta.transform[k] = transArr[k].toDouble();
+                }
+            }
+            if (metaObj.contains("wcs")) {
+                QJsonObject wcsObj = metaObj["wcs"].toObject();
+                meta.baseMetadata.wcsSolved = wcsObj["solved"].toBool();
+                meta.baseMetadata.wcsRaCenter = wcsObj["ra"].toDouble();
+                meta.baseMetadata.wcsDecCenter = wcsObj["dec"].toDouble();
+                meta.baseMetadata.wcsPixelScale = wcsObj["scale"].toDouble();
+                meta.baseMetadata.wcsRotation = wcsObj["rotation"].toDouble();
+                meta.baseMetadata.exposureTime = wcsObj["exposure"].toDouble();
+                meta.baseMetadata.gain = wcsObj["gain"].toDouble();
+                meta.baseMetadata.filter = wcsObj["filter"].toString().toStdString();
+                if (wcsObj.contains("keywords")) {
+                    QJsonObject kwObj = wcsObj["keywords"].toObject();
+                    for (auto it = kwObj.begin(); it != kwObj.end(); ++it) {
+                        meta.baseMetadata.fitsKeywords[it.key().toStdString()] = it.value().toString().toStdString();
+                    }
+                }
+            }
+            batch->setFrameMetadata(i, meta);
+        }
+    }
+
+    if (elem.contains("metric_filters")) {
+        QJsonObject filtersObj = elem["metric_filters"].toObject();
+        for (auto it = filtersObj.begin(); it != filtersObj.end(); ++it) {
+            QJsonObject rangeObj = it.value().toObject();
+            if (rangeObj.contains("min") && rangeObj.contains("max")) {
+                batch->setMetricFilter(it.key().toStdString(),
+                                       rangeObj["min"].toDouble(),
+                                       rangeObj["max"].toDouble());
+            }
+        }
+    }
+}
+
 void ProjectDataSerializer::restoreWorkspaceData(const QJsonObject& obj,
                                                  const QString& projectDir,
                                                  WorkspaceRegistry& workspace) {
@@ -179,58 +279,7 @@ void ProjectDataSerializer::restoreWorkspaceData(const QJsonObject& obj,
             if (!paths.empty()) {
                 int count = static_cast<int>(paths.size());
                 ImageBatchPtr batch = std::make_shared<ImageBatch>(count, [](int) -> ImageVariant { return GrayscaleImagePtr(); }, names, paths);
-                for (int i = 0; i < batch->count() && i < frames.size(); ++i) {
-                    QJsonObject frame = frames[i].toObject();
-                    if (frame.contains("selected")) {
-                        batch->setFrameManuallySelected(i, frame["selected"].toBool());
-                    }
-                    if (frame.contains("metadata")) {
-                        QJsonObject metaObj = frame["metadata"].toObject();
-                        FrameMetadata meta = batch->frameMetadata(i);
-                        meta.registered = metaObj["registered"].toBool();
-                        meta.dx = metaObj["dx"].toDouble();
-                        meta.dy = metaObj["dy"].toDouble();
-                        meta.theta = metaObj["theta"].toDouble();
-                        meta.starCount = metaObj["star_count"].toInt();
-                        meta.fwhm = metaObj["fwhm"].toDouble();
-                        meta.snr = metaObj["snr"].toDouble();
-                        if (metaObj.contains("transform")) {
-                            QJsonArray transArr = metaObj["transform"].toArray();
-                            for (int k = 0; k < 6 && k < transArr.size(); ++k) {
-                                meta.transform[k] = transArr[k].toDouble();
-                            }
-                        }
-                        if (metaObj.contains("wcs")) {
-                            QJsonObject wcsObj = metaObj["wcs"].toObject();
-                            meta.baseMetadata.wcsSolved = wcsObj["solved"].toBool();
-                            meta.baseMetadata.wcsRaCenter = wcsObj["ra"].toDouble();
-                            meta.baseMetadata.wcsDecCenter = wcsObj["dec"].toDouble();
-                            meta.baseMetadata.wcsPixelScale = wcsObj["scale"].toDouble();
-                            meta.baseMetadata.wcsRotation = wcsObj["rotation"].toDouble();
-                            meta.baseMetadata.exposureTime = wcsObj["exposure"].toDouble();
-                            meta.baseMetadata.gain = wcsObj["gain"].toDouble();
-                            meta.baseMetadata.filter = wcsObj["filter"].toString().toStdString();
-                            if (wcsObj.contains("keywords")) {
-                                QJsonObject kwObj = wcsObj["keywords"].toObject();
-                                for (auto it = kwObj.begin(); it != kwObj.end(); ++it) {
-                                    meta.baseMetadata.fitsKeywords[it.key().toStdString()] = it.value().toString().toStdString();
-                                }
-                            }
-                        }
-                        batch->setFrameMetadata(i, meta);
-                    }
-                }
-                if (elem.contains("metric_filters")) {
-                    QJsonObject filtersObj = elem["metric_filters"].toObject();
-                    for (auto it = filtersObj.begin(); it != filtersObj.end(); ++it) {
-                        QJsonObject rangeObj = it.value().toObject();
-                        if (rangeObj.contains("min") && rangeObj.contains("max")) {
-                            batch->setMetricFilter(it.key().toStdString(),
-                                                   rangeObj["min"].toDouble(),
-                                                   rangeObj["max"].toDouble());
-                        }
-                    }
-                }
+                applyBatchState(elem, projectDir, batch);
                 workspace.registerElement(name, batch);
             }
         }

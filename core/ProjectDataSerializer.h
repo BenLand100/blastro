@@ -37,6 +37,12 @@ public:
                                      const QString& projectDir,
                                      WorkspaceRegistry& workspace);
 
+    /// Applies serialized per-frame selection, metadata, and batch metric filters
+    /// from an ImageBatch JSON object onto an already-constructed ImageBatch.
+    static void applyBatchState(const QJsonObject& elem,
+                                const QString& projectDir,
+                                const ImageBatchPtr& batch);
+
     /// Saves project data to projectDir/project.json (headless data only).
     static bool saveProjectData(const QString& projectDir,
                                 const WorkspaceRegistry& workspace);

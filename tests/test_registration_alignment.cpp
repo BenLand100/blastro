@@ -23,6 +23,7 @@
 #include "algorithms/ConstellationMatcher.h"
 #include "algorithms/StackingAlgorithm.h"
 #include "algorithms/CalibrationAlgorithm.h"
+#include "algorithms/DebayerAlgorithm.h"
 #include "algorithms/RegisterAlgorithm.h"
 #include "algorithms/StarFindingAlgorithm.h"
 #include "algorithms/AlignAlgorithm.h"
@@ -738,11 +739,10 @@ void testLightFramePipeline() {
     });
 
     auto alignedBatch = std::get<ImageBatchPtr>(workspace.getElement("aligned_batch"));
-    for (int i = 0; i < N_LIGHT; ++i) {
-        if (bgeBatch->isFrameSelected(i))
-            alignedBatch->setFrameSelected(i, true);
+    assert(alignedBatch->count() == registeredCount && "Aligned batch should contain only selected registered frames");
+    for (int i = 0; i < alignedBatch->count(); ++i) {
+        assert(alignedBatch->isFrameSelected(i));
     }
-    workspace.registerElement("aligned_batch", alignedBatch);
 
     // Test the "average_center" alignment mode separately to verify offset adjustments
     std::cout << "  [align] Testing 'average_center' reference mode..." << std::endl;
@@ -757,7 +757,7 @@ void testLightFramePipeline() {
     });
     auto centermostBatch = std::get<ImageBatchPtr>(workspace.getElement("aligned_batch_centermost"));
     int zeroOffsetCount = 0;
-    for (int i = 0; i < N_LIGHT; ++i) {
+    for (int i = 0; i < centermostBatch->count(); ++i) {
         if (centermostBatch->isFrameSelected(i)) {
             auto meta = centermostBatch->frameMetadata(i);
             if (std::abs(meta.dx) < 1e-7 && std::abs(meta.dy) < 1e-7 && std::abs(meta.theta) < 1e-7) {
@@ -1251,6 +1251,168 @@ void testDrizzlePixelCenterAndAffineMath() {
     std::cout << "[+] Drizzle Pixel-Center Alignment & Centered Affine Fit Test PASSED." << std::endl << std::endl;
 }
 
+// ============================================================================
+// Batch Selection Inheritance & Stacking Regression Test
+// ============================================================================
+void testBatchSelectionExcludesUnprocessedFrames() {
+    std::cout << "[*] Testing Batch Selection Excludes Unprocessed Frames..." << std::endl;
+
+    const int W = 32, H = 32;
+    auto makeFrame = [&](float val) -> GrayscaleImagePtr {
+        auto img = std::make_shared<GrayscaleImage>(W, H);
+        float* p = img->buffer()->data();
+        for (int i = 0; i < W * H; ++i) p[i] = val;
+        return img;
+    };
+
+    // Frame 0: selected & registered (val 0.2)
+    // Frame 1: manually unselected (non-existent path / throwing loader)
+    // Frame 2: selected & registered (val 0.4)
+    // Frame 3: selected but NOT registered (must be excluded by AlignAlgorithm)
+    // Frame 4: excluded by metric filter (fwhm=9.0 > max 4.0)
+    std::vector<GrayscaleImagePtr> imgs = {
+        makeFrame(0.2f), nullptr, makeFrame(0.4f), makeFrame(0.9f), nullptr
+    };
+    std::vector<std::string> names = {"f0", "f1_bad", "f2", "f3_unreg", "f4_metric_bad"};
+    std::vector<std::string> paths = {"", "/nonexistent/f1_bad.fits", "", "", "/nonexistent/f4_metric_bad.fits"};
+
+    auto batch = std::make_shared<ImageBatch>(
+        5,
+        [imgs](int idx) -> ImageVariant {
+            if (!imgs[idx]) {
+                throw std::runtime_error("Unselected frame loader should never be invoked!");
+            }
+            return imgs[idx];
+        },
+        names,
+        paths
+    );
+
+    batch->setFrameManuallySelected(1, false);
+
+    FrameMetadata m0; m0.registered = true;  m0.fwhm = 2.0; m0.snr = 10.0; batch->setFrameMetadata(0, m0);
+    FrameMetadata m1; m1.registered = false; m1.fwhm = 2.0; m1.snr = 10.0; batch->setFrameMetadata(1, m1);
+    FrameMetadata m2; m2.registered = true;  m2.fwhm = 2.5; m2.snr = 12.0; batch->setFrameMetadata(2, m2);
+    FrameMetadata m3; m3.registered = false; m3.fwhm = 2.2; m3.snr = 11.0; batch->setFrameMetadata(3, m3);
+    FrameMetadata m4; m4.registered = true;  m4.fwhm = 9.0; m4.snr = 10.0; batch->setFrameMetadata(4, m4);
+    batch->setMetricFilter("fwhm", 0.0, 4.0);
+
+    WorkspaceRegistry ws;
+    ws.registerElement("raw_batch", batch);
+
+    // 1. CalibrationAlgorithm must only process and emit the 3 selected frames (0, 2, 3)
+    CalibrationAlgorithm calib;
+    calib.execute(ws, {
+        {"input_name", "raw_batch"},
+        {"output_name", "calib_batch"},
+        {"master_bias", ""},
+        {"master_dark", ""},
+        {"master_flat", ""},
+        {"visible", "false"}
+    });
+    auto calibBatch = std::get<ImageBatchPtr>(ws.getElement("calib_batch"));
+    assert(calibBatch->count() == 3 && "Calibration output batch must exclude unselected frames");
+    for (int i = 0; i < calibBatch->count(); ++i) {
+        assert(calibBatch->isFrameSelected(i));
+        assert(calibBatch->frameName(i).find("_unselected") == std::string::npos);
+    }
+
+    // 2. DebayerAlgorithm must only process and emit the 3 selected frames
+    DebayerAlgorithm debayer;
+    debayer.execute(ws, {
+        {"input_name", "raw_batch"},
+        {"output_name", "debayer_batch"},
+        {"pattern", "RGGB"},
+        {"method", "bilinear"},
+        {"green_equalize", "false"},
+        {"visible", "false"}
+    });
+    auto debayerBatch = std::get<ImageBatchPtr>(ws.getElement("debayer_batch"));
+    assert(debayerBatch->count() == 3 && "Debayer output batch must exclude unselected frames");
+    for (int i = 0; i < debayerBatch->count(); ++i) {
+        assert(debayerBatch->isFrameSelected(i));
+    }
+
+    // 3. BackgroundExtractionAlgorithm must only process and emit the 3 selected frames
+    BackgroundExtractionAlgorithm bge;
+    bge.execute(ws, {
+        {"input_name", "raw_batch"},
+        {"output_name", "bge_batch"},
+        {"order", "1"},
+        {"grid_size", "4"},
+        {"huber_delta", "1.5"},
+        {"normalize", "true"},
+        {"visible", "false"}
+    });
+    auto bgeBatch = std::get<ImageBatchPtr>(ws.getElement("bge_batch"));
+    assert(bgeBatch->count() == 3 && "BGE output batch must exclude unselected frames");
+    for (int i = 0; i < bgeBatch->count(); ++i) {
+        assert(bgeBatch->isFrameSelected(i));
+        assert(bgeBatch->frameName(i).find("_unselected") == std::string::npos);
+    }
+
+    // 4. AlignAlgorithm (drizzle) must exclude BOTH unselected (1, 4) AND selected-unregistered (3)
+    AlignAlgorithm aligner;
+    aligner.execute(ws, {
+        {"input_name", "raw_batch"},
+        {"output_name", "aligned_batch"},
+        {"drizzle_scale", "1.0"},
+        {"interpolation_method", "drizzle"},
+        {"reference_mode", "registration"},
+        {"threads", "2"},
+        {"evict_cache", "true"},
+        {"visible", "false"}
+    });
+    auto alignedBatch = std::get<ImageBatchPtr>(ws.getElement("aligned_batch"));
+    assert(alignedBatch->count() == 2 && "Align output batch must exclude unselected and unregistered frames");
+    for (int i = 0; i < alignedBatch->count(); ++i) {
+        assert(alignedBatch->isFrameSelected(i));
+        assert(alignedBatch->frameName(i).find("_unselected") == std::string::npos);
+        assert(alignedBatch->frameName(i).find("_unregistered") == std::string::npos);
+        assert(QFileInfo::exists(QString::fromStdString(alignedBatch->frameFilepath(i))));
+    }
+
+    // 5. StackingAlgorithm (chunked) on aligned_batch must stack only the 2 aligned frames -> mean 0.3
+    StackingAlgorithm stacker;
+    stacker.execute(ws, {
+        {"input_name", "aligned_batch"},
+        {"output_name", "stacked_aligned"},
+        {"method", "average"},
+        {"rejection", "none"},
+        {"sigma_low", "3.0"},
+        {"sigma_high", "3.0"},
+        {"quantile_low", "0.2"},
+        {"quantile_high", "0.2"},
+        {"stacking_mode", "chunked"},
+        {"threads", "2"},
+        {"visible", "false"}
+    });
+    auto stackedAligned = std::get<GrayscaleImagePtr>(ws.getElement("stacked_aligned"));
+    assert(approxEqual(stackedAligned->buffer()->pixel(16, 16), 0.3f, 1e-3f) &&
+           "Stacked aligned master should average only the 2 aligned frames (0.2 and 0.4 -> 0.3)");
+
+    // 6. StackingAlgorithm directly on raw_batch (with throwing unselected frames 1 & 4)
+    //    must ignore unselected frames and average only selected frames 0, 2, 3 -> (0.2+0.4+0.9)/3 = 0.5
+    stacker.execute(ws, {
+        {"input_name", "raw_batch"},
+        {"output_name", "stacked_raw"},
+        {"method", "average"},
+        {"rejection", "none"},
+        {"sigma_low", "3.0"},
+        {"sigma_high", "3.0"},
+        {"quantile_low", "0.2"},
+        {"quantile_high", "0.2"},
+        {"stacking_mode", "chunked"},
+        {"threads", "2"},
+        {"visible", "false"}
+    });
+    auto stackedRaw = std::get<GrayscaleImagePtr>(ws.getElement("stacked_raw"));
+    assert(approxEqual(stackedRaw->buffer()->pixel(16, 16), 0.5f, 1e-3f) &&
+           "Stacking must ignore unselected and metric-filtered frames");
+
+    std::cout << "[+] Batch Selection Excludes Unprocessed Frames Test PASSED." << std::endl << std::endl;
+}
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -1269,6 +1431,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testWarpingKernelsAndImageOperations);
     RUN_TEST(testFindCentermostMeridianFlip);
     RUN_TEST(testDrizzlePixelCenterAndAffineMath);
+    RUN_TEST(testBatchSelectionExcludesUnprocessedFrames);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Registration & Alignment Tests PASSED!" << std::endl;

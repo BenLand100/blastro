@@ -246,34 +246,41 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
             Logger::info("BackgroundExtraction", "Per-frame sample points mode enabled (each frame uses its own points or auto-grid)");
         }
 
+        std::vector<int> selectedIndices;
+        selectedIndices.reserve(count);
+        for (int i = 0; i < count; ++i) {
+            if (inputBatch->isFrameSelected(i)) {
+                selectedIndices.push_back(i);
+            }
+        }
+        if (selectedIndices.empty()) {
+            throw std::runtime_error("No valid frames selected in the batch");
+        }
+        const int selectedCount = static_cast<int>(selectedIndices.size());
+        if (selectedCount < count) {
+            Logger::info("BackgroundExtraction", QString("Processing %1 of %2 frames (%3 unselected excluded from output batch).")
+                         .arg(selectedCount).arg(count).arg(count - selectedCount));
+        }
+
         std::string tempDir = (config.count("output_dir") && !config.at("output_dir").empty())
             ? TempDirectory::ensureDir(config.at("output_dir"))
             : TempDirectory::createTempDir("bge");
         if (tempDir.empty())
             throw std::runtime_error("Failed to create intermediate directory for background extraction");
 
-        std::vector<std::string> names(count);
-        std::vector<std::string> filepaths(count);
+        std::vector<std::string> names(selectedCount);
+        std::vector<std::string> filepaths(selectedCount);
 
         std::atomic<int> completedFrames{0};
         std::string exceptionMsg;
         std::atomic<bool> hasFailed{false};
 
         #pragma omp parallel for schedule(dynamic)
-        for (int i = 0; i < count; ++i) {
+        for (int outIdx = 0; outIdx < selectedCount; ++outIdx) {
             if (hasFailed) continue;
 
             try {
-                if (!inputBatch->isFrameSelected(i)) {
-                    names[i]     = inputBatch->frameName(i) + "_unselected";
-                    filepaths[i] = inputBatch->frameFilepath(i);
-                    int completed = ++completedFrames;
-                    if (progress) {
-                        #pragma omp critical
-                        progress(static_cast<int>(5.0 + 90.0 * completed / count));
-                    }
-                    continue;
-                }
+                int i = selectedIndices[outIdx];
 
                 QElapsedTimer frameTimer;
                 frameTimer.start();
@@ -342,20 +349,20 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
                 if (!writer.writeImage(fullOutPath, extracted))
                     throw std::runtime_error("Failed to write background-extracted frame to " + fullOutPath);
 
-                names[i]     = inputBatch->frameName(i) + "_bge";
-                filepaths[i] = fullOutPath;
+                names[outIdx]     = inputBatch->frameName(i) + "_bge";
+                filepaths[outIdx] = fullOutPath;
 
                 inputBatch->clearCache(i);
 
                 int completed = ++completedFrames;
                 Logger::info("BackgroundExtraction", QString("[%1/%2] BGE '%3': %4 sample pts in %5 ms")
-                             .arg(completed).arg(count)
+                             .arg(completed).arg(selectedCount)
                              .arg(QString::fromStdString(frameName))
                              .arg(targetPts.size())
                              .arg(frameTimer.elapsed()));
                 if (progress) {
                     #pragma omp critical
-                    progress(static_cast<int>(5.0 + 90.0 * completed / count));
+                    progress(static_cast<int>(5.0 + 90.0 * completed / selectedCount));
                 }
             } catch (const std::exception& e) {
                 hasFailed = true;
@@ -373,23 +380,23 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
         }
 
         auto outBatch = std::make_shared<ImageBatch>(
-            count,
+            selectedCount,
             [filepaths](int index) -> ImageVariant {
                 FitsIO reader;
                 return reader.readImage(filepaths[index]);
             },
             names, filepaths);
 
-        for (int i = 0; i < count; ++i) {
-            outBatch->setFrameSelected(i, inputBatch->isFrameSelected(i));
-            outBatch->setFrameMetadata(i, inputBatch->frameMetadata(i));
+        for (int outIdx = 0; outIdx < selectedCount; ++outIdx) {
+            outBatch->setFrameSelected(outIdx, true);
+            outBatch->setFrameMetadata(outIdx, inputBatch->frameMetadata(selectedIndices[outIdx]));
         }
 
         bool visible = config.count("visible") ? (config.at("visible") == "true") : true;
         workspace.registerElement(outputName, outBatch, visible);
 
-        Logger::success("BackgroundExtraction", QString("Finished batch BGE (%1 frames) in %2 ms. Registered output: %3")
-                        .arg(count).arg(totalTimer.elapsed()).arg(QString::fromStdString(outputName)));
+        Logger::success("BackgroundExtraction", QString("Finished batch BGE (%1/%2 frames) in %3 ms. Registered output: %4")
+                        .arg(selectedCount).arg(count).arg(totalTimer.elapsed()).arg(QString::fromStdString(outputName)));
         return;
     }
 

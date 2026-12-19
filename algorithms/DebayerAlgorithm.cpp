@@ -224,6 +224,18 @@ void DebayerAlgorithm::execute(WorkspaceRegistry& workspace,
         auto inputBatch = std::get<ImageBatchPtr>(inputElem);
         int count = inputBatch->count();
 
+        std::vector<int> selectedIndices;
+        selectedIndices.reserve(count);
+        for (int i = 0; i < count; ++i) {
+            if (inputBatch->isFrameSelected(i)) {
+                selectedIndices.push_back(i);
+            }
+        }
+        if (selectedIndices.empty()) {
+            throw std::runtime_error("No selected frames in the batch to debayer");
+        }
+        const int selectedCount = static_cast<int>(selectedIndices.size());
+
         // 1. Use deterministic output_dir if provided, otherwise create a new intermediate directory
         std::string tempDir = (config.count("output_dir") && !config.at("output_dir").empty())
             ? TempDirectory::ensureDir(config.at("output_dir"))
@@ -232,19 +244,20 @@ void DebayerAlgorithm::execute(WorkspaceRegistry& workspace,
             throw std::runtime_error("Failed to create temporary directory for debayered frames");
         }
 
-        std::vector<std::string> names(count);
-        std::vector<std::string> filepaths(count);
+        std::vector<std::string> names(selectedCount);
+        std::vector<std::string> filepaths(selectedCount);
 
-        // 2. Debayer each frame sequentially and save to disk
-        for (int i = 0; i < count; ++i) {
+        // 2. Debayer each selected frame sequentially and save to disk
+        for (int outIdx = 0; outIdx < selectedCount; ++outIdx) {
             if (PreprocessingPipeline::isCancelled()) {
                 throw std::runtime_error("Preprocessing cancelled by user.");
             }
 
             if (progress) {
-                progress(static_cast<int>(100.0 * i / count));
+                progress(static_cast<int>(100.0 * outIdx / selectedCount));
             }
 
+            int i = selectedIndices[outIdx];
             ImageVariant frame = inputBatch->getImage(i);
             GrayscaleImagePtr grayFrame = nullptr;
             if (std::holds_alternative<GrayscaleImagePtr>(frame)) {
@@ -264,13 +277,14 @@ void DebayerAlgorithm::execute(WorkspaceRegistry& workspace,
                 throw std::runtime_error("Failed to write temporary debayered frame to " + fullOutPath);
             }
 
-            names[i] = inputBatch->frameName(i) + "_debayered";
-            filepaths[i] = fullOutPath;
+            names[outIdx] = inputBatch->frameName(i) + "_debayered";
+            filepaths[outIdx] = fullOutPath;
+            inputBatch->clearCache(i);
         }
 
-        // 3. Return a disk-backed ImageBatch pointing to the temporary FITS files
+        // 3. Return a disk-backed ImageBatch containing only the debayered frames
         auto debayeredBatch = std::make_shared<ImageBatch>(
-            count,
+            selectedCount,
             [filepaths](int index) -> ImageVariant {
                 FitsIO reader;
                 return reader.readImage(filepaths[index]);
@@ -279,16 +293,17 @@ void DebayerAlgorithm::execute(WorkspaceRegistry& workspace,
             filepaths
         );
 
-        for (int i = 0; i < count; ++i) {
-            debayeredBatch->setFrameSelected(i, inputBatch->isFrameSelected(i));
-            debayeredBatch->setFrameMetadata(i, inputBatch->frameMetadata(i));
+        for (int outIdx = 0; outIdx < selectedCount; ++outIdx) {
+            debayeredBatch->setFrameSelected(outIdx, true);
+            debayeredBatch->setFrameMetadata(outIdx, inputBatch->frameMetadata(selectedIndices[outIdx]));
         }
 
         bool visible = config.count("visible") ? (config.at("visible") == "true") : true;
         if (progress) progress(100);
         workspace.registerElement(outputName, debayeredBatch, visible);
-        Logger::success("Debayer", QString("Finished batch debayering (%1 frames) in %2 ms (avg %3 ms per frame). Registered output: %4")
-                        .arg(count).arg(totalTimer.elapsed()).arg(totalTimer.elapsed() / (count > 0 ? count : 1))
+        Logger::success("Debayer", QString("Finished batch debayering (%1/%2 frames) in %3 ms (avg %4 ms per frame). Registered output: %5")
+                        .arg(selectedCount).arg(count).arg(totalTimer.elapsed())
+                        .arg(totalTimer.elapsed() / (selectedCount > 0 ? selectedCount : 1))
                         .arg(QString::fromStdString(outputName)));
     } else {
         // Single image debayering

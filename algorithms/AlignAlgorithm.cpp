@@ -248,6 +248,31 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
         }
     }
 
+    // 0. Collect only selected, registered frames so unselected/unprocessed frames
+    // are never inherited into the aligned output batch.
+    std::vector<int> eligibleIndices;
+    eligibleIndices.reserve(count);
+    for (int i = 0; i < count; ++i) {
+        if (!batch->isFrameSelected(i)) {
+            continue;
+        }
+        FrameMetadata meta = batch->frameMetadata(i);
+        if (!meta.registered) {
+            Logger::warning("Align", QString("Frame %1/%2 (%3) is selected but not registered. Skipping.")
+                            .arg(i + 1).arg(count).arg(QString::fromStdString(batch->frameName(i))));
+            continue;
+        }
+        eligibleIndices.push_back(i);
+    }
+    if (eligibleIndices.empty()) {
+        throw std::runtime_error("No selected registered frames in the batch to align");
+    }
+    const int eligibleCount = static_cast<int>(eligibleIndices.size());
+    if (eligibleCount < count) {
+        Logger::info("Align", QString("Aligning %1 of %2 frames (%3 unselected/unregistered excluded from output batch).")
+                     .arg(eligibleCount).arg(count).arg(count - eligibleCount));
+    }
+
     // 1. Use deterministic output_dir if provided, otherwise create a new intermediate directory
     std::string tempDir = (config.count("output_dir") && !config.at("output_dir").empty())
         ? TempDirectory::ensureDir(config.at("output_dir"))
@@ -256,17 +281,17 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
         throw std::runtime_error("Failed to create temporary directory for aligned frames");
     }
 
-    std::vector<std::string> names(count);
-    std::vector<std::string> filepaths(count);
-    std::vector<FrameMetadata> finalMetadata(count);
+    std::vector<std::string> names(eligibleCount);
+    std::vector<std::string> filepaths(eligibleCount);
+    std::vector<FrameMetadata> finalMetadata(eligibleCount);
 
-    // 2. Warp each frame in parallel and write to disk
+    // 2. Warp each eligible frame in parallel and write to disk
     std::atomic<int> completedFrames(0);
     std::atomic<bool> warnedRgbCfa(false);
     bool cancelled = false;
 
     #pragma omp parallel for num_threads(threads) schedule(dynamic) shared(cancelled)
-    for (int i = 0; i < count; ++i) {
+    for (int outIdx = 0; outIdx < eligibleCount; ++outIdx) {
         if (cancelled) continue;
 
         if (PreprocessingPipeline::isCancelled()) {
@@ -274,31 +299,8 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
             continue;
         }
 
-        // We only warp selected frames.
-        if (!batch->isFrameSelected(i)) {
-            names[i] = batch->frameName(i) + "_unselected";
-            filepaths[i] = batch->frameFilepath(i);
-            finalMetadata[i] = batch->frameMetadata(i);
-            int localCompleted = ++completedFrames;
-            if (progress) {
-                progress(static_cast<int>(100.0 * localCompleted / count));
-            }
-            continue;
-        }
-
+        int i = eligibleIndices[outIdx];
         FrameMetadata meta = batch->frameMetadata(i);
-        if (!meta.registered) {
-            Logger::warning("Align", QString("Frame %1/%2 (%3) is selected but not registered. Skipping.")
-                            .arg(i + 1).arg(count).arg(QString::fromStdString(batch->frameName(i))));
-            names[i] = batch->frameName(i) + "_unregistered";
-            filepaths[i] = batch->frameFilepath(i);
-            finalMetadata[i] = meta;
-            int localCompleted = ++completedFrames;
-            if (progress) {
-                progress(static_cast<int>(100.0 * localCompleted / count));
-            }
-            continue;
-        }
 
         try {
             QElapsedTimer frameTimer;
@@ -359,8 +361,8 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
                             throw std::runtime_error("Failed to write temporary aligned CFA drizzle frame to " + fullOutPath);
                         }
 
-                        names[i] = batch->frameName(i) + "_aligned";
-                        filepaths[i] = fullOutPath;
+                        names[outIdx] = batch->frameName(i) + "_aligned";
+                        filepaths[outIdx] = fullOutPath;
 
                         FrameMetadata finalMeta = meta;
                         finalMeta.dx = targetDx;
@@ -371,7 +373,7 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
                         finalMeta.sourceHeight = srcHeight;
                         finalMeta.baseMetadata.fitsKeywords["DRIZZLED"] = "1";
                         finalMeta.baseMetadata.fitsKeywords.erase("BAYERPAT");
-                        finalMetadata[i] = finalMeta;
+                        finalMetadata[outIdx] = finalMeta;
 
                         if (evictCache) {
                             batch->clearCache(i);
@@ -379,7 +381,7 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
 
                         int localCompleted = ++completedFrames;
                         Logger::info("Align", QString("[%1/%2] Aligned frame '%3' (CFA sparse drizzle %4 %5x): dx=%6, dy=%7, theta=%8 deg in %9 ms")
-                                     .arg(localCompleted).arg(count)
+                                     .arg(localCompleted).arg(eligibleCount)
                                      .arg(QString::fromStdString(batch->frameName(i)))
                                      .arg(QString::fromStdString(pat))
                                      .arg(drizzleScale)
@@ -387,7 +389,7 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
                                      .arg(frameTimer.elapsed()));
 
                         if (progress) {
-                            progress(static_cast<int>(100.0 * localCompleted / count));
+                            progress(static_cast<int>(100.0 * localCompleted / eligibleCount));
                         }
                         continue;
                     }
@@ -409,8 +411,8 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
                             throw std::runtime_error("Failed to write temporary aligned drizzle frame to " + fullOutPath);
                         }
                         
-                        names[i] = batch->frameName(i) + "_aligned";
-                        filepaths[i] = fullOutPath;
+                        names[outIdx] = batch->frameName(i) + "_aligned";
+                        filepaths[outIdx] = fullOutPath;
                         
                         FrameMetadata finalMeta = meta;
                         finalMeta.dx = targetDx;
@@ -420,7 +422,7 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
                         finalMeta.sourceWidth = srcWidth;
                         finalMeta.sourceHeight = srcHeight;
                         finalMeta.baseMetadata.fitsKeywords["DRIZZLED"] = "1";
-                        finalMetadata[i] = finalMeta;
+                        finalMetadata[outIdx] = finalMeta;
 
                         if (evictCache) {
                             batch->clearCache(i);
@@ -428,14 +430,14 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
 
                         int localCompleted = ++completedFrames;
                         Logger::info("Align", QString("[%1/%2] Aligned frame '%3' (drizzle %4x): dx=%5, dy=%6, theta=%7 deg in %8 ms")
-                                     .arg(localCompleted).arg(count)
+                                     .arg(localCompleted).arg(eligibleCount)
                                      .arg(QString::fromStdString(batch->frameName(i)))
                                      .arg(drizzleScale)
                                      .arg(targetDx, 0, 'f', 2).arg(targetDy, 0, 'f', 2).arg(targetTheta * 180.0 / M_PI, 0, 'f', 3)
                                      .arg(frameTimer.elapsed()));
 
                         if (progress) {
-                            progress(static_cast<int>(100.0 * localCompleted / count));
+                            progress(static_cast<int>(100.0 * localCompleted / eligibleCount));
                         }
                         continue;
                     }
@@ -470,8 +472,8 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
                             throw std::runtime_error("Failed to write temporary aligned RGB drizzle frame to " + fullOutPath);
                         }
                         
-                        names[i] = batch->frameName(i) + "_aligned";
-                        filepaths[i] = fullOutPath;
+                        names[outIdx] = batch->frameName(i) + "_aligned";
+                        filepaths[outIdx] = fullOutPath;
                         
                         FrameMetadata finalMeta = meta;
                         finalMeta.dx = targetDx;
@@ -481,7 +483,7 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
                         finalMeta.sourceWidth = srcWidth;
                         finalMeta.sourceHeight = srcHeight;
                         finalMeta.baseMetadata.fitsKeywords["DRIZZLED"] = "1";
-                        finalMetadata[i] = finalMeta;
+                        finalMetadata[outIdx] = finalMeta;
 
                         if (evictCache) {
                             batch->clearCache(i);
@@ -489,14 +491,14 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
 
                         int localCompleted = ++completedFrames;
                         Logger::info("Align", QString("[%1/%2] Aligned frame '%3' (RGB drizzle %4x): dx=%5, dy=%6, theta=%7 deg in %8 ms")
-                                     .arg(localCompleted).arg(count)
+                                     .arg(localCompleted).arg(eligibleCount)
                                      .arg(QString::fromStdString(batch->frameName(i)))
                                      .arg(drizzleScale)
                                      .arg(targetDx, 0, 'f', 2).arg(targetDy, 0, 'f', 2).arg(targetTheta * 180.0 / M_PI, 0, 'f', 3)
                                      .arg(frameTimer.elapsed()));
 
                         if (progress) {
-                            progress(static_cast<int>(100.0 * localCompleted / count));
+                            progress(static_cast<int>(100.0 * localCompleted / eligibleCount));
                         }
                         continue;
                     }
@@ -517,8 +519,8 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
                 throw std::runtime_error("Failed to write temporary aligned frame to " + fullOutPath);
             }
 
-            names[i] = batch->frameName(i) + "_aligned";
-            filepaths[i] = fullOutPath;
+            names[outIdx] = batch->frameName(i) + "_aligned";
+            filepaths[outIdx] = fullOutPath;
             
             FrameMetadata finalMeta = meta;
             finalMeta.dx = targetDx;
@@ -527,7 +529,7 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
             finalMeta.transform = targetTransform;
             finalMeta.sourceWidth = srcWidth;
             finalMeta.sourceHeight = srcHeight;
-            finalMetadata[i] = finalMeta;
+            finalMetadata[outIdx] = finalMeta;
 
             // Memory optimization: evict the loaded source frame from RAM
             if (evictCache) {
@@ -536,13 +538,13 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
 
             int localCompleted = ++completedFrames;
             Logger::info("Align", QString("[%1/%2] Aligned frame '%3': dx=%4, dy=%5, theta=%6 deg in %7 ms")
-                         .arg(localCompleted).arg(count)
+                         .arg(localCompleted).arg(eligibleCount)
                          .arg(QString::fromStdString(batch->frameName(i)))
                          .arg(targetDx, 0, 'f', 2).arg(targetDy, 0, 'f', 2).arg(targetTheta * 180.0 / M_PI, 0, 'f', 3)
                          .arg(frameTimer.elapsed()));
 
             if (progress) {
-                progress(static_cast<int>(100.0 * localCompleted / count));
+                progress(static_cast<int>(100.0 * localCompleted / eligibleCount));
             }
         } catch (const std::exception& e) {
             cancelled = true;
@@ -555,9 +557,9 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
         throw std::runtime_error("Image alignment failed or was cancelled by user.");
     }
 
-    // 3. Create a new disk-backed ImageBatch pointing to the aligned FITS files
+    // 3. Create a new disk-backed ImageBatch containing only the aligned frames
     auto alignedBatch = std::make_shared<ImageBatch>(
-        count,
+        eligibleCount,
         [filepaths](int index) -> ImageVariant {
             FitsIO reader;
             return reader.readImage(filepaths[index]);
@@ -567,9 +569,9 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
     );
 
     // Copy over the metadata to the new aligned batch
-    for (int i = 0; i < count; ++i) {
-        alignedBatch->setFrameMetadata(i, finalMetadata[i]);
-        alignedBatch->setFrameSelected(i, batch->isFrameSelected(i));
+    for (int outIdx = 0; outIdx < eligibleCount; ++outIdx) {
+        alignedBatch->setFrameMetadata(outIdx, finalMetadata[outIdx]);
+        alignedBatch->setFrameSelected(outIdx, true);
     }
 
     if (progress) progress(100);
@@ -579,8 +581,9 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
         workspace.unregisterElement(outputName);
     }
     workspace.registerElement(outputName, alignedBatch, visible);
-    Logger::success("Align", QString("Finished alignment. Aligned %1 frames in %2 ms (avg %3 ms per frame). Registered output batch: %4")
-                    .arg(count).arg(totalTimer.elapsed()).arg(totalTimer.elapsed() / (count > 0 ? count : 1))
+    Logger::success("Align", QString("Finished alignment. Aligned %1/%2 frames in %3 ms (avg %4 ms per frame). Registered output batch: %5")
+                    .arg(eligibleCount).arg(count).arg(totalTimer.elapsed())
+                    .arg(totalTimer.elapsed() / (eligibleCount > 0 ? eligibleCount : 1))
                     .arg(QString::fromStdString(outputName)));
 }
 
