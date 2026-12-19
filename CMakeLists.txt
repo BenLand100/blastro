@@ -15,11 +15,11 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 cmake_minimum_required(VERSION 3.16)
-project(BLastro VERSION 0.4.0 LANGUAGES CXX)
+project(BLastro VERSION 0.5.0 LANGUAGES CXX)
 
 # Export compile_commands.json for language servers / indexing
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-add_compile_definitions(BLASTRO_VERSION="0.4.0")
+add_compile_definitions(BLASTRO_VERSION="0.5.0")
 
 
 # Configure RPATH to look in relative lib/ directory at runtime

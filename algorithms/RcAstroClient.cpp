@@ -33,7 +33,7 @@
 #include <set>
 
 #ifndef BLASTRO_VERSION
-#define BLASTRO_VERSION "0.4.0"
+#define BLASTRO_VERSION "0.5.0"
 #endif
 
 namespace blastro {

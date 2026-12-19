@@ -1216,6 +1216,62 @@ bool WorkflowRunner::executeImageOpStep(const QJsonObject& rawStep) {
         params[it.key().toStdString()] = it.value().toVariant().toString().toStdString();
     }
 
+    if (op == "set_mask") {
+        QString maskName = params.count("mask") ? QString::fromStdString(params["mask"])
+                         : (params.count("mask_name") ? QString::fromStdString(params["mask_name"])
+                         : step.value("mask").toString().trimmed());
+        bool inv = (params.count("inverted") && (params["inverted"] == "true" || params["inverted"] == "1"));
+        bool vis = !(params.count("visible") && (params["visible"] == "false" || params["visible"] == "0"));
+        bool en  = !(params.count("enabled") && (params["enabled"] == "false" || params["enabled"] == "0"));
+        if (maskName.isEmpty() || !m_mainWindow->m_workspace.setMask(target.toStdString(), maskName.toStdString(), inv, vis, en)) {
+            completeWorkflow(false, QString("set_mask failed for target '%1' and mask '%2'.").arg(target, maskName));
+            return false;
+        }
+        QJsonObject rep;
+        rep["type"] = "image_op";
+        rep["op"] = op;
+        rep["target"] = target;
+        rep["mask"] = maskName;
+        rep["status"] = "success";
+        m_stepReports.append(rep);
+        return true;
+    }
+    if (op == "remove_mask") {
+        m_mainWindow->m_workspace.removeMask(target.toStdString());
+        QJsonObject rep;
+        rep["type"] = "image_op";
+        rep["op"] = op;
+        rep["target"] = target;
+        rep["status"] = "success";
+        m_stepReports.append(rep);
+        return true;
+    }
+    if (op == "invert_mask") {
+        auto att = m_mainWindow->m_workspace.getMaskAttachment(target.toStdString());
+        if (att) {
+            bool inv = params.count("inverted") ? (params["inverted"] == "true" || params["inverted"] == "1") : !att->inverted;
+            m_mainWindow->m_workspace.setMaskInverted(target.toStdString(), inv);
+        }
+        QJsonObject rep;
+        rep["type"] = "image_op";
+        rep["op"] = op;
+        rep["target"] = target;
+        rep["status"] = "success";
+        m_stepReports.append(rep);
+        return true;
+    }
+    if (op == "enable_mask") {
+        bool en = !(params.count("enabled") && (params["enabled"] == "false" || params["enabled"] == "0"));
+        m_mainWindow->m_workspace.setMaskEnabled(target.toStdString(), en);
+        QJsonObject rep;
+        rep["type"] = "image_op";
+        rep["op"] = op;
+        rep["target"] = target;
+        rep["status"] = "success";
+        m_stepReports.append(rep);
+        return true;
+    }
+
     if (op == "clone") {
         QString outputName = step.value("output").toString().trimmed();
         if (outputName.isEmpty()) outputName = target + "_clone";

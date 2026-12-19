@@ -28,6 +28,7 @@ add_library(blastro_core
     Logger.cpp
     ProjectDataSerializer.cpp
     MathUtils.cpp
+    MaskUtils.cpp
 )
 target_include_directories(blastro_core PUBLIC 
     ${CMAKE_CURRENT_SOURCE_DIR}/..

@@ -19,6 +19,7 @@ public:
     ~StarFindingAlgorithm() override = default;
 
     std::string name() const override { return "StarFinding"; }
+    bool supportsMask() const override { return false; }
     void execute(WorkspaceRegistry& workspace, 
                  const std::map<std::string, std::string>& config, 
                  ProgressCallback progress = nullptr) override;

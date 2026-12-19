@@ -17,15 +17,17 @@
  */
 
 #pragma once
-#include "GrayscaleImage.h"
-#include "RGBImage.h"
-#include "ImageBatch.h"
+#include "core/GrayscaleImage.h"
+#include "core/RGBImage.h"
+#include "core/ImageBatch.h"
+#include "core/MaskUtils.h"
 #include <unordered_map>
 #include <string>
 #include <variant>
 #include <vector>
 #include <mutex>
 #include <functional>
+#include <optional>
 
 namespace blastro {
 
@@ -36,6 +38,7 @@ public:
     using ElementCallback = std::function<void(const std::string& name, bool visible)>;
     using UnregisterCallback = std::function<void(const std::string& name)>;
     using RenameCallback = std::function<void(const std::string& oldName, const std::string& newName)>;
+    using MaskChangedCallback = std::function<void(const std::string& targetName)>;
 
     WorkspaceRegistry() = default;
     ~WorkspaceRegistry() = default;
@@ -43,6 +46,7 @@ public:
     void setElementRegisteredCallback(ElementCallback cb) { std::lock_guard<std::mutex> lock(m_mutex); m_onRegister = cb; }
     void setElementUnregisteredCallback(UnregisterCallback cb) { std::lock_guard<std::mutex> lock(m_mutex); m_onUnregister = cb; }
     void setElementRenamedCallback(RenameCallback cb) { std::lock_guard<std::mutex> lock(m_mutex); m_onRename = cb; }
+    void setMaskChangedCallback(MaskChangedCallback cb) { std::lock_guard<std::mutex> lock(m_mutex); m_onMaskChanged = cb; }
 
     bool registerElement(const std::string& name, WorkspaceElement element, bool visible = true);
     bool unregisterElement(const std::string& name);
@@ -53,13 +57,29 @@ public:
     
     std::vector<std::string> elementNames() const;
 
+    // Mask management (associates a GrayscaleImage in this registry as a live mask for a target image)
+    bool setMask(const std::string& targetName, const std::string& maskName,
+                 bool inverted = false, bool visible = true, bool enabled = true);
+    bool removeMask(const std::string& targetName);
+    bool hasMask(const std::string& targetName) const;
+    std::optional<MaskAttachment> getMaskAttachment(const std::string& targetName) const;
+    GrayscaleImagePtr getMaskImage(const std::string& targetName) const;
+    bool setMaskInverted(const std::string& targetName, bool inverted);
+    bool setMaskVisible(const std::string& targetName, bool visible);
+    bool setMaskEnabled(const std::string& targetName, bool enabled);
+    std::unordered_map<std::string, MaskAttachment> allMasks() const;
+
 private:
+    static bool elementDimensions(const WorkspaceElement& elem, int& w, int& h);
+
     std::unordered_map<std::string, WorkspaceElement> m_registry;
+    std::unordered_map<std::string, MaskAttachment> m_masks;
     mutable std::mutex m_mutex;
 
     ElementCallback m_onRegister;
     UnregisterCallback m_onUnregister;
     RenameCallback m_onRename;
+    MaskChangedCallback m_onMaskChanged;
 };
 
 } // namespace blastro

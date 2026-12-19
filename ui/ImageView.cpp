@@ -18,6 +18,7 @@
 
 #include "ImageView.h"
 #include "core/Preferences.h"
+#include "core/MaskUtils.h"
 #include "algorithms/StretchingAlgorithm.h"
 #include <QScrollBar>
 #include <QMouseEvent>
@@ -1364,6 +1365,27 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
     int stepY = std::max(1, static_cast<int>(dy));
     const bool interpolateZoom = Preferences::instance().getInterpolateZoomedPixels();
 
+    // Prepare mask pointers (verified against current image dimensions)
+    const float* liveMaskBuf = nullptr;
+    bool liveMaskInv = false;
+    if (m_maskImage && m_maskEnabled && m_maskImage->buffer() &&
+        m_maskImage->width() == imgW && m_maskImage->height() == imgH) {
+        liveMaskBuf = m_maskImage->buffer()->data();
+        liveMaskInv = m_maskInverted;
+    }
+
+    const float* overlayMaskBuf = nullptr;
+    bool overlayMaskInv = false;
+    if (m_previewMaskImage && m_previewMaskImage->buffer() &&
+        m_previewMaskImage->width() == imgW && m_previewMaskImage->height() == imgH) {
+        overlayMaskBuf = m_previewMaskImage->buffer()->data();
+        overlayMaskInv = false;
+    } else if (m_maskImage && m_maskVisible && m_maskImage->buffer() &&
+               m_maskImage->width() == imgW && m_maskImage->height() == imgH) {
+        overlayMaskBuf = m_maskImage->buffer()->data();
+        overlayMaskInv = m_maskInverted;
+    }
+
     #pragma omp parallel for schedule(static)
     for (int vy = 0; vy < vpH; ++vy) {
         QRgb* line = reinterpret_cast<QRgb*>(vpImg.scanLine(vy));
@@ -1472,6 +1494,13 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
                                 }
                                 StretchingAlgorithm::hslToRgb(h_val, s_val, l_val, pr, pg, pb);
                             }
+
+                            if (liveMaskBuf) {
+                                const float wEff = MaskUtils::effectiveWeight(liveMaskBuf[isy * imgW + isx], liveMaskInv);
+                                pr = r * (1.0f - wEff) + pr * wEff;
+                                pg = g * (1.0f - wEff) + pg * wEff;
+                                pb = b * (1.0f - wEff) + pb * wEff;
+                            }
                         }
 
                         unsigned char rOut, gOut, bOut;
@@ -1506,6 +1535,10 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
                         if (hasPreview) {
                             int idxLut = qBound(0, static_cast<int>(pval * 65535.0f), 65535);
                             pval = m_livePreviewLut[0][idxLut] / 255.0f;
+                            if (liveMaskBuf) {
+                                const float wEff = MaskUtils::effectiveWeight(liveMaskBuf[isy * imgW + isx], liveMaskInv);
+                                pval = val * (1.0f - wEff) + pval * wEff;
+                            }
                         }
 
                         unsigned char grayOut;
@@ -1519,6 +1552,20 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
                     } else {
                         int grayVal = qBound(0, static_cast<int>(val * 255.0f), 255);
                         line[vx] = qRgb(grayVal, grayVal, grayVal);
+                    }
+                }
+
+                // Rubylith red overlay for protected mask regions (1.0 - effectiveWeight)
+                if (overlayMaskBuf) {
+                    const float wEff = MaskUtils::effectiveWeight(overlayMaskBuf[isy * imgW + isx], overlayMaskInv);
+                    const float alpha = (1.0f - wEff) * 0.45f;
+                    if (alpha > 1e-4f) {
+                        const QRgb px = line[vx];
+                        const float invA = 1.0f - alpha;
+                        const int rr = qBound(0, static_cast<int>(qRed(px) * invA + 220.0f * alpha), 255);
+                        const int gg = qBound(0, static_cast<int>(qGreen(px) * invA + 40.0f * alpha), 255);
+                        const int bb = qBound(0, static_cast<int>(qBlue(px) * invA + 40.0f * alpha), 255);
+                        line[vx] = qRgb(rr, gg, bb);
                     }
                 }
             } else {
@@ -1562,6 +1609,33 @@ void ImageView::setShowStars(bool show) {
 void ImageView::setShowConstellations(bool show) {
     if (m_showConstellations != show) {
         m_showConstellations = show;
+        viewport()->update();
+    }
+}
+
+void ImageView::setMaskOverlay(GrayscaleImagePtr mask, bool enabled, bool inverted, bool visible) {
+    m_maskImage = std::move(mask);
+    m_maskEnabled = enabled;
+    m_maskInverted = inverted;
+    m_maskVisible = visible;
+    viewport()->update();
+}
+
+void ImageView::clearMaskOverlay() {
+    if (m_maskImage) {
+        m_maskImage.reset();
+        viewport()->update();
+    }
+}
+
+void ImageView::setPreviewMaskOverlay(GrayscaleImagePtr mask) {
+    m_previewMaskImage = std::move(mask);
+    viewport()->update();
+}
+
+void ImageView::clearPreviewMaskOverlay() {
+    if (m_previewMaskImage) {
+        m_previewMaskImage.reset();
         viewport()->update();
     }
 }

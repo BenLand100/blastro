@@ -76,14 +76,21 @@ public:
 
     // Live Preview Support
     bool hasPreviewActive() const {
-        return m_imageView && (m_imageView->hasPreviewImage() || m_imageView->hasLivePreview());
+        return m_imageView && (m_imageView->hasPreviewImage() ||
+                               m_imageView->hasLivePreview() ||
+                               m_imageView->hasPreviewMaskOverlay());
     }
-    void setPreviewImage(const ImageVariant& previewImage);
+    void setPreviewImage(const ImageVariant& previewImage, bool applyMask = true);
     void setLivePreview(const std::vector<std::vector<unsigned char>>& liveLut,
                         const std::vector<unsigned char>& liveSatLut,
                         const std::vector<unsigned char>& liveLumLut = std::vector<unsigned char>());
+    void setPreviewMaskOverlay(GrayscaleImagePtr mask);
     void restoreOriginalImage();
     void commitPreviewImage(const ImageVariant& finalImage);
+
+    // Attached Mask UI state (synced from WorkspaceRegistry)
+    void setMaskState(const QString& maskName, GrayscaleImagePtr mask, bool enabled, bool inverted, bool visible);
+    void clearMaskState();
 
 signals:
     void renameRequested(const QString& oldName, const QString& newName);
@@ -91,6 +98,7 @@ signals:
     void undoRedoStateChanged();
     void imageUpdated();
     void frameChanged(int index);
+    void maskVisibilityToggleRequested(const QString& targetName);
 
 private slots:
     void onModeButtonClicked(int id);
@@ -119,6 +127,7 @@ private:
     QPushButton* m_linkedBtn;
     QPushButton* m_expandHistBtn;
     QPushButton* m_nameBtn;
+    QPushButton* m_maskBadgeBtn = nullptr;
 
     // Collapsible Histogram layout elements
     QWidget* m_headerHistContainer;

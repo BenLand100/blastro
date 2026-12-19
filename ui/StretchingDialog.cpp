@@ -24,6 +24,7 @@
 #include <QComboBox>
 #include <QStackedWidget>
 #include "core/MathUtils.h"
+#include "core/MaskUtils.h"
 #include <omp.h>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -1468,6 +1469,17 @@ void StretchingDialog::onApplyClicked() {
     if (finalResult.index() == 0 && std::get<0>(finalResult) == nullptr) {
         win->rollbackUndoState(false);
         return;
+    }
+
+    // Respect attached mask if enabled
+    {
+        const std::string targetName = win->name().toStdString();
+        auto att = m_workspace.getMaskAttachment(targetName);
+        if (att && att->enabled) {
+            if (auto maskImg = m_workspace.getMaskImage(targetName)) {
+                MaskUtils::blendImageWithMask(baseImg, finalResult, maskImg, att->inverted);
+            }
+        }
     }
 
     // Mutate in workspace

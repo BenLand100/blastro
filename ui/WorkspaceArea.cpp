@@ -206,6 +206,7 @@ QMdiSubWindow* WorkspaceArea::addElementView(const QString& name, const Workspac
 
     WorkspaceImageWindow* viewWidget = new WorkspaceImageWindow(name, element, this);
     connect(viewWidget, &WorkspaceImageWindow::renameRequested, this, &WorkspaceArea::elementRenameRequested);
+    connect(viewWidget, &WorkspaceImageWindow::maskVisibilityToggleRequested, this, &WorkspaceArea::maskVisibilityToggleRequested);
 
     // Create MDI subwindow
     QMdiSubWindow* sub = addSubWindow(viewWidget, MdiLayer::Image);

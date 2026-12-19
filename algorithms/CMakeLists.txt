@@ -44,6 +44,7 @@ add_library(blastro_algorithms
     GraXpertAlgorithm.cpp
     SCNRAlgorithm.cpp
     ChannelOperationsAlgorithm.cpp
+    RangeMaskAlgorithm.cpp
 )
 target_include_directories(blastro_algorithms PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_link_libraries(blastro_algorithms PUBLIC blastro_core blastro_io OpenMP::OpenMP_CXX Qt6::Network)

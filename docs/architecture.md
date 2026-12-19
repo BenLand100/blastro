@@ -20,9 +20,13 @@ The `WorkspaceRegistry` is the central repository for all loaded image data in B
 - **Data Representation**: Elements are stored in a `std::variant<GrayscaleImagePtr, RGBImagePtr, ImageBatchPtr>`.
 - **Execution Model**: Algorithms query or mutate workspace elements directly in place or register newly generated elements under unique names.
 - **Reactive Workspace Event Callbacks**: 
-  - Supports registering callbacks (`setElementRegisteredCallback`, `setElementUnregisteredCallback`, `setElementRenamedCallback`).
+  - Supports registering callbacks (`setElementRegisteredCallback`, `setElementUnregisteredCallback`, `setElementRenamedCallback`, `setMaskChangedCallback`).
   - **Thread Safety Constraint**: Callbacks MUST be invoked **outside** the registry's internal mutex locks (`std::lock_guard<std::mutex>`) to prevent recursive deadlocks.
   - **GUI Marshaling Constraint**: Actions that update Qt GUI state from registry events MUST be marshaled back to the main thread via `QMetaObject::invokeMethod` using queued connections (`Qt::QueuedConnection`).
+- **Live Mask Attachments (`MaskAttachment` & `core/MaskUtils.h/.cpp`)**:
+  - `WorkspaceRegistry` maps target image names to `MaskAttachment` (`maskName`, `enabled`, `inverted`, `visible`), resolving the live `GrayscaleImagePtr` from the registry and verifying dimension compatibility.
+  - Automatically propagates target and mask renames, detaches masks when either image is unregistered or changes dimensions, and invokes `setMaskChangedCallback` outside the registry lock.
+  - `MaskUtils::blendBufferWithMask()` / `blendImageWithMask()` perform OpenMP-parallel raw-pointer blending (`orig * (1 - w) + processed * w`, where `1.0` = editable and `0.0` = protected).
 
 ---
 

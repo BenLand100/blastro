@@ -37,6 +37,8 @@
 #include "algorithms/GraXpertClient.h"
 #include "algorithms/SCNRAlgorithm.h"
 #include "algorithms/ChannelOperationsAlgorithm.h"
+#include "algorithms/RangeMaskAlgorithm.h"
+#include "core/MaskUtils.h"
 #include "algorithms/BackgroundExtractor.h"
 #include <QFile>
 #include <QTemporaryDir>
@@ -922,9 +924,9 @@ void testParameterSchemaAndAutoHelpers() {
 
     // 1. Verify all 16 built-in algorithms are creatable and expose valid schemas
     auto names = Algorithm::registeredNames();
-    assert(names.size() == 16);
+    assert(names.size() == 17);
     auto schemas = Algorithm::allSchemas();
-    assert(schemas.size() == 16);
+    assert(schemas.size() == 17);
 
     for (const auto& name : names) {
         auto alg = Algorithm::createByName(name);
@@ -1938,6 +1940,175 @@ void testChannelOperationsSplitCombineAndMixer() {
     std::cout << "[+] Channel Operations Test PASSED." << std::endl << std::endl;
 }
 
+void testMaskingSubsystemAndRangeMask() {
+    std::cout << "=== Running Masking Subsystem & RangeMask Test ===" << std::endl;
+
+    WorkspaceRegistry ws;
+    int maskCbCount = 0;
+    std::string lastMaskCbTarget;
+    ws.setMaskChangedCallback([&](const std::string& target) {
+        maskCbCount++;
+        lastMaskCbTarget = target;
+    });
+
+    // Build 8x4 RGB target image and 8x4 grayscale mask (left half = 0.0 protected, right half = 1.0 editable, middle col = 0.5)
+    auto r = std::make_shared<GrayscaleImage>(8, 4);
+    auto g = std::make_shared<GrayscaleImage>(8, 4);
+    auto b = std::make_shared<GrayscaleImage>(8, 4);
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            r->buffer()->setPixel(x, y, 0.2f);
+            g->buffer()->setPixel(x, y, 0.8f); // strong green for SCNR test
+            b->buffer()->setPixel(x, y, 0.2f);
+        }
+    }
+    auto rgb = std::make_shared<RGBImage>(r, g, b);
+    ws.registerElement("target_rgb", rgb, false);
+
+    auto mask = std::make_shared<GrayscaleImage>(8, 4);
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            float m = (x < 3) ? 0.0f : (x == 3 ? 0.5f : 1.0f);
+            mask->buffer()->setPixel(x, y, m);
+        }
+    }
+    ws.registerElement("my_mask", mask, false);
+
+    // Wrong-size mask & RGB-as-mask & self-mask must be rejected
+    auto wrongSize = std::make_shared<GrayscaleImage>(4, 4);
+    ws.registerElement("wrong_size", wrongSize, false);
+    assert(!ws.setMask("target_rgb", "wrong_size"));
+    assert(!ws.setMask("target_rgb", "target_rgb"));
+    assert(!ws.setMask("my_mask", "target_rgb")); // RGB cannot be mask
+
+    // Attach valid mask
+    assert(ws.setMask("target_rgb", "my_mask", false, true, true));
+    assert(ws.hasMask("target_rgb"));
+    assert(maskCbCount == 1 && lastMaskCbTarget == "target_rgb");
+    auto att = ws.getMaskAttachment("target_rgb");
+    assert(att.has_value() && att->maskName == "my_mask" && !att->inverted && att->visible && att->enabled);
+    assert(ws.getMaskImage("target_rgb") == mask);
+
+    // Masked SCNR execution via executeWithMask
+    auto scnr = Algorithm::createByName("SCNR");
+    assert(scnr != nullptr && scnr->supportsMask());
+    scnr->executeWithMask(ws, {
+        {"input_name", "target_rgb"},
+        {"color", "green"},
+        {"protection", "average_neutral"},
+        {"amount", "1.0"},
+        {"preserve_lightness", "false"}
+    });
+    // Left (mask=0) must remain 0.8; Right (mask=1) must drop to 0.2; Middle (mask=0.5) must be 0.5!
+    auto scnrRgb = std::get<RGBImagePtr>(ws.getElement("target_rgb"));
+    assert(approxEqual(scnrRgb->g()->buffer()->pixel(0, 0), 0.8, 1e-5));
+    assert(approxEqual(scnrRgb->g()->buffer()->pixel(3, 0), 0.5, 1e-5));
+    assert(approxEqual(scnrRgb->g()->buffer()->pixel(6, 0), 0.2, 1e-5));
+
+    // Invert mask and run PixelMath targeting target_rgb: now left is editable, right is protected!
+    assert(ws.setMaskInverted("target_rgb", true));
+    auto pm = Algorithm::createByName("PixelMath");
+    assert(pm != nullptr && pm->supportsMask());
+    pm->executeWithMask(ws, {
+        {"output_name", "target_rgb"},
+        {"color_space", "RGB"},
+        {"expr_r", "target_rgb * 0 + 0.9"},
+        {"expr_g", "target_rgb * 0 + 0.9"},
+        {"expr_b", "target_rgb * 0 + 0.9"}
+    });
+    auto postRgb = std::get<RGBImagePtr>(ws.getElement("target_rgb"));
+    // Left (raw mask=0 -> inverted eff=1.0) becomes 0.9; Right (raw mask=1 -> inverted eff=0.0) stays R=0.2, G=0.2, B=0.2
+    assert(approxEqual(postRgb->r()->buffer()->pixel(0, 0), 0.9, 1e-5));
+    assert(approxEqual(postRgb->r()->buffer()->pixel(6, 0), 0.2, 1e-5));
+
+    // Rename propagation for mask and target
+    assert(ws.renameElement("my_mask", "renamed_mask"));
+    assert(ws.getMaskAttachment("target_rgb")->maskName == "renamed_mask");
+    assert(ws.renameElement("target_rgb", "renamed_target"));
+    assert(!ws.hasMask("target_rgb"));
+    assert(ws.hasMask("renamed_target"));
+    assert(ws.getMaskAttachment("renamed_target")->maskName == "renamed_mask");
+
+    // Unregistering mask auto-detaches from target
+    assert(ws.unregisterElement("renamed_mask"));
+    assert(!ws.hasMask("renamed_target"));
+
+    // RangeMaskAlgorithm tests (Luminance, Hue wrap-around, Fuzziness, Smoothness, Screening, Invert, apply_as_mask)
+    auto colorImg = std::make_shared<RGBImage>(6, 2);
+    // Col 0: pure red (Hue ~ 0.0, Sat=1, Lum=0.2126)
+    // Col 1: pure green (Hue ~ 0.333, Sat=1, Lum=0.7152)
+    // Col 2: pure blue (Hue ~ 0.667, Sat=1, Lum=0.0722)
+    // Col 3: gray 0.5 (Sat=0, Chroma=0, Lum=0.5)
+    // Col 4: white 1.0 (Sat=0, Lum=1.0)
+    // Col 5: black 0.0 (Sat=0, Lum=0.0)
+    float colsR[6] = {1.0f, 0.0f, 0.0f, 0.5f, 1.0f, 0.0f};
+    float colsG[6] = {0.0f, 1.0f, 0.0f, 0.5f, 1.0f, 0.0f};
+    float colsB[6] = {0.0f, 0.0f, 1.0f, 0.5f, 1.0f, 0.0f};
+    for (int y = 0; y < 2; ++y) {
+        for (int x = 0; x < 6; ++x) {
+            colorImg->r()->buffer()->setPixel(x, y, colsR[x]);
+            colorImg->g()->buffer()->setPixel(x, y, colsG[x]);
+            colorImg->b()->buffer()->setPixel(x, y, colsB[x]);
+        }
+    }
+    ws.registerElement("color_test", colorImg, false);
+
+    // Luminance range [0.4, 0.8] -> selects Green (0.7152) and Gray (0.5), rejects Red/Blue/White/Black
+    auto rm = Algorithm::createByName("RangeMask");
+    assert(rm != nullptr && !rm->supportsMask());
+    rm->executeWithMask(ws, {
+        {"input_name", "color_test"},
+        {"output_name", "lum_mask"},
+        {"quantity", "luminance"},
+        {"lower_limit", "0.4"},
+        {"upper_limit", "0.8"},
+        {"fuzziness", "0.0"},
+        {"smoothness", "0.0"},
+        {"apply_as_mask", "true"}
+    });
+    assert(ws.contains("lum_mask"));
+    assert(ws.hasMask("color_test") && ws.getMaskAttachment("color_test")->maskName == "lum_mask");
+    auto lumMask = std::get<GrayscaleImagePtr>(ws.getElement("lum_mask"));
+    assert(approxEqual(lumMask->buffer()->pixel(0, 0), 0.0, 1e-5));
+    assert(approxEqual(lumMask->buffer()->pixel(1, 0), 1.0, 1e-5));
+    assert(approxEqual(lumMask->buffer()->pixel(2, 0), 0.0, 1e-5));
+    assert(approxEqual(lumMask->buffer()->pixel(3, 0), 1.0, 1e-5));
+    assert(approxEqual(lumMask->buffer()->pixel(4, 0), 0.0, 1e-5));
+    assert(approxEqual(lumMask->buffer()->pixel(5, 0), 0.0, 1e-5));
+
+    // Hue wrap-around [0.9, 0.1] selects pure red (col 0) and rejects green (col 1) and blue (col 2)
+    auto hueBuf = RangeMaskAlgorithm::computeQuantityBuffer(ImageVariant(colorImg), RangeMaskAlgorithm::Quantity::Hue);
+    RangeMaskAlgorithm::Params hp;
+    hp.quantity = RangeMaskAlgorithm::Quantity::Hue;
+    hp.lowerLimit = 0.9f;
+    hp.upperLimit = 0.1f;
+    auto hueMask = RangeMaskAlgorithm::evaluateRangeMask(hueBuf, hp);
+    assert(approxEqual(hueMask->pixel(0, 0), 1.0, 1e-5));
+    assert(approxEqual(hueMask->pixel(1, 0), 0.0, 1e-5));
+    assert(approxEqual(hueMask->pixel(2, 0), 0.0, 1e-5));
+
+    // Saturation > 0.5 selects RGB primaries (cols 0,1,2) and rejects gray/white/black (cols 3,4,5)
+    auto satBuf = RangeMaskAlgorithm::computeQuantityBuffer(ImageVariant(colorImg), RangeMaskAlgorithm::Quantity::Saturation);
+    RangeMaskAlgorithm::Params sp;
+    sp.quantity = RangeMaskAlgorithm::Quantity::Saturation;
+    sp.lowerLimit = 0.5f;
+    sp.upperLimit = 1.0f;
+    auto satMask = RangeMaskAlgorithm::evaluateRangeMask(satBuf, sp);
+    assert(approxEqual(satMask->pixel(0, 0), 1.0, 1e-5));
+    assert(approxEqual(satMask->pixel(1, 0), 1.0, 1e-5));
+    assert(approxEqual(satMask->pixel(2, 0), 1.0, 1e-5));
+    assert(approxEqual(satMask->pixel(3, 0), 0.0, 1e-5));
+    assert(approxEqual(satMask->pixel(4, 0), 0.0, 1e-5));
+    assert(approxEqual(satMask->pixel(5, 0), 0.0, 1e-5));
+
+    // Smoothness (Gaussian blur) spreads 1.0 into neighbors
+    sp.smoothness = 1.5f;
+    auto smoothMask = RangeMaskAlgorithm::evaluateRangeMask(satBuf, sp);
+    assert(smoothMask->pixel(3, 0) > 0.01f && smoothMask->pixel(3, 0) < 0.99f);
+
+    std::cout << "[+] Masking Subsystem & RangeMask Test PASSED." << std::endl << std::endl;
+}
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -1971,6 +2142,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testBackgroundExtractionDivisionMode);
     RUN_TEST(testBatchBackgroundExtractionSharedAndPerFrame);
     RUN_TEST(testChannelOperationsSplitCombineAndMixer);
+    RUN_TEST(testMaskingSubsystemAndRangeMask);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Processing Algorithm Tests PASSED!" << std::endl;

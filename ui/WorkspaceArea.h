@@ -102,6 +102,7 @@ public:
 signals:
     void elementRenameRequested(const QString& oldName, const QString& newName);
     void elementClosed(const QString& name);
+    void maskVisibilityToggleRequested(const QString& targetName);
 
 private:
     QMap<QString, QMdiSubWindow*> m_subWindows;

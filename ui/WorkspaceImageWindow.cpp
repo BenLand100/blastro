@@ -19,6 +19,7 @@
 #include "WorkspaceImageWindow.h"
 #include "BatchImageWidget.h"
 #include "algorithms/ImageOperations.h"
+#include "core/MaskUtils.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -207,6 +208,16 @@ WorkspaceImageWindow::WorkspaceImageWindow(const QString& name, const WorkspaceE
     );
     headerLayout->addWidget(m_nameBtn);
     connect(m_nameBtn, &QPushButton::clicked, this, &WorkspaceImageWindow::onRenameClicked);
+
+    // Compact mask status badge (hidden unless a mask is attached)
+    m_maskBadgeBtn = new QPushButton("", m_headerBar);
+    m_maskBadgeBtn->setToolTip("Attached mask (click to toggle overlay visibility)");
+    m_maskBadgeBtn->hide();
+    headerLayout->addSpacing(6);
+    headerLayout->addWidget(m_maskBadgeBtn);
+    connect(m_maskBadgeBtn, &QPushButton::clicked, this, [this]() {
+        emit maskVisibilityToggleRequested(m_name);
+    });
 
     // Channel selection styling and configuration for RGB
     bool isRGBElement = false;
@@ -646,9 +657,18 @@ void WorkspaceImageWindow::setUpdatesSuspended(bool suspended) {
     }
 }
 
-void WorkspaceImageWindow::setPreviewImage(const ImageVariant& previewImage) {
+void WorkspaceImageWindow::setPreviewImage(const ImageVariant& previewImage, bool applyMask) {
     if (m_imageView) {
-        m_imageView->setPreviewImage(previewImage);
+        ImageVariant displayPreview = previewImage;
+        if (applyMask && m_imageView->hasMaskOverlay() && m_imageView->isMaskEnabled()) {
+            auto maskImg = m_imageView->maskOverlayImage();
+            ImageVariant orig = originalImage();
+            if (maskImg && orig.index() == displayPreview.index() && MaskUtils::dimensionsMatch(orig, maskImg)) {
+                displayPreview = ImageOperations::cloneImageVariant(displayPreview);
+                MaskUtils::blendImageWithMask(orig, displayPreview, maskImg, m_imageView->isMaskInverted());
+            }
+        }
+        m_imageView->setPreviewImage(displayPreview);
     }
     updateNameLabelText();
 }
@@ -662,12 +682,59 @@ void WorkspaceImageWindow::setLivePreview(const std::vector<std::vector<unsigned
     updateNameLabelText();
 }
 
+void WorkspaceImageWindow::setPreviewMaskOverlay(GrayscaleImagePtr mask) {
+    if (m_imageView) {
+        m_imageView->setPreviewMaskOverlay(std::move(mask));
+    }
+    updateNameLabelText();
+}
+
 void WorkspaceImageWindow::restoreOriginalImage() {
     if (m_imageView) {
         m_imageView->clearPreviewImage();
         m_imageView->clearLivePreview();
+        m_imageView->clearPreviewMaskOverlay();
     }
     updateNameLabelText();
+}
+
+void WorkspaceImageWindow::setMaskState(const QString& maskName, GrayscaleImagePtr mask,
+                                        bool enabled, bool inverted, bool visible) {
+    if (m_imageView) {
+        m_imageView->setMaskOverlay(std::move(mask), enabled, inverted, visible);
+    }
+    if (m_maskBadgeBtn) {
+        QString label = QString("Mask: %1").arg(maskName);
+        if (inverted) label += " (Inv)";
+        if (!enabled) label += " [Off]";
+        else if (!visible) label += " [Hidden]";
+        m_maskBadgeBtn->setText(label);
+
+        if (!enabled) {
+            m_maskBadgeBtn->setStyleSheet(
+                "QPushButton { background-color: #2f2f2f; color: #888; border: 1px solid #555; border-radius: 3px; padding: 2px 6px; font-size: 10px; font-weight: bold; }"
+                "QPushButton:hover { color: #ccc; border-color: #777; }");
+        } else if (visible) {
+            m_maskBadgeBtn->setStyleSheet(
+                "QPushButton { background-color: #6b2222; color: #ffd4d4; border: 1px solid #a83a3a; border-radius: 3px; padding: 2px 6px; font-size: 10px; font-weight: bold; }"
+                "QPushButton:hover { background-color: #822b2b; color: #fff; }");
+        } else {
+            m_maskBadgeBtn->setStyleSheet(
+                "QPushButton { background-color: #4d3318; color: #f5d3a6; border: 1px solid #8a5c28; border-radius: 3px; padding: 2px 6px; font-size: 10px; font-weight: bold; }"
+                "QPushButton:hover { background-color: #63421f; color: #fff; }");
+        }
+        m_maskBadgeBtn->show();
+    }
+}
+
+void WorkspaceImageWindow::clearMaskState() {
+    if (m_imageView) {
+        m_imageView->clearMaskOverlay();
+    }
+    if (m_maskBadgeBtn) {
+        m_maskBadgeBtn->hide();
+        m_maskBadgeBtn->setText("");
+    }
 }
 
 void WorkspaceImageWindow::commitPreviewImage(const ImageVariant& finalImage) {

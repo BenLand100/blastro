@@ -29,6 +29,7 @@ public:
     ~StackingAlgorithm() override = default;
 
     std::string name() const override { return "Stacking"; }
+    bool supportsMask() const override { return false; }
     void execute(WorkspaceRegistry& workspace, 
                  const std::map<std::string, std::string>& config, 
                  ProgressCallback progress = nullptr) override;

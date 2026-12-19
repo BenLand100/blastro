@@ -63,6 +63,12 @@
 #include "ui/ProjectUISerializer.h"
 #include <QFileDialog>
 #include <QInputDialog>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QComboBox>
+#include <QCheckBox>
+#include <QFormLayout>
+#include <QVBoxLayout>
 #include <QMessageBox>
 #include <QFileInfo>
 #include <QApplication>
@@ -722,6 +728,11 @@ void MainWindow::updateImageMenuState() {
         m_rotate180Act->setEnabled(false);
         m_cropAct->setEnabled(false);
         m_showBgeControlPointsAct->setEnabled(false);
+        m_selectMaskAct->setEnabled(false);
+        m_showMaskAct->setEnabled(false);
+        m_invertMaskAct->setEnabled(false);
+        m_enableMaskAct->setEnabled(false);
+        m_removeMaskAct->setEnabled(false);
         return;
     }
 
@@ -749,6 +760,26 @@ void MainWindow::updateImageMenuState() {
             m_showBgeControlPointsAct->setChecked(iv->showBgeControlPoints());
             m_showBgeControlPointsAct->blockSignals(false);
         }
+
+        m_selectMaskAct->setEnabled(isSingleImage);
+        auto maskAtt = isSingleImage ? m_workspace.getMaskAttachment(wsWindow->name().toStdString()) : std::nullopt;
+        const bool hasMask = maskAtt.has_value();
+        m_showMaskAct->setEnabled(hasMask);
+        m_invertMaskAct->setEnabled(hasMask);
+        m_enableMaskAct->setEnabled(hasMask);
+        m_removeMaskAct->setEnabled(hasMask);
+
+        m_showMaskAct->blockSignals(true);
+        m_showMaskAct->setChecked(hasMask && maskAtt->visible);
+        m_showMaskAct->blockSignals(false);
+
+        m_invertMaskAct->blockSignals(true);
+        m_invertMaskAct->setChecked(hasMask && maskAtt->inverted);
+        m_invertMaskAct->blockSignals(false);
+
+        m_enableMaskAct->blockSignals(true);
+        m_enableMaskAct->setChecked(hasMask && maskAtt->enabled);
+        m_enableMaskAct->blockSignals(false);
     } else {
         m_undoAct->setText("&Undo");
         m_redoAct->setText("&Redo");
@@ -762,6 +793,11 @@ void MainWindow::updateImageMenuState() {
         m_rotate180Act->setEnabled(false);
         m_cropAct->setEnabled(false);
         m_showBgeControlPointsAct->setEnabled(false);
+        m_selectMaskAct->setEnabled(false);
+        m_showMaskAct->setEnabled(false);
+        m_invertMaskAct->setEnabled(false);
+        m_enableMaskAct->setEnabled(false);
+        m_removeMaskAct->setEnabled(false);
     }
 }
 
@@ -772,6 +808,136 @@ void MainWindow::onToggleShowBgeControlPoints(bool checked) {
             if (ImageView* iv = wsWindow->imageView()) {
                 iv->setShowBgeControlPoints(checked, true);
             }
+        }
+    }
+}
+
+void MainWindow::syncMaskOverlayForTarget(const QString& targetName) {
+    WorkspaceImageWindow* win = m_workspaceArea->getImageWindow(targetName);
+    if (!win) return;
+
+    const std::string stdTarget = targetName.toStdString();
+    auto att = m_workspace.getMaskAttachment(stdTarget);
+    auto maskImg = m_workspace.getMaskImage(stdTarget);
+    if (att && maskImg) {
+        win->setMaskState(QString::fromStdString(att->maskName), maskImg,
+                          att->enabled, att->inverted, att->visible);
+    } else {
+        win->clearMaskState();
+    }
+}
+
+void MainWindow::onSelectMask() {
+    QMdiSubWindow* activeSub = m_workspaceArea->activeSubWindow();
+    if (!activeSub) return;
+    auto* wsWindow = qobject_cast<WorkspaceImageWindow*>(activeSub->widget());
+    if (!wsWindow) return;
+
+    const std::string targetName = wsWindow->name().toStdString();
+    WorkspaceElement targetElem = wsWindow->element();
+    int targetW = 0, targetH = 0;
+    if (std::holds_alternative<GrayscaleImagePtr>(targetElem)) {
+        auto g = std::get<GrayscaleImagePtr>(targetElem);
+        if (!g) return;
+        targetW = g->width();
+        targetH = g->height();
+    } else if (std::holds_alternative<RGBImagePtr>(targetElem)) {
+        auto rgb = std::get<RGBImagePtr>(targetElem);
+        if (!rgb) return;
+        targetW = rgb->width();
+        targetH = rgb->height();
+    } else {
+        return;
+    }
+
+    QStringList candidates;
+    for (const auto& name : m_workspace.elementNames()) {
+        if (name == targetName) continue;
+        WorkspaceElement elem = m_workspace.getElement(name);
+        if (std::holds_alternative<GrayscaleImagePtr>(elem)) {
+            auto g = std::get<GrayscaleImagePtr>(elem);
+            if (g && g->width() == targetW && g->height() == targetH) {
+                candidates.append(QString::fromStdString(name));
+            }
+        }
+    }
+
+    if (candidates.isEmpty()) {
+        QMessageBox::information(
+            this, "Select Mask",
+            QString("No dimension-matching (%1×%2) grayscale images are currently open in the workspace.\n\n"
+                    "Use Image → Mask → Create Range Mask… or open/extract a grayscale image of matching dimensions.")
+                .arg(targetW).arg(targetH));
+        return;
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QString("Select Mask for '%1'").arg(wsWindow->name()));
+    QVBoxLayout* layout = new QVBoxLayout(&dlg);
+    QFormLayout* form = new QFormLayout();
+
+    QComboBox* maskCombo = new QComboBox(&dlg);
+    maskCombo->addItems(candidates);
+    auto existingAtt = m_workspace.getMaskAttachment(targetName);
+    if (existingAtt) {
+        int idx = maskCombo->findText(QString::fromStdString(existingAtt->maskName));
+        if (idx >= 0) maskCombo->setCurrentIndex(idx);
+    }
+    form->addRow("Grayscale Mask:", maskCombo);
+
+    QCheckBox* invertChk = new QCheckBox("Invert mask", &dlg);
+    invertChk->setChecked(existingAtt ? existingAtt->inverted : false);
+    form->addRow("", invertChk);
+
+    QCheckBox* showChk = new QCheckBox("Show mask overlay", &dlg);
+    showChk->setChecked(existingAtt ? existingAtt->visible : true);
+    form->addRow("", showChk);
+
+    layout->addLayout(form);
+
+    QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    layout->addWidget(buttons);
+
+    if (dlg.exec() == QDialog::Accepted) {
+        const std::string maskName = maskCombo->currentText().toStdString();
+        if (m_workspace.setMask(targetName, maskName, invertChk->isChecked(), showChk->isChecked(), true)) {
+            showStatusMessage(QString("Set mask '%1' on '%2'").arg(maskCombo->currentText(), wsWindow->name()), 4000);
+        }
+    }
+}
+
+void MainWindow::onToggleShowMask(bool checked) {
+    QMdiSubWindow* activeSub = m_workspaceArea->activeSubWindow();
+    if (!activeSub) return;
+    if (auto* wsWindow = qobject_cast<WorkspaceImageWindow*>(activeSub->widget())) {
+        m_workspace.setMaskVisible(wsWindow->name().toStdString(), checked);
+    }
+}
+
+void MainWindow::onToggleInvertMask(bool checked) {
+    QMdiSubWindow* activeSub = m_workspaceArea->activeSubWindow();
+    if (!activeSub) return;
+    if (auto* wsWindow = qobject_cast<WorkspaceImageWindow*>(activeSub->widget())) {
+        m_workspace.setMaskInverted(wsWindow->name().toStdString(), checked);
+    }
+}
+
+void MainWindow::onToggleEnableMask(bool checked) {
+    QMdiSubWindow* activeSub = m_workspaceArea->activeSubWindow();
+    if (!activeSub) return;
+    if (auto* wsWindow = qobject_cast<WorkspaceImageWindow*>(activeSub->widget())) {
+        m_workspace.setMaskEnabled(wsWindow->name().toStdString(), checked);
+    }
+}
+
+void MainWindow::onRemoveMask() {
+    QMdiSubWindow* activeSub = m_workspaceArea->activeSubWindow();
+    if (!activeSub) return;
+    if (auto* wsWindow = qobject_cast<WorkspaceImageWindow*>(activeSub->widget())) {
+        if (m_workspace.removeMask(wsWindow->name().toStdString())) {
+            showStatusMessage(QString("Removed mask from '%1'").arg(wsWindow->name()), 3000);
         }
     }
 }

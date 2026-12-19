@@ -37,6 +37,7 @@
 #include "ui/ColorCalibrationDialog.h"
 #include "ui/SCNRDialog.h"
 #include "ui/ChannelOperationsDialog.h"
+#include "ui/RangeMaskDialog.h"
 #include "ui/LogWindow.h"
 
 #include <QMdiSubWindow>
@@ -70,6 +71,7 @@ static QJsonObject serializeDialogs(const UIDialogSet& dialogs) {
     if (dialogs.colorCalib)  obj["color_calibration"]     = dialogs.colorCalib->serializeState();
     if (dialogs.scnr)        obj["scnr"]                  = dialogs.scnr->serializeState();
     if (dialogs.channelOps)  obj["channel_operations"]    = dialogs.channelOps->serializeState();
+    if (dialogs.rangeMask)   obj["range_mask"]            = dialogs.rangeMask->serializeState();
     return obj;
 }
 
@@ -102,6 +104,8 @@ static void restoreDialogs(const QJsonObject& obj, const UIDialogSet& dialogs) {
         dialogs.scnr->restoreState(obj["scnr"].toObject());
     if (dialogs.channelOps  && obj.contains("channel_operations"))
         dialogs.channelOps->restoreState(obj["channel_operations"].toObject());
+    if (dialogs.rangeMask   && obj.contains("range_mask"))
+        dialogs.rangeMask->restoreState(obj["range_mask"].toObject());
 }
 
 // ─── tool window serialization ────────────────────────────────────────────────
@@ -127,6 +131,7 @@ static QList<ToolWindowDef> toolWindowDefs(const UIDialogSet& dialogs) {
         { "ColorCalibrationDialog",    dialogs.colorCalib },
         { "SCNRDialog",                dialogs.scnr },
         { "ChannelOperationsDialog",   dialogs.channelOps },
+        { "RangeMaskDialog",           dialogs.rangeMask },
         { "LogWindow",                 dialogs.logWindow }
     };
 }
@@ -356,6 +361,23 @@ bool ProjectUISerializer::loadProject(const QString& projectDir,
 
     // Process queued window creation events so windows exist before setting geometry
     QCoreApplication::processEvents();
+
+    // 1b. Restore workspace mask attachments now that all images and windows exist
+    if (root.contains("workspace")) {
+        QJsonObject wsObj = root["workspace"].toObject();
+        if (wsObj.contains("masks")) {
+            QJsonObject masksObj = wsObj["masks"].toObject();
+            for (auto it = masksObj.begin(); it != masksObj.end(); ++it) {
+                QJsonObject mObj = it.value().toObject();
+                workspace.setMask(it.key().toStdString(),
+                                  mObj["mask_name"].toString().toStdString(),
+                                  mObj["inverted"].toBool(false),
+                                  mObj["visible"].toBool(true),
+                                  mObj["enabled"].toBool(true));
+            }
+            QCoreApplication::processEvents();
+        }
+    }
 
     // 2. Restore MDI image window geometry and view states
     if (root.contains("mdi_windows") && mdi) {

@@ -132,6 +132,23 @@ Open **Postprocessing -> Platesolving** to solve WCS coordinates on an image or 
 
 ---
 
+## 7b. Masking & Range Mask Generator
+
+BLastro supports live grayscale masking to protect selected regions of an image from pixel-modifying operations (Stretching, Background Extraction, Color Calibration, SCNR, PixelMath, CLI plugins, and PCL plugins):
+
+- **Mask Polarity**: White (`1.0`) pixels are fully editable; black (`0.0`) pixels are protected; gray values blend linearly between original and processed pixels. Protected regions are tinted translucent rubylith red when the overlay is shown.
+- **Range Mask Generator (`Image -> Mask -> Create Range Mask...` or `Postprocessing -> Create Range Mask...`)**:
+  - Generate grayscale masks from **Luminance (Rec.709)**, **Lightness (CIE L\*)**, **Saturation**, **Chroma**, **Hue** (supports wrap-around when Lower > Upper, e.g., `0.90` to `0.10` for red emission), **Red/Green/Blue** channels, or **Local Gradient (Edges)**.
+  - Fine-tune with **Lower Limit**, **Upper Limit**, **Fuzziness** (smoothstep roll-off), **Smoothness** (Gaussian blur $\sigma$ in pixels), **Screening**, and **Invert Mask**, with live **Red Overlay** or **Grayscale Mask** viewport previews.
+- **Mask Menu Controls (`Image -> Mask`)**:
+  - **Select Mask…**: Attach any dimension-matching grayscale image in the workspace as the active image's mask.
+  - **Show Mask (`Ctrl + Shift + M`)**: Toggle the rubylith overlay (also clickable via the header bar mask badge).
+  - **Invert Mask (`Ctrl + Shift + I`)**: Invert which regions are protected.
+  - **Enable Mask**: Temporarily bypass or re-enable mask protection without detaching it.
+  - **Remove Mask**: Detach the mask from the active image.
+
+---
+
 ## 8. Preprocessing Wizard (PPW)
 
 Open **Automation -> Preprocessing Wizard** to automate calibration, star detection, registration, background normalization, alignment, and stacking:

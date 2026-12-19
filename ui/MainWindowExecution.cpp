@@ -22,6 +22,7 @@
 #include "ui/LogWindow.h"
 #include "pcl/PCLBridge.h"
 #include "core/Logger.h"
+#include "core/MaskUtils.h"
 #include "io/QtImageIO.h"
 #include "io/FitsIO.h"
 #include "io/XisfIO.h"
@@ -88,7 +89,7 @@ void AlgorithmWorker::run() {
             throw std::runtime_error("Unknown algorithm: " + m_name);
         }
 
-        alg->execute(m_workspace, m_config, [this](int percent) {
+        alg->executeWithMask(m_workspace, m_config, [this](int percent) {
             emit progressUpdated(percent);
         });
 
@@ -847,6 +848,25 @@ bool MainWindow::executePCLProcessOnActiveImage(const QString& processId, void* 
     m_progressBar->show();
     showStatusMessage(QString("Running %1...").arg(processId));
 
+    // Snapshot pre-op buffers if active image has an enabled mask
+    std::vector<ImageBufferPtr> preOpBuffers;
+    GrayscaleImagePtr activeMaskImg;
+    bool activeMaskInverted = false;
+    {
+        const std::string targetStd = activeName.toStdString();
+        auto att = m_workspace.getMaskAttachment(targetStd);
+        if (att && att->enabled) {
+            activeMaskImg = m_workspace.getMaskImage(targetStd);
+            if (activeMaskImg) {
+                activeMaskInverted = att->inverted;
+                preOpBuffers.reserve(buffers.size());
+                for (const auto& b : buffers) {
+                    preOpBuffers.push_back(ImageOperations::cloneBuffer(b));
+                }
+            }
+        }
+    }
+
     // Create background thread and worker
     QThread* thread = new QThread(this);
     PCLProcessWorker* worker = new PCLProcessWorker(processId, hProcess, buffers, m_pclBridge.get());
@@ -857,7 +877,7 @@ bool MainWindow::executePCLProcessOnActiveImage(const QString& processId, void* 
 
     // Wire up thread start and finish
     connect(thread, &QThread::started, worker, &PCLProcessWorker::run);
-    connect(worker, &PCLProcessWorker::finished, this, [this, thread, worker, processId, activeName, buffers](bool success, const QString& errorMsg) {
+    connect(worker, &PCLProcessWorker::finished, this, [this, thread, worker, processId, activeName, buffers, preOpBuffers, activeMaskImg, activeMaskInverted](bool success, const QString& errorMsg) {
         // Stop thread event loop and wait for completion
         thread->quit();
         thread->wait();
@@ -875,6 +895,12 @@ bool MainWindow::executePCLProcessOnActiveImage(const QString& processId, void* 
         setProcessingState(false);
 
         if (success) {
+            if (activeMaskImg && preOpBuffers.size() == buffers.size()) {
+                for (size_t i = 0; i < buffers.size(); ++i) {
+                    ImageBufferPtr procBuf = buffers[i];
+                    MaskUtils::blendBufferWithMask(preOpBuffers[i], procBuf, activeMaskImg->buffer(), activeMaskInverted);
+                }
+            }
             logImageBuffersStatistics("After", buffers);
             
             // Notify the UI that the image has been modified in-place, preserving stretch settings

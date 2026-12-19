@@ -53,6 +53,7 @@ class PlatesolveDialog;
 class ColorCalibrationDialog;
 class SCNRDialog;
 class ChannelOperationsDialog;
+class RangeMaskDialog;
 class RcAstroDialog;
 }
 
@@ -186,6 +187,7 @@ private slots:
     void onOpenColorCalibration();
     void onOpenSCNR();
     void onOpenChannelOperations();
+    void onOpenRangeMask();
     void onOpenPpw();
     void onOpenGhs();
     void onOpenHistory();
@@ -233,6 +235,12 @@ private slots:
     void onRotate180();
     void onCrop();
     void onToggleShowBgeControlPoints(bool checked);
+    void onSelectMask();
+    void onToggleShowMask(bool checked);
+    void onToggleInvertMask(bool checked);
+    void onToggleEnableMask(bool checked);
+    void onRemoveMask();
+    void syncMaskOverlayForTarget(const QString& targetName);
     void updateImageMenuState();
 
 private:
@@ -295,6 +303,7 @@ private:
     ColorCalibrationDialog*    m_colorCalibDlg  = nullptr;
     SCNRDialog*                m_scnrDlg        = nullptr;
     ChannelOperationsDialog*   m_channelOpsDlg  = nullptr;
+    RangeMaskDialog*           m_rangeMaskDlg   = nullptr;
     HistoryDialog*             m_historyDlg     = nullptr;
     WorkflowDialog*            m_workflowDlg    = nullptr;
 
@@ -313,6 +322,7 @@ private:
     QMdiSubWindow*             m_colorCalibSub  = nullptr;
     QMdiSubWindow*             m_scnrSub        = nullptr;
     QMdiSubWindow*             m_channelOpsSub  = nullptr;
+    QMdiSubWindow*             m_rangeMaskSub   = nullptr;
     QMdiSubWindow*             m_historySub     = nullptr;
     QMdiSubWindow*             m_workflowSub    = nullptr;
 
@@ -335,6 +345,13 @@ private:
     QAction* m_rotate180Act;
     QAction* m_cropAct;
     QAction* m_showBgeControlPointsAct;
+    QMenu*   m_maskMenu = nullptr;
+    QAction* m_selectMaskAct = nullptr;
+    QAction* m_rangeMaskAct = nullptr;
+    QAction* m_showMaskAct = nullptr;
+    QAction* m_invertMaskAct = nullptr;
+    QAction* m_enableMaskAct = nullptr;
+    QAction* m_removeMaskAct = nullptr;
     QAction* m_openAct;
     QAction* m_openBatchAct;
     QAction* m_addToBatchAct;

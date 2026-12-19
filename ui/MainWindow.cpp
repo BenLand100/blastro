@@ -52,6 +52,8 @@
 #include "ui/ColorCalibrationDialog.h"
 #include "ui/SCNRDialog.h"
 #include "ui/ChannelOperationsDialog.h"
+#include "ui/RangeMaskDialog.h"
+#include "core/MaskUtils.h"
 #include "ui/HistoryDialog.h"
 #include "ui/WorkflowDialog.h"
 #include "ui/RcAstroDialog.h"
@@ -164,7 +166,7 @@ MainWindow::MainWindow(QWidget* parent)
         " |____/|_____\\__,_||___/\\__|_|  \\___/ \n";
     logWindow->appendRawText(welcomeArt, "#00bcd4");
     logWindow->appendRawText(" Welcome to BLastro - Astronomical Image Processing Platform\n"
-                             " Version 0.4.0\n"
+                             " Version 0.5.0\n"
                              "----------------------------------------------------------------\n", "#a0a0a0");
 
     // Position log window near the bottom right by default
@@ -175,6 +177,12 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_workspaceArea, &WorkspaceArea::elementRenameRequested, this, &MainWindow::onRenameElement);
     connect(m_workspaceArea, &WorkspaceArea::elementClosed, this, [this](const QString& name) {
         m_workspace.unregisterElement(name.toStdString());
+    });
+    connect(m_workspaceArea, &WorkspaceArea::maskVisibilityToggleRequested, this, [this](const QString& targetName) {
+        const std::string stdName = targetName.toStdString();
+        if (auto att = m_workspace.getMaskAttachment(stdName)) {
+            m_workspace.setMaskVisible(stdName, !att->visible);
+        }
     });
 
     m_workspace.setElementRegisteredCallback([this](const std::string& name, bool visible) {
@@ -249,6 +257,14 @@ MainWindow::MainWindow(QWidget* parent)
         }, Qt::QueuedConnection);
     });
 
+    m_workspace.setMaskChangedCallback([this](const std::string& targetName) {
+        QString qTarget = QString::fromStdString(targetName);
+        QMetaObject::invokeMethod(this, [this, qTarget]() {
+            syncMaskOverlayForTarget(qTarget);
+            updateImageMenuState();
+        }, Qt::QueuedConnection);
+    });
+
     // Discover RC-Astro CLI tools on startup (auto-detected on PATH or configured in Preferences)
     QTimer::singleShot(100, this, [this]() {
         refreshRcAstroTools();
@@ -294,6 +310,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_colorCalibDlg  = new ColorCalibrationDialog(m_workspace, this);
     m_scnrDlg        = new SCNRDialog(m_workspace, this);
     m_channelOpsDlg  = new ChannelOperationsDialog(m_workspace, this);
+    m_rangeMaskDlg   = new RangeMaskDialog(m_workspace, this);
     m_historyDlg     = new HistoryDialog(this);
     m_workflowDlg    = new WorkflowDialog(m_workspace, this);
 
@@ -351,7 +368,7 @@ MainWindow::MainWindow(QWidget* parent)
              m_stretchingDlg, m_bgeDlg, m_stackingDlg, m_registerDlg,
              m_starFindingDlg, m_alignDlg, m_debayerDlg, m_calibrationDlg,
              m_pixelMathDlg, m_platesolveDlg, m_colorCalibDlg,
-             m_scnrDlg, m_channelOpsDlg}) {
+             m_scnrDlg, m_channelOpsDlg, m_rangeMaskDlg}) {
         if (dlg) dlg->installPresetBar();
     }
     if (m_ppwDlg) {
@@ -382,6 +399,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_colorCalibDlg,   &ColorCalibrationDialog::algorithmExecuted,   this, &MainWindow::executeAlgorithmSlot);
     connect(m_scnrDlg,         &SCNRDialog::algorithmExecuted,                this, &MainWindow::executeAlgorithmSlot);
     connect(m_channelOpsDlg,   &ChannelOperationsDialog::algorithmExecuted,   this, &MainWindow::executeAlgorithmSlot);
+    connect(m_rangeMaskDlg,    &RangeMaskDialog::algorithmExecuted,           this, &MainWindow::executeAlgorithmSlot);
 
     // Add them to MDI area and hide them initially
     m_stretchingSub  = m_workspaceArea->addSubWindow(m_stretchingDlg);  m_stretchingSub->hide();
@@ -398,6 +416,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_colorCalibSub  = m_workspaceArea->addSubWindow(m_colorCalibDlg);  m_colorCalibSub->hide();
     m_scnrSub        = m_workspaceArea->addSubWindow(m_scnrDlg);        m_scnrSub->hide();
     m_channelOpsSub  = m_workspaceArea->addSubWindow(m_channelOpsDlg);  m_channelOpsSub->hide();
+    m_rangeMaskSub   = m_workspaceArea->addSubWindow(m_rangeMaskDlg);   m_rangeMaskSub->hide();
 
     // Disable WA_DeleteOnClose to keep dialog widgets alive on close
     m_stretchingSub->setAttribute(Qt::WA_DeleteOnClose, false);
@@ -414,6 +433,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_colorCalibSub->setAttribute(Qt::WA_DeleteOnClose, false);
     m_scnrSub->setAttribute(Qt::WA_DeleteOnClose, false);
     m_channelOpsSub->setAttribute(Qt::WA_DeleteOnClose, false);
+    m_rangeMaskSub->setAttribute(Qt::WA_DeleteOnClose, false);
 }
 
 void MainWindow::createMenus() {
@@ -559,6 +579,46 @@ void MainWindow::createMenus() {
     connect(m_showBgeControlPointsAct, &QAction::toggled, this, &MainWindow::onToggleShowBgeControlPoints);
     m_imageMenu->addAction(m_showBgeControlPointsAct);
 
+    m_imageMenu->addSeparator();
+
+    m_maskMenu = m_imageMenu->addMenu("&Mask");
+
+    m_selectMaskAct = new QAction("&Select Mask...", this);
+    connect(m_selectMaskAct, &QAction::triggered, this, &MainWindow::onSelectMask);
+    m_maskMenu->addAction(m_selectMaskAct);
+
+    m_rangeMaskAct = new QAction("Create &Range Mask...", this);
+    connect(m_rangeMaskAct, &QAction::triggered, this, &MainWindow::onOpenRangeMask);
+    m_maskMenu->addAction(m_rangeMaskAct);
+
+    m_maskMenu->addSeparator();
+
+    m_showMaskAct = new QAction("Show &Mask", this);
+    m_showMaskAct->setCheckable(true);
+    m_showMaskAct->setChecked(false);
+    m_showMaskAct->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_M));
+    connect(m_showMaskAct, &QAction::toggled, this, &MainWindow::onToggleShowMask);
+    m_maskMenu->addAction(m_showMaskAct);
+
+    m_invertMaskAct = new QAction("&Invert Mask", this);
+    m_invertMaskAct->setCheckable(true);
+    m_invertMaskAct->setChecked(false);
+    m_invertMaskAct->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_I));
+    connect(m_invertMaskAct, &QAction::toggled, this, &MainWindow::onToggleInvertMask);
+    m_maskMenu->addAction(m_invertMaskAct);
+
+    m_enableMaskAct = new QAction("&Enable Mask", this);
+    m_enableMaskAct->setCheckable(true);
+    m_enableMaskAct->setChecked(false);
+    connect(m_enableMaskAct, &QAction::toggled, this, &MainWindow::onToggleEnableMask);
+    m_maskMenu->addAction(m_enableMaskAct);
+
+    m_maskMenu->addSeparator();
+
+    m_removeMaskAct = new QAction("&Remove Mask", this);
+    connect(m_removeMaskAct, &QAction::triggered, this, &MainWindow::onRemoveMask);
+    m_maskMenu->addAction(m_removeMaskAct);
+
     // Disable all by default
     m_undoAct->setEnabled(false);
     m_redoAct->setEnabled(false);
@@ -569,6 +629,11 @@ void MainWindow::createMenus() {
     m_rotate180Act->setEnabled(false);
     m_cropAct->setEnabled(false);
     m_showBgeControlPointsAct->setEnabled(false);
+    m_selectMaskAct->setEnabled(false);
+    m_showMaskAct->setEnabled(false);
+    m_invertMaskAct->setEnabled(false);
+    m_enableMaskAct->setEnabled(false);
+    m_removeMaskAct->setEnabled(false);
 
     m_preprocMenu = menuBar()->addMenu("P&reprocessing");
 
@@ -619,6 +684,8 @@ void MainWindow::createMenus() {
     m_channelOpsAct = new QAction("Channel S&plit && Combine", this);
     connect(m_channelOpsAct, &QAction::triggered, this, &MainWindow::onOpenChannelOperations);
     m_postprocMenu->addAction(m_channelOpsAct);
+
+    m_postprocMenu->addAction(m_rangeMaskAct);
 
     m_stretchAct = new QAction("&Stretching", this);
     connect(m_stretchAct, &QAction::triggered, this, &MainWindow::onOpenGhs);
@@ -684,7 +751,7 @@ void MainWindow::createMenus() {
     QAction* aboutAct = helpMenu->addAction("&About BLastro");
     connect(aboutAct, &QAction::triggered, this, [this]() {
         QMessageBox::about(this, "About BLastro",
-            "<h3>BLastro v0.4.0</h3>"
+            "<h3>BLastro v0.5.0</h3>"
             "<p>Astronomical Image Processing Software</p>"
             "<p>Copyright &copy; 2026 Benjamin Land</p>"
             "<p>Built with C++17, Qt6, CCfits, cfitsio, and OpenMP.</p>"
@@ -795,6 +862,14 @@ void MainWindow::onOpenChannelOperations() {
     m_channelOpsSub->show();
     m_channelOpsSub->raise();
     m_workspaceArea->setActiveSubWindow(m_channelOpsSub);
+}
+
+void MainWindow::onOpenRangeMask() {
+    m_rangeMaskDlg->refreshWorkspaceElements();
+    m_rangeMaskDlg->show();
+    m_rangeMaskSub->show();
+    m_rangeMaskSub->raise();
+    m_workspaceArea->setActiveSubWindow(m_rangeMaskSub);
 }
 
 void MainWindow::onOpenPpw() {
@@ -985,6 +1060,15 @@ void MainWindow::updateStatusReadout(int x, int y, bool isRGB, const std::vector
     } else {
         text += QString("K: %1").arg(values[0], 0, 'f', 4);
     }
+    if (m_connectedImageView && m_connectedImageView->hasMaskOverlay()) {
+        auto maskImg = m_connectedImageView->maskOverlayImage();
+        if (maskImg && maskImg->buffer() && x >= 0 && y >= 0 &&
+            x < maskImg->width() && y < maskImg->height()) {
+            const float rawM = maskImg->buffer()->data()[static_cast<size_t>(y) * maskImg->width() + x];
+            const float effM = MaskUtils::effectiveWeight(rawM, m_connectedImageView->isMaskInverted());
+            text += QString(" | Mask: %1").arg(effM, 0, 'f', 3);
+        }
+    }
     m_statusReadout->setText(text);
 }
 
@@ -1154,6 +1238,7 @@ UIDialogSet MainWindow::buildDialogSet() const {
     ds.colorCalib  = m_colorCalibDlg;
     ds.scnr        = m_scnrDlg;
     ds.channelOps  = m_channelOpsDlg;
+    ds.rangeMask   = m_rangeMaskDlg;
     ds.logWindow   = LogWindow::instance();
     return ds;
 }

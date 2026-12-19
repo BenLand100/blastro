@@ -42,10 +42,19 @@ public:
     bool validateConfig(const std::map<std::string, std::string>& config,
                         std::string* errorOut = nullptr) const;
     
+    // Whether this algorithm respects an attached mask when modifying a target image in-place.
+    virtual bool supportsMask() const { return true; }
+
     // Executes the algorithm, mutating or creating elements in the workspace
     virtual void execute(WorkspaceRegistry& workspace, 
                          const std::map<std::string, std::string>& config, 
                          ProgressCallback progress = nullptr) = 0;
+
+    // Executes the algorithm and automatically blends the result against the target's active mask
+    // when supportsMask() is true and the target image is modified in-place.
+    void executeWithMask(WorkspaceRegistry& workspace,
+                         const std::map<std::string, std::string>& config,
+                         ProgressCallback progress = nullptr);
 
     // Factory & schema registry for all built-in algorithms
     static std::unique_ptr<Algorithm> createByName(const std::string& name);

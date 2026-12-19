@@ -152,6 +152,21 @@ QJsonObject ProjectDataSerializer::serializeWorkspace(const QString& projectDir,
     }
     QJsonObject obj;
     obj["elements"] = elements;
+
+    auto masks = workspace.allMasks();
+    if (!masks.empty()) {
+        QJsonObject masksObj;
+        for (const auto& kv : masks) {
+            QJsonObject mObj;
+            mObj["mask_name"] = QString::fromStdString(kv.second.maskName);
+            mObj["enabled"]   = kv.second.enabled;
+            mObj["inverted"]  = kv.second.inverted;
+            mObj["visible"]   = kv.second.visible;
+            masksObj[QString::fromStdString(kv.first)] = mObj;
+        }
+        obj["masks"] = masksObj;
+    }
+
     return obj;
 }
 
@@ -282,6 +297,18 @@ void ProjectDataSerializer::restoreWorkspaceData(const QJsonObject& obj,
                 applyBatchState(elem, projectDir, batch);
                 workspace.registerElement(name, batch);
             }
+        }
+    }
+
+    if (obj.contains("masks")) {
+        QJsonObject masksObj = obj["masks"].toObject();
+        for (auto it = masksObj.begin(); it != masksObj.end(); ++it) {
+            QJsonObject mObj = it.value().toObject();
+            workspace.setMask(it.key().toStdString(),
+                              mObj["mask_name"].toString().toStdString(),
+                              mObj["inverted"].toBool(false),
+                              mObj["visible"].toBool(true),
+                              mObj["enabled"].toBool(true));
         }
     }
 }

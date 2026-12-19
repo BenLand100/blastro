@@ -17,6 +17,8 @@
  */
 
 #include "algorithms/Algorithm.h"
+#include "algorithms/ImageOperations.h"
+#include "core/MaskUtils.h"
 #include "algorithms/AlignAlgorithm.h"
 #include "algorithms/BackgroundExtractionAlgorithm.h"
 #include "algorithms/CalibrationAlgorithm.h"
@@ -29,6 +31,7 @@
 #include "algorithms/GraXpertAlgorithm.h"
 #include "algorithms/SCNRAlgorithm.h"
 #include "algorithms/ChannelOperationsAlgorithm.h"
+#include "algorithms/RangeMaskAlgorithm.h"
 #include "algorithms/RegisterAlgorithm.h"
 #include "algorithms/StackingAlgorithm.h"
 #include "algorithms/StarFindingAlgorithm.h"
@@ -51,6 +54,73 @@ bool Algorithm::validateConfig(const std::map<std::string, std::string>& config,
     return parameterSchema().validate(config, errorOut);
 }
 
+void Algorithm::executeWithMask(WorkspaceRegistry& workspace,
+                                const std::map<std::string, std::string>& config,
+                                ProgressCallback progress) {
+    std::string targetName;
+    if (auto it = config.find("target"); it != config.end() && !it->second.empty()) {
+        targetName = it->second;
+    } else if (auto it = config.find("input_name"); it != config.end() && !it->second.empty()) {
+        targetName = it->second;
+    }
+    std::string outName;
+    if (auto it = config.find("output_name"); it != config.end()) {
+        outName = it->second;
+    }
+
+    const bool isInPlace = (!targetName.empty() && (outName.empty() || outName == targetName));
+    std::string maskTarget = isInPlace ? targetName : "";
+    if (maskTarget.empty() && targetName.empty() && !outName.empty() &&
+        workspace.contains(outName) && workspace.hasMask(outName)) {
+        maskTarget = outName;
+    }
+
+    ImageVariant preOpClone;
+    GrayscaleImagePtr maskImg;
+    std::optional<MaskAttachment> savedAtt;
+    bool maskInverted = false;
+    bool shouldBlend = false;
+
+    if (supportsMask() && !maskTarget.empty() && workspace.contains(maskTarget)) {
+        auto att = workspace.getMaskAttachment(maskTarget);
+        if (att && att->enabled) {
+            maskImg = workspace.getMaskImage(maskTarget);
+            if (maskImg) {
+                WorkspaceElement elem = workspace.getElement(maskTarget);
+                if (std::holds_alternative<GrayscaleImagePtr>(elem)) {
+                    preOpClone = ImageOperations::cloneImageVariant(std::get<GrayscaleImagePtr>(elem));
+                    savedAtt = att;
+                    maskInverted = att->inverted;
+                    shouldBlend = true;
+                } else if (std::holds_alternative<RGBImagePtr>(elem)) {
+                    preOpClone = ImageOperations::cloneImageVariant(std::get<RGBImagePtr>(elem));
+                    savedAtt = att;
+                    maskInverted = att->inverted;
+                    shouldBlend = true;
+                }
+            }
+        }
+    }
+
+    execute(workspace, config, progress);
+
+    if (shouldBlend && workspace.contains(maskTarget)) {
+        WorkspaceElement postElem = workspace.getElement(maskTarget);
+        ImageVariant postVar;
+        if (std::holds_alternative<GrayscaleImagePtr>(postElem)) {
+            postVar = std::get<GrayscaleImagePtr>(postElem);
+        } else if (std::holds_alternative<RGBImagePtr>(postElem)) {
+            postVar = std::get<RGBImagePtr>(postElem);
+        }
+        if (postVar.index() == preOpClone.index() && MaskUtils::dimensionsMatch(postVar, maskImg)) {
+            MaskUtils::blendImageWithMask(preOpClone, postVar, maskImg, maskInverted);
+            if (savedAtt && !workspace.hasMask(maskTarget)) {
+                workspace.setMask(maskTarget, savedAtt->maskName, savedAtt->inverted, savedAtt->visible, savedAtt->enabled);
+            }
+        }
+    }
+}
+
 std::unique_ptr<Algorithm> Algorithm::createByName(const std::string& name) {
     std::string canon = canonicalAlgorithmName(name);
     if (canon == "PixelMath") return std::make_unique<PixelMathAlgorithm>();
@@ -69,6 +139,7 @@ std::unique_ptr<Algorithm> Algorithm::createByName(const std::string& name) {
     if (canon == "GraXpert") return std::make_unique<GraXpertAlgorithm>();
     if (canon == "SCNR") return std::make_unique<SCNRAlgorithm>();
     if (canon == "ChannelOperations") return std::make_unique<ChannelOperationsAlgorithm>();
+    if (canon == "RangeMask") return std::make_unique<RangeMaskAlgorithm>();
     return nullptr;
 }
 
@@ -85,6 +156,7 @@ std::vector<std::string> Algorithm::registeredNames() {
         "ColorCalibration",
         "SCNR",
         "ChannelOperations",
+        "RangeMask",
         "Platesolve",
         "PixelMath",
         "RcAstro",
@@ -372,6 +444,24 @@ ParameterSchema Algorithm::schemaForName(const std::string& name) {
             P::makeDouble("b_sii", "B <- SII", 0.0, true, 0.0, true, 2.0, "Custom matrix B from SII."),
             P::makeDouble("b_ha", "B <- Ha", 0.0, true, 0.0, true, 2.0, "Custom matrix B from Ha."),
             P::makeDouble("b_oiii", "B <- OIII", 1.0, true, 0.0, true, 2.0, "Custom matrix B from OIII."),
+            P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
+        });
+    }
+
+    if (canon == "RangeMask") {
+        return ParameterSchema("RangeMask", "Generates a grayscale range mask from image luminance, lightness, saturation, chroma, hue, channel, or local gradient.", {
+            P::makeWorkspaceRef("input_name", "Input Image", true, "Source Grayscale or RGB image."),
+            P::makeWorkspaceRef("output_name", "Output Mask", false, "Output grayscale mask name (default: <input>_mask)."),
+            P::makeEnum("quantity", "Quantity", "luminance",
+                        {"luminance", "lightness", "saturation", "chroma", "hue", "red", "green", "blue", "gradient"},
+                        "Image quantity used for range selection."),
+            P::makeDouble("lower_limit", "Lower Limit", 0.0, true, 0.0, true, 1.0, "Lower range bound [0..1]."),
+            P::makeDouble("upper_limit", "Upper Limit", 1.0, true, 0.0, true, 1.0, "Upper range bound [0..1]."),
+            P::makeDouble("fuzziness", "Fuzziness", 0.0, true, 0.0, true, 1.0, "Soft transition roll-off width [0..1]."),
+            P::makeDouble("smoothness", "Smoothness (Sigma)", 0.0, true, 0.0, true, 50.0, "Gaussian blur sigma in pixels."),
+            P::makeBool("screening", "Screening", false, "Multiply mask by the selected quantity value."),
+            P::makeBool("invert", "Invert Mask", false, "Invert the generated mask (1 - mask)."),
+            P::makeBool("apply_as_mask", "Apply as Mask", false, "Attach generated mask to the source image."),
             P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
         });
     }

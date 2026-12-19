@@ -134,6 +134,20 @@ public:
     bool showBgeControlPoints() const { return m_showBgeControlPoints; }
     void setShowBgeControlPoints(bool show, bool manual = false);
 
+    // Mask overlay & masked live preview
+    void setMaskOverlay(GrayscaleImagePtr mask, bool enabled, bool inverted, bool visible);
+    void clearMaskOverlay();
+    bool hasMaskOverlay() const { return m_maskImage != nullptr; }
+    GrayscaleImagePtr maskOverlayImage() const { return m_maskImage; }
+    bool isMaskEnabled() const { return m_maskEnabled; }
+    bool isMaskInverted() const { return m_maskInverted; }
+    bool isMaskVisible() const { return m_maskVisible; }
+
+    // Temporary preview mask overlay (used by RangeMaskDialog without mutating attached mask)
+    void setPreviewMaskOverlay(GrayscaleImagePtr mask);
+    void clearPreviewMaskOverlay();
+    bool hasPreviewMaskOverlay() const { return m_previewMaskImage != nullptr; }
+
 signals:
     void stretchParamsChanged(const std::array<double, 3>& b, const std::array<double, 3>& w, const std::array<double, 3>& m);
     void channelsLinkedChanged(bool linked);
@@ -226,6 +240,13 @@ private:
     bool m_bgeMode = false;
     bool m_showBgeControlPoints = false;
     bool m_bgeControlPointsManuallyToggled = false;
+
+    // Mask state
+    GrayscaleImagePtr m_maskImage;
+    bool m_maskEnabled = true;
+    bool m_maskInverted = false;
+    bool m_maskVisible = true;
+    GrayscaleImagePtr m_previewMaskImage;
 };
 
 } // namespace blastro
