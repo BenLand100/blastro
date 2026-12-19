@@ -39,6 +39,7 @@
 #include "core/GrayscaleImage.h"
 #include "core/RGBImage.h"
 #include "core/ImageBuffer.h"
+#include "core/MathUtils.h"
 #include "core/TempDirectory.h"
 #include "core/StageCache.h"
 #include "core/Preferences.h"
@@ -1015,6 +1016,167 @@ void testStackingQualityWeightingAndRejectionMaps() {
 }
 
 
+void testDrizzleRgbChunkedVsRamAndFdSafety() {
+    std::cout << "Running Drizzled RGB Chunked vs RAM & FD-Safety Test..." << std::endl;
+
+    const int W = 64, H = 48;
+    const int N = 60; // With 16 threads, previously opened up to 960+ FITS handles simultaneously
+    std::string dir = TempDirectory::createTempDir("test_drizzle_rgb_chunked");
+    assert(!dir.empty());
+
+    FitsIO fits;
+    std::vector<std::string> names(N), paths(N);
+    std::mt19937_64 rng(12345);
+    std::normal_distribution<float> noise(0.0f, 0.002f);
+
+    for (int f = 0; f < N; ++f) {
+        auto rD = std::make_shared<GrayscaleImage>(W, H);
+        auto rW = std::make_shared<GrayscaleImage>(W, H);
+        auto gD = std::make_shared<GrayscaleImage>(W, H);
+        auto gW = std::make_shared<GrayscaleImage>(W, H);
+        auto bD = std::make_shared<GrayscaleImage>(W, H);
+        auto bW = std::make_shared<GrayscaleImage>(W, H);
+
+        ImageMetadata meta;
+        meta.exposureTime = 120.0;
+        meta.filter = "HaOiii";
+        meta.fitsKeywords["OBJECT"] = "B33_Horsehead";
+        rD->setMetadata(meta);
+
+        // Slight per-frame scale & offset to exercise additive_scaling + psf_signal weighting
+        float scale = 1.0f + 0.05f * ((f % 5) - 2);
+        float offset = 0.01f * (f % 4);
+        float wVal = 0.8f + 0.1f * (f % 3);
+
+        for (int p = 0; p < W * H; ++p) {
+            rD->buffer()->data()[p] = (0.20f * scale + offset + noise(rng)) * wVal;
+            rW->buffer()->data()[p] = wVal;
+            gD->buffer()->data()[p] = (0.30f * scale + offset + noise(rng)) * wVal;
+            gW->buffer()->data()[p] = wVal;
+            bD->buffer()->data()[p] = (0.40f * scale + offset + noise(rng)) * wVal;
+            bW->buffer()->data()[p] = wVal;
+        }
+        // Inject high outlier in frame 3 at (10, 10) across all channels
+        if (f == 3) {
+            rD->buffer()->setPixel(10, 10, 9.0f * wVal);
+            gD->buffer()->setPixel(10, 10, 9.0f * wVal);
+            bD->buffer()->setPixel(10, 10, 9.0f * wVal);
+        }
+        // Inject a zero-weight drizzle hole in frame 0..4 at (5, 5)
+        if (f < 5) {
+            rW->buffer()->setPixel(5, 5, 0.0f);
+            gW->buffer()->setPixel(5, 5, 0.0f);
+            bW->buffer()->setPixel(5, 5, 0.0f);
+        }
+
+        std::string path = dir + "/drz_" + std::to_string(f) + ".fits";
+        assert(fits.writeDrizzleRGBImage(path, rD, rW, gD, gW, bD, bW));
+        names[f] = "drz_" + std::to_string(f);
+        paths[f] = path;
+    }
+
+    auto batch = std::make_shared<ImageBatch>(
+        N,
+        [paths](int idx) -> ImageVariant {
+            FitsIO r;
+            return r.readImage(paths[idx]);
+        },
+        names, paths);
+    for (int f = 0; f < N; ++f) {
+        FrameMetadata fm;
+        fm.snr = 20.0 + (f % 7);
+        fm.fwhm = 2.5 + 0.1 * (f % 5);
+        fm.baseMetadata.exposureTime = 120.0;
+        batch->setFrameMetadata(f, fm);
+        batch->setFrameSelected(f, true);
+    }
+
+    WorkspaceRegistry ws;
+    ws.registerElement("drz_rgb_batch", batch);
+
+    StackingAlgorithm stacker;
+    for (const char* modeCStr : {"chunked", "ram"}) {
+        std::string mode(modeCStr);
+        std::map<std::string, std::string> cfg = {
+            {"input_name", "drz_rgb_batch"},
+            {"output_name", "drz_rgb_" + mode},
+            {"method", "average"},
+            {"rejection", "winsorized_sigma"},
+            {"sigma_low", "2.5"},
+            {"sigma_high", "2.5"},
+            {"quantile_low", "0.2"},
+            {"quantile_high", "0.2"},
+            {"stacking_mode", mode},
+            {"patch_size", "32"}, // 32*32 / 64 = 16 rows/strip -> 3 strips
+            {"normalization", "additive_scaling"},
+            {"weighting", "psf_signal"},
+            {"output_rejection_maps", "true"},
+            {"threads", "16"}
+        };
+        stacker.execute(ws, cfg);
+    }
+
+    auto chunkedOut = std::get<RGBImagePtr>(ws.getElement("drz_rgb_chunked"));
+    auto ramOut = std::get<RGBImagePtr>(ws.getElement("drz_rgb_ram"));
+    auto chunkedRejHi = std::get<RGBImagePtr>(ws.getElement("drz_rgb_chunked_rejection_high"));
+    auto ramRejHi = std::get<RGBImagePtr>(ws.getElement("drz_rgb_ram_rejection_high"));
+
+    // Verify metadata survived header-only coalescing
+    assert(chunkedOut->metadata().filter == "HaOiii");
+    assert(chunkedOut->metadata().fitsKeywords.count("OBJECT") && chunkedOut->metadata().fitsKeywords.at("OBJECT") == "B33_Horsehead");
+    assert(chunkedOut->metadata().fitsKeywords.count("STACKCNT") && chunkedOut->metadata().fitsKeywords.at("STACKCNT") == std::to_string(N));
+    assert(chunkedOut->metadata().fitsKeywords.count("DRIZZLED") == 0);
+
+    // Verify pixel-for-pixel equivalence between chunked and RAM modes
+    for (int p = 0; p < W * H; ++p) {
+        assert(approxEqual(chunkedOut->r()->buffer()->data()[p], ramOut->r()->buffer()->data()[p], 1e-5));
+        assert(approxEqual(chunkedOut->g()->buffer()->data()[p], ramOut->g()->buffer()->data()[p], 1e-5));
+        assert(approxEqual(chunkedOut->b()->buffer()->data()[p], ramOut->b()->buffer()->data()[p], 1e-5));
+        assert(approxEqual(chunkedRejHi->r()->buffer()->data()[p], ramRejHi->r()->buffer()->data()[p], 1e-5));
+    }
+
+    // Outlier at (10,10) should be rejected on high side
+    assert(chunkedRejHi->r()->buffer()->pixel(10, 10) >= 1.0f / static_cast<float>(N) - 1e-4f);
+    assert(chunkedOut->r()->buffer()->pixel(10, 10) < 0.5f);
+
+    // Drizzle hole pixel (5,5) should still be finite (55 valid frames)
+    assert(std::isfinite(chunkedOut->r()->buffer()->pixel(5, 5)));
+
+    std::cout << "[+] Drizzled RGB Chunked vs RAM & FD-Safety Test PASSED." << std::endl << std::endl;
+}
+
+void testRousseeuwSnExactness() {
+    std::cout << "Running Rousseeuw Sn O(n log n) Exactness Test..." << std::endl;
+
+    auto bruteSn = [](const std::vector<double>& vals) -> double {
+        const size_t n = vals.size();
+        if (n < 2) return 0.0;
+        std::vector<double> outer(n);
+        for (size_t i = 0; i < n; ++i) {
+            std::vector<double> diffs(n);
+            for (size_t j = 0; j < n; ++j) diffs[j] = std::abs(vals[i] - vals[j]);
+            outer[i] = MathUtils::computeMedian(diffs);
+        }
+        return 1.1926 * MathUtils::computeMedian(outer);
+    };
+
+    std::mt19937_64 rng(98765);
+    std::normal_distribution<double> dist(0.25, 0.05);
+    for (int n : {2, 3, 4, 5, 16, 17, 50, 51, 128, 129}) {
+        std::vector<double> v(n);
+        for (int i = 0; i < n; ++i) v[i] = dist(rng);
+        double expected = bruteSn(v);
+        double actual = MathUtils::computeRousseeuwSn(v);
+        assert(approxEqual(actual, expected, 1e-12));
+    }
+
+    // Also test with duplicates and outliers
+    std::vector<double> dupes = {0.1, 0.1, 0.1, 0.2, 0.2, 5.0, -3.0, 0.15};
+    assert(approxEqual(MathUtils::computeRousseeuwSn(dupes), bruteSn(dupes), 1e-12));
+
+    std::cout << "[+] Rousseeuw Sn O(n log n) Exactness Test PASSED." << std::endl << std::endl;
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     blastro_test::installSilentMessageHandler();
@@ -1031,6 +1193,8 @@ int main(int argc, char** argv) {
     RUN_TEST(testDebayerModesAndPatterns);
     RUN_TEST(testStackingMethodsAndNormalization);
     RUN_TEST(testStackingQualityWeightingAndRejectionMaps);
+    RUN_TEST(testDrizzleRgbChunkedVsRamAndFdSafety);
+    RUN_TEST(testRousseeuwSnExactness);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Calibration & Stacking Tests PASSED!" << std::endl;

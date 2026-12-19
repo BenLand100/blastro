@@ -24,6 +24,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cerrno>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <set>
@@ -32,7 +34,8 @@
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
-#if defined(__linux__)
+#include <QtEndian>
+#if defined(__linux__) || defined(__APPLE__) || defined(__unix__)
 #include <fcntl.h>
 #include <unistd.h>
 #endif
@@ -1156,91 +1159,454 @@ bool FitsIO::writeDrizzleRGBImage(const std::string& filepath,
 }
 
 void FitsIO::clearCache() {
-    m_readCache.clear();
+    // No-op: readImagePatch no longer retains persistent file handles.
+}
+
+namespace {
+
+bool readExactAt(int fd, void* dst, size_t nbytes, int64_t offset) {
+#if defined(__linux__) || defined(__APPLE__) || defined(__unix__)
+    auto* out = static_cast<unsigned char*>(dst);
+    size_t remaining = nbytes;
+    int64_t curOff = offset;
+    while (remaining > 0) {
+        ssize_t got = ::pread(fd, out, remaining, static_cast<off_t>(curOff));
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (got == 0) {
+            return false;
+        }
+        out += got;
+        remaining -= static_cast<size_t>(got);
+        curOff += got;
+    }
+    return true;
+#else
+    (void)fd; (void)dst; (void)nbytes; (void)offset;
+    return false;
+#endif
+}
+
+void decodeBigEndianFloatsInPlace(float* dst, size_t count) {
+#if Q_BYTE_ORDER == Q_LITTLE_ENDIAN
+    auto* bytes = reinterpret_cast<unsigned char*>(dst);
+    for (size_t i = 0; i < count; ++i) {
+        quint32 v = qFromBigEndian<quint32>(bytes + i * 4);
+        std::memcpy(bytes + i * 4, &v, 4);
+    }
+#else
+    (void)dst; (void)count;
+#endif
+}
+
+void decodeBigEndianInt16ToFloat(const unsigned char* srcBytes, float* dst, size_t count,
+                                 bool isUnsigned16, float invScale) {
+    if (isUnsigned16) {
+        for (size_t i = 0; i < count; ++i) {
+            quint16 u = qFromBigEndian<quint16>(srcBytes + i * 2);
+            int phys = static_cast<int>(static_cast<int16_t>(u)) + 32768;
+            dst[i] = static_cast<float>(phys) * invScale;
+        }
+    } else {
+        for (size_t i = 0; i < count; ++i) {
+            quint16 u = qFromBigEndian<quint16>(srcBytes + i * 2);
+            dst[i] = static_cast<float>(static_cast<int16_t>(u)) * invScale;
+        }
+    }
+}
+
+} // namespace
+
+bool FitsIO::readMetadata(const std::string& filepath, ImageMetadata& metadata) {
+    fitsfile* fptr = nullptr;
+    int status = 0;
+    if (fits_open_file(&fptr, filepath.c_str(), READONLY, &status) != 0) {
+        return false;
+    }
+    struct FitsGuard {
+        fitsfile* f = nullptr;
+        ~FitsGuard() {
+            if (f) {
+                int s = 0;
+                fits_close_file(f, &s);
+            }
+        }
+    } guard{fptr};
+
+    int axes = 0;
+    long naxes[3] = {0, 0, 1};
+    int bitpix = 0;
+    if (!moveToFirstImageHdu(fptr, axes, naxes, bitpix)) {
+        return false;
+    }
+    populateMetadata(fptr, metadata);
+    return true;
+}
+
+bool FitsIO::probeRawLayout(const std::string& filepath, FitsRawLayout& outLayout) {
+    outLayout = FitsRawLayout{};
+    fitsfile* fptr = nullptr;
+    int status = 0;
+    if (fits_open_file(&fptr, filepath.c_str(), READONLY, &status) != 0) {
+        return false;
+    }
+    struct FitsGuard {
+        fitsfile* f = nullptr;
+        ~FitsGuard() {
+            if (f) {
+                int s = 0;
+                fits_close_file(f, &s);
+            }
+        }
+    } guard{fptr};
+
+    // Check primary HDU (HDU 1) for uncompressed direct-pread eligibility
+    int hduType = 0;
+    if (fits_get_hdu_type(fptr, &hduType, &status) != 0 || hduType != IMAGE_HDU) {
+        return false;
+    }
+
+    int naxis = 0;
+    if (fits_get_img_dim(fptr, &naxis, &status) != 0 || (naxis != 2 && naxis != 3)) {
+        return false;
+    }
+
+    long naxes[3] = {0, 0, 1};
+    if (fits_get_img_size(fptr, naxis, naxes, &status) != 0) {
+        return false;
+    }
+    if (naxes[0] <= 0 || naxes[1] <= 0 || (naxis == 3 && naxes[2] <= 0)) {
+        return false;
+    }
+
+    int bitpix = 0;
+    if (fits_get_img_type(fptr, &bitpix, &status) != 0) {
+        return false;
+    }
+
+    int drizzled = 0;
+    int dStatus = 0;
+    if (fits_read_key(fptr, TINT, "DRIZZLED", &drizzled, nullptr, &dStatus) != 0) {
+        drizzled = 0;
+    }
+
+    outLayout.width = static_cast<int>(naxes[0]);
+    outLayout.height = static_cast<int>(naxes[1]);
+    outLayout.depth = (naxis == 3) ? static_cast<int>(naxes[2]) : 1;
+    outLayout.bitpix = bitpix;
+    outLayout.isDrizzled = (drizzled != 0);
+
+    // Reject tile-compressed images (ZIMAGE = T)
+    int zimage = 0;
+    int zStatus = 0;
+    if (fits_read_key(fptr, TLOGICAL, "ZIMAGE", &zimage, nullptr, &zStatus) == 0 && zimage != 0) {
+        return true; // dimensions/drizzled populated, valid remains false
+    }
+
+    double bscale = 1.0;
+    double bzero = 0.0;
+    int bsStatus = 0;
+    if (fits_read_key(fptr, TDOUBLE, "BSCALE", &bscale, nullptr, &bsStatus) != 0) {
+        bscale = 1.0;
+    }
+    int bzStatus = 0;
+    if (fits_read_key(fptr, TDOUBLE, "BZERO", &bzero, nullptr, &bzStatus) != 0) {
+        bzero = 0.0;
+    }
+
+    bool supportedType = false;
+    int bytesPerPixel = 0;
+    if (bitpix == FLOAT_IMG && std::abs(bscale - 1.0) < 1e-12 && std::abs(bzero) < 1e-12) {
+        supportedType = true;
+        bytesPerPixel = 4;
+        outLayout.invScale = 1.0f;
+        outLayout.isUnsigned16 = false;
+    } else if (bitpix == SHORT_IMG && std::abs(bscale - 1.0) < 1e-12 &&
+               (std::abs(bzero) < 1e-12 || std::abs(bzero - 32768.0) < 1e-12)) {
+        supportedType = true;
+        bytesPerPixel = 2;
+        outLayout.isUnsigned16 = (std::abs(bzero - 32768.0) < 1e-12);
+        outLayout.invScale = 1.0f / 65535.0f;
+    }
+
+    if (!supportedType) {
+        return true;
+    }
+
+    LONGLONG headstart = 0, datastart = 0, dataend = 0;
+    if (fits_get_hduaddrll(fptr, &headstart, &datastart, &dataend, &status) != 0 || datastart <= 0) {
+        return true;
+    }
+
+    const int64_t expectedBytes = static_cast<int64_t>(outLayout.width) *
+                                  static_cast<int64_t>(outLayout.height) *
+                                  static_cast<int64_t>(outLayout.depth) *
+                                  static_cast<int64_t>(bytesPerPixel);
+    const int64_t fileSize = QFileInfo(QString::fromStdString(filepath)).size();
+    if (fileSize < static_cast<int64_t>(datastart) + expectedBytes) {
+        return true;
+    }
+
+    outLayout.dataOffset = static_cast<int64_t>(datastart);
+    outLayout.valid = true;
+    return true;
+}
+
+bool FitsIO::readRawStripPlanes(const FitsRawLayout& layout,
+                                const std::string& filepath,
+                                int yStart, int stripH,
+                                const std::vector<int>& planeIndices,
+                                const std::vector<float*>& dstPlanes) {
+    if (!layout.valid || planeIndices.size() != dstPlanes.size() || planeIndices.empty()) {
+        return false;
+    }
+    if (yStart < 0 || stripH <= 0 || yStart + stripH > layout.height) {
+        return false;
+    }
+
+    const int64_t width = layout.width;
+    const int64_t planeElems = width * static_cast<int64_t>(layout.height);
+    const size_t stripElems = static_cast<size_t>(stripH) * static_cast<size_t>(width);
+    const int64_t bytesPerElem = (layout.bitpix == FLOAT_IMG) ? 4 : 2;
+    const size_t stripBytes = stripElems * static_cast<size_t>(bytesPerElem);
+
+    std::vector<unsigned char> raw16Buf;
+    if (layout.bitpix == SHORT_IMG) {
+        raw16Buf.resize(stripBytes);
+    }
+
+#if defined(__linux__) || defined(__APPLE__) || defined(__unix__)
+    int fd = ::open(filepath.c_str(), O_RDONLY);
+    if (fd < 0) {
+        return false;
+    }
+    struct FdGuard {
+        int f;
+        ~FdGuard() { if (f >= 0) ::close(f); }
+    } fdGuard{fd};
+
+    for (size_t k = 0; k < planeIndices.size(); ++k) {
+        const int plane = planeIndices[k];
+        if (plane < 0 || plane >= layout.depth || !dstPlanes[k]) {
+            return false;
+        }
+        const int64_t elemOff = static_cast<int64_t>(plane) * planeElems + static_cast<int64_t>(yStart) * width;
+        const int64_t byteOff = layout.dataOffset + elemOff * bytesPerElem;
+        if (layout.bitpix == FLOAT_IMG) {
+            if (!readExactAt(fd, dstPlanes[k], stripBytes, byteOff)) {
+                return false;
+            }
+            decodeBigEndianFloatsInPlace(dstPlanes[k], stripElems);
+        } else {
+            if (!readExactAt(fd, raw16Buf.data(), stripBytes, byteOff)) {
+                return false;
+            }
+            decodeBigEndianInt16ToFloat(raw16Buf.data(), dstPlanes[k], stripElems,
+                                        layout.isUnsigned16, layout.invScale);
+        }
+    }
+    return true;
+#else
+    std::ifstream ifs(filepath, std::ios::binary);
+    if (!ifs.is_open()) {
+        return false;
+    }
+    for (size_t k = 0; k < planeIndices.size(); ++k) {
+        const int plane = planeIndices[k];
+        if (plane < 0 || plane >= layout.depth || !dstPlanes[k]) {
+            return false;
+        }
+        const int64_t elemOff = static_cast<int64_t>(plane) * planeElems + static_cast<int64_t>(yStart) * width;
+        const int64_t byteOff = layout.dataOffset + elemOff * bytesPerElem;
+        ifs.seekg(static_cast<std::streamoff>(byteOff), std::ios::beg);
+        if (!ifs) return false;
+        if (layout.bitpix == FLOAT_IMG) {
+            ifs.read(reinterpret_cast<char*>(dstPlanes[k]), static_cast<std::streamsize>(stripBytes));
+            if (!ifs) return false;
+            decodeBigEndianFloatsInPlace(dstPlanes[k], stripElems);
+        } else {
+            ifs.read(reinterpret_cast<char*>(raw16Buf.data()), static_cast<std::streamsize>(stripBytes));
+            if (!ifs) return false;
+            decodeBigEndianInt16ToFloat(raw16Buf.data(), dstPlanes[k], stripElems,
+                                        layout.isUnsigned16, layout.invScale);
+        }
+    }
+    return true;
+#endif
+}
+
+bool FitsIO::readRawSampledRows(const FitsRawLayout& layout,
+                                const std::string& filepath,
+                                int maxRows,
+                                std::vector<std::vector<float>>& outPlaneSamples) {
+    if (!layout.valid || layout.height <= 0 || layout.width <= 0 || layout.depth <= 0 || maxRows <= 0) {
+        return false;
+    }
+
+    const int numRows = std::min(layout.height, maxRows);
+    std::vector<int> rowIndices(numRows);
+    if (numRows == layout.height) {
+        for (int r = 0; r < numRows; ++r) rowIndices[r] = r;
+    } else {
+        for (int r = 0; r < numRows; ++r) {
+            // Evenly spaced rows spanning the full height
+            rowIndices[r] = static_cast<int>((static_cast<int64_t>(r) * layout.height + layout.height / 2) / numRows);
+            if (rowIndices[r] >= layout.height) rowIndices[r] = layout.height - 1;
+        }
+    }
+
+    const int64_t width = layout.width;
+    const int64_t planeElems = width * static_cast<int64_t>(layout.height);
+    const size_t rowElems = static_cast<size_t>(width);
+    const int64_t bytesPerElem = (layout.bitpix == FLOAT_IMG) ? 4 : 2;
+    const size_t rowBytes = rowElems * static_cast<size_t>(bytesPerElem);
+
+    outPlaneSamples.assign(layout.depth, std::vector<float>(static_cast<size_t>(numRows) * rowElems));
+    std::vector<unsigned char> raw16Buf;
+    if (layout.bitpix == SHORT_IMG) {
+        raw16Buf.resize(rowBytes);
+    }
+
+#if defined(__linux__) || defined(__APPLE__) || defined(__unix__)
+    int fd = ::open(filepath.c_str(), O_RDONLY);
+    if (fd < 0) {
+        return false;
+    }
+    struct FdGuard {
+        int f;
+        ~FdGuard() { if (f >= 0) ::close(f); }
+    } fdGuard{fd};
+
+    for (int p = 0; p < layout.depth; ++p) {
+        float* planeDst = outPlaneSamples[p].data();
+        const int64_t planeBase = layout.dataOffset + static_cast<int64_t>(p) * planeElems * bytesPerElem;
+        for (int r = 0; r < numRows; ++r) {
+            const int64_t byteOff = planeBase + static_cast<int64_t>(rowIndices[r]) * width * bytesPerElem;
+            float* rowDst = planeDst + static_cast<size_t>(r) * rowElems;
+            if (layout.bitpix == FLOAT_IMG) {
+                if (!readExactAt(fd, rowDst, rowBytes, byteOff)) return false;
+                decodeBigEndianFloatsInPlace(rowDst, rowElems);
+            } else {
+                if (!readExactAt(fd, raw16Buf.data(), rowBytes, byteOff)) return false;
+                decodeBigEndianInt16ToFloat(raw16Buf.data(), rowDst, rowElems,
+                                            layout.isUnsigned16, layout.invScale);
+            }
+        }
+    }
+    return true;
+#else
+    std::ifstream ifs(filepath, std::ios::binary);
+    if (!ifs.is_open()) return false;
+    for (int p = 0; p < layout.depth; ++p) {
+        float* planeDst = outPlaneSamples[p].data();
+        const int64_t planeBase = layout.dataOffset + static_cast<int64_t>(p) * planeElems * bytesPerElem;
+        for (int r = 0; r < numRows; ++r) {
+            const int64_t byteOff = planeBase + static_cast<int64_t>(rowIndices[r]) * width * bytesPerElem;
+            float* rowDst = planeDst + static_cast<size_t>(r) * rowElems;
+            ifs.seekg(static_cast<std::streamoff>(byteOff), std::ios::beg);
+            if (!ifs) return false;
+            if (layout.bitpix == FLOAT_IMG) {
+                ifs.read(reinterpret_cast<char*>(rowDst), static_cast<std::streamsize>(rowBytes));
+                if (!ifs) return false;
+                decodeBigEndianFloatsInPlace(rowDst, rowElems);
+            } else {
+                ifs.read(reinterpret_cast<char*>(raw16Buf.data()), static_cast<std::streamsize>(rowBytes));
+                if (!ifs) return false;
+                decodeBigEndianInt16ToFloat(raw16Buf.data(), rowDst, rowElems,
+                                            layout.isUnsigned16, layout.invScale);
+            }
+        }
+    }
+    return true;
+#endif
 }
 
 ImageVariant FitsIO::readImagePatch(const std::string& filepath, int xStart, int yStart, int patchW, int patchH, int planeIndex) {
-    try {
-        std::shared_ptr<CCfits::FITS> pInfile;
-        auto it = m_readCache.find(filepath);
-        if (it != m_readCache.end()) {
-            pInfile = it->second;
+    fitsfile* fptr = nullptr;
+    int status = 0;
+    if (fits_open_file(&fptr, filepath.c_str(), READONLY, &status) != 0) {
+        char errMsg[FLEN_STATUS] = {0};
+        fits_get_errstatus(status, errMsg);
+        throw std::runtime_error(std::string("CFITSIO Error opening ") + filepath + ": " + errMsg);
+    }
+
+    struct FitsGuard {
+        fitsfile* f = nullptr;
+        ~FitsGuard() {
+            if (f) {
+                int s = 0;
+                fits_close_file(f, &s);
+            }
+        }
+    } guard{fptr};
+
+    int axes = 0;
+    long naxes[3] = {0, 0, 1};
+    int bitpix = 0;
+    if (!moveToFirstImageHdu(fptr, axes, naxes, bitpix)) {
+        throw std::runtime_error("FITS file must have at least 2 dimensions");
+    }
+
+    const float invScale = 1.0f / determineScaleFactor(bitpix);
+    const size_t patchElems = static_cast<size_t>(patchW) * static_cast<size_t>(patchH);
+
+    if (axes == 2) {
+        auto grayImg = std::make_shared<GrayscaleImage>(patchW, patchH);
+        float* dst = grayImg->buffer()->data();
+        long fpixel[2] = { xStart + 1, yStart + 1 };
+        long lpixel[2] = { xStart + patchW, yStart + patchH };
+        long inc[2] = { 1, 1 };
+        int anynul = 0;
+        status = 0;
+        if (fits_read_subset(fptr, TFLOAT, fpixel, lpixel, inc, nullptr, dst, &anynul, &status) != 0) {
+            char errMsg[FLEN_STATUS] = {0};
+            fits_get_errstatus(status, errMsg);
+            throw std::runtime_error(std::string("CFITSIO Error reading 2D patch: ") + errMsg);
+        }
+        if (invScale != 1.0f) {
+            for (size_t idx = 0; idx < patchElems; ++idx) {
+                dst[idx] *= invScale;
+            }
+        }
+        return grayImg;
+    } else if (axes == 3) {
+        const long depth = naxes[2];
+        auto readPlanePatch = [&](long plane1Based, float* outBuf) {
+            long fpixel[3] = { xStart + 1, yStart + 1, plane1Based };
+            long lpixel[3] = { xStart + patchW, yStart + patchH, plane1Based };
+            long inc[3] = { 1, 1, 1 };
+            int anynul = 0;
+            int rStatus = 0;
+            if (fits_read_subset(fptr, TFLOAT, fpixel, lpixel, inc, nullptr, outBuf, &anynul, &rStatus) != 0) {
+                char errMsg[FLEN_STATUS] = {0};
+                fits_get_errstatus(rStatus, errMsg);
+                throw std::runtime_error(std::string("CFITSIO Error reading 3D patch plane: ") + errMsg);
+            }
+            if (invScale != 1.0f) {
+                for (size_t idx = 0; idx < patchElems; ++idx) {
+                    outBuf[idx] *= invScale;
+                }
+            }
+        };
+
+        if (depth == 3) {
+            auto rgbImg = std::make_shared<RGBImage>(patchW, patchH);
+            readPlanePatch(1, rgbImg->r()->buffer()->data());
+            readPlanePatch(2, rgbImg->g()->buffer()->data());
+            readPlanePatch(3, rgbImg->b()->buffer()->data());
+            return rgbImg;
         } else {
-            pInfile = std::make_shared<CCfits::FITS>(filepath, CCfits::Read, false);
-            m_readCache[filepath] = pInfile;
-        }
-        CCfits::PHDU& image = pInfile->pHDU();
-
-        int axes = image.axes();
-        if (axes < 2) {
-            throw std::runtime_error("FITS file must have at least 2 dimensions");
-        }
-
-        if (axes == 2) {
-            // Grayscale image patch
-            std::valarray<float> contents;
-            std::vector<long> fp = { xStart + 1, yStart + 1 };
-            std::vector<long> lp = { xStart + patchW, yStart + patchH };
-            std::vector<long> stride = { 1, 1 };
-            image.read(contents, fp, lp, stride);
-
+            if (planeIndex < 0 || planeIndex >= depth) {
+                throw std::runtime_error("FITS cube plane index out of range");
+            }
             auto grayImg = std::make_shared<GrayscaleImage>(patchW, patchH);
-            float* dst = grayImg->buffer()->data();
-            const float invScale = 1.0f / determineScaleFactor(image.bitpix(), contents);
-            const long total = static_cast<long>(patchW) * patchH;
-            for (long idx = 0; idx < total; ++idx) {
-                dst[idx] = contents[idx] * invScale;
-            }
+            readPlanePatch(planeIndex + 1, grayImg->buffer()->data());
             return grayImg;
-        } else if (axes == 3) {
-            long depth = image.axis(2);
-            if (depth == 3) {
-                // RGB image patch
-                std::valarray<float> contents;
-                std::vector<long> fp = { xStart + 1, yStart + 1, 1 };
-                std::vector<long> lp = { xStart + patchW, yStart + patchH, 3 };
-                std::vector<long> stride = { 1, 1, 1 };
-                image.read(contents, fp, lp, stride);
-
-                auto rgbImg = std::make_shared<RGBImage>(patchW, patchH);
-                float* dstR = rgbImg->r()->buffer()->data();
-                float* dstG = rgbImg->g()->buffer()->data();
-                float* dstB = rgbImg->b()->buffer()->data();
-
-                const float invScale = 1.0f / determineScaleFactor(image.bitpix(), contents);
-                const long planeSize = static_cast<long>(patchW) * patchH;
-                for (long idx = 0; idx < planeSize; ++idx) {
-                    dstR[idx] = contents[idx] * invScale;
-                    dstG[idx] = contents[planeSize + idx] * invScale;
-                    dstB[idx] = contents[2 * planeSize + idx] * invScale;
-                }
-                return rgbImg;
-            } else {
-                // 3D FITS cube plane/frame patch
-                if (planeIndex < 0 || planeIndex >= depth) {
-                    throw std::runtime_error("FITS cube plane index out of range");
-                }
-                std::valarray<float> contents;
-                std::vector<long> fp = { xStart + 1, yStart + 1, planeIndex + 1 };
-                std::vector<long> lp = { xStart + patchW, yStart + patchH, planeIndex + 1 };
-                std::vector<long> stride = { 1, 1, 1 };
-                image.read(contents, fp, lp, stride);
-
-                auto grayImg = std::make_shared<GrayscaleImage>(patchW, patchH);
-                auto buffer = grayImg->buffer();
-                float* dst = buffer->data();
-                float scale = determineScaleFactor(image.bitpix(), contents);
-                const size_t pixelCount = static_cast<size_t>(patchW) * static_cast<size_t>(patchH);
-                for (size_t i = 0; i < pixelCount; ++i) {
-                    dst[i] = contents[i] / scale;
-                }
-                return grayImg;
-            }
-        } else {
-            throw std::runtime_error("Unsupported FITS dimensions for patch read");
         }
-    } catch (CCfits::FitsException& ex) {
-        throw std::runtime_error(std::string("CCfits Error: ") + ex.message());
+    } else {
+        throw std::runtime_error("Unsupported FITS dimensions for patch read");
     }
 }
 

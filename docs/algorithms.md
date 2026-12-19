@@ -40,6 +40,11 @@ To process large astronomical frames with thousands of stars quickly, `StarFinde
 - **`additive_scaling`**: Aligns both median and Rousseeuw $S_n$ dispersion ($I' = \frac{s_{\text{ref}}}{s_i}(I - m_i) + m_{\text{ref}}$; default for Light frames).
 - **`multiplicative`**: Scales proportionally around zero ($I' = I \cdot \frac{m_{\text{ref}}}{m_i}$; default for Flat masters to preserve vignetting ratios).
 
+### Chunked Horizontal-Strip I/O & Single-Pass Statistics
+- **Lock-Free Raw FITS Strip I/O (`FitsIO::probeRawLayout`, `readRawStripPlanes`)**: Uncompressed primary-HDU FITS frames (`BITPIX=-32` or `16`) are probed header-only once and then read in parallel across OpenMP threads using direct `pread()` (or binary stream reads) on contiguous horizontal strips (`width × stripH`, sized to the `patch_size²` memory budget), reading all data and drizzle weight planes per frame in a single `open`/`close`. This bypasses CFITSIO's global reentrancy mutex, eliminates persistent open-handle leaks (`EMFILE`), and achieves sequential disk throughput. Non-standard, compressed (`.fits.fz`), or non-FITS frames fall back automatically to raw CFITSIO `readImagePatch` or in-memory cropping.
+- **Single-Pass Row-Subsampled Statistics & $O(n \log n)$ Rousseeuw $S_n$**: Normalization and subframe quality weighting share a single pass over the batch using `FitsIO::readRawSampledRows()` (sampling 32 evenly spaced full rows per frame instead of decoding full multi-hundred-MB frames twice) and an exact $O(n \log n)$ sorted binary-search `MathUtils::computeRousseeuwSn()`.
+- **Direct In-RAM Master Assembly & Sorted Winsorization**: Chunked mode writes stacked strips and optional rejection maps directly into the final in-RAM master image without intermediate temp-file round-trips, and `winsorized_sigma` sorts each pixel's active sample vector once per outer iteration so all inner Huber clamping median evaluations run in $O(1)$.
+
 ---
 
 ## 3. High-Performance Image Alignment & Interpolation
@@ -116,7 +121,7 @@ For Gaia DR3 queries (`ColorCalibrationAlgorithm::fetchCatalogStars`), `SirilCat
   - Supports `weighting=none|psf_signal|snr|fwhm|noise` (mean-normalized per-frame weights clamped to `[0.05, 20.0]`), multiplying directly with per-pixel drizzle coverage weights during `average` integration while leaving additive/multiplicative normalization unchanged.
   - Falls back automatically to inverse-variance `noise` weighting (`1 / Sn^2`) when star SNR or FWHM metadata is not populated.
 - **Rejection Map Outputs (`output_rejection_maps=true`)**:
-  - Tracks per-pixel low and high rejected frame fractions (`rejectedCount / validFrameCount`) in both RAM and 2D chunked stacking modes (Grayscale and RGB) and registers `<output_name>_rejection_low` and `<output_name>_rejection_high` in the workspace.
+  - Tracks per-pixel low and high rejected frame fractions (`rejectedCount / validFrameCount`) in both RAM and horizontal-strip chunked stacking modes (Grayscale and RGB) and registers `<output_name>_rejection_low` and `<output_name>_rejection_high` in the workspace.
 - **Formal Parameter Schema (`core/ParameterSchema.h` & `Algorithm::schemaForName`)**:
   - All 16 built-in algorithms (including `SCNR`, `ChannelOperations`, `RcAstro`/`CliPlugin`, `StarNet`, and `GraXpert`) expose typed `ParameterDef` metadata (type, default value, numeric bounds or enum choices, description, and `presettable` flag to strip transient workspace I/O bindings like `input_name`/`output_name`/`target`).
   - `Algorithm::createByName()` and `Algorithm::validateConfig()` provide a single canonical dispatch and validation path shared by `AlgorithmWorker`, `PresetRegistry`, and `WorkflowRunner`.

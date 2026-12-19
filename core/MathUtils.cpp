@@ -201,34 +201,91 @@ float computeMAD(std::vector<float>& values) {
     return computeMedian(absDiffs);
 }
 
-double computeRousseeuwSn(const std::vector<double>& values) {
-    if (values.size() < 2) return 0.0;
-    size_t n = values.size();
-    std::vector<double> outerMedians(n);
-    #pragma omp parallel for schedule(dynamic)
+namespace {
+
+// Exact O(n log n) Rousseeuw Sn estimator matching the O(n^2) definition
+// 1.1926 * med_i(med_j(|x_i - x_j|)) bit-for-bit.
+template <typename T>
+T computeRousseeuwSnSorted(const std::vector<T>& values) {
+    const size_t n = values.size();
+    if (n < 2) return static_cast<T>(0);
+
+    std::vector<T> sorted = values;
+    std::sort(sorted.begin(), sorted.end());
+
+    std::vector<T> outerMedians(n);
+    const size_t half = n / 2;
+    const bool isOdd = (n % 2 == 1);
+    // Number of elements in the left partition:
+    // For odd n: we want the (half)-th 0-indexed element -> leftSize = half + 1.
+    // For even n: we want average of (half - 1)-th and (half)-th -> leftSize = half.
+    const size_t leftSize = isOdd ? (half + 1) : half;
+
     for (size_t i = 0; i < n; ++i) {
-        std::vector<double> diffs(n);
-        for (size_t j = 0; j < n; ++j) {
-            diffs[j] = std::abs(values[i] - values[j]);
+        const T xi = sorted[i];
+        // A[a] = xi - sorted[i - a] for a in [0, lenA), lenA = i + 1 (non-decreasing)
+        // B[b] = sorted[i + 1 + b] - xi for b in [0, lenB), lenB = n - 1 - i (non-decreasing)
+        const size_t lenA = i + 1;
+        const size_t lenB = n - 1 - i;
+
+        size_t lo = (leftSize > lenB) ? (leftSize - lenB) : 0;
+        size_t hi = std::min(lenA, leftSize);
+
+        while (lo < hi) {
+            const size_t a = lo + (hi - lo) / 2;
+            const size_t b = leftSize - a;
+            // Compare A[a] vs B[b - 1] (both guaranteed in bounds when lo < hi: a < lenA, b >= 1)
+            const T valA = xi - sorted[i - a];
+            const T valBPrev = sorted[i + b] - xi;
+            if (valA < valBPrev) {
+                lo = a + 1;
+            } else {
+                hi = a;
+            }
         }
-        outerMedians[i] = computeMedian(diffs);
+
+        const size_t a = lo;
+        const size_t b = leftSize - a;
+
+        T leftMax;
+        if (a == 0) {
+            leftMax = sorted[i + b] - xi;
+        } else if (b == 0) {
+            leftMax = xi - sorted[i - (a - 1)];
+        } else {
+            const T aPrev = xi - sorted[i - (a - 1)];
+            const T bPrev = sorted[i + b] - xi;
+            leftMax = (aPrev > bPrev) ? aPrev : bPrev;
+        }
+
+        if (isOdd) {
+            outerMedians[i] = leftMax;
+        } else {
+            T rightMin;
+            if (a == lenA) {
+                rightMin = sorted[i + 1 + b] - xi;
+            } else if (b == lenB) {
+                rightMin = xi - sorted[i - a];
+            } else {
+                const T aCur = xi - sorted[i - a];
+                const T bCur = sorted[i + 1 + b] - xi;
+                rightMin = (aCur < bCur) ? aCur : bCur;
+            }
+            outerMedians[i] = static_cast<T>(0.5) * (leftMax + rightMin);
+        }
     }
-    return 1.1926 * computeMedian(outerMedians);
+
+    return static_cast<T>(1.1926) * computeMedian(outerMedians);
+}
+
+} // namespace
+
+double computeRousseeuwSn(const std::vector<double>& values) {
+    return computeRousseeuwSnSorted<double>(values);
 }
 
 float computeRousseeuwSn(const std::vector<float>& values) {
-    if (values.size() < 2) return 0.0f;
-    size_t n = values.size();
-    std::vector<float> outerMedians(n);
-    #pragma omp parallel for schedule(dynamic)
-    for (size_t i = 0; i < n; ++i) {
-        std::vector<float> diffs(n);
-        for (size_t j = 0; j < n; ++j) {
-            diffs[j] = std::abs(values[i] - values[j]);
-        }
-        outerMedians[i] = computeMedian(diffs);
-    }
-    return 1.1926f * computeMedian(outerMedians);
+    return computeRousseeuwSnSorted<float>(values);
 }
 
 void estimateImageStats(const float* data, int numPixels, double& median, double& sn, int maxSamples) {

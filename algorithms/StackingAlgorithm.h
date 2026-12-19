@@ -40,10 +40,13 @@ public:
 
     // Compute normalized per-frame quality weights for selectedIndices.
     // weighting: "none", "noise", "snr", "fwhm", "psf_signal".
+    // If precomputedNoises is non-null and has size == selectedIndices.size(),
+    // those noise estimates are reused directly without re-reading frames from disk.
     static std::vector<double> computeFrameWeights(const ImageBatchPtr& batch,
                                                    const std::vector<int>& selectedIndices,
                                                    const std::string& weighting,
-                                                   bool isRGB);
+                                                   bool isRGB,
+                                                   const std::vector<double>* precomputedNoises = nullptr);
 };
 
 } // namespace blastro

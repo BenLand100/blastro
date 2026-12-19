@@ -17,14 +17,26 @@
  */
 
 #pragma once
-#include <map>
+#include <cstdint>
 #include <memory>
+#include <string>
+#include <vector>
 #include "ImageReader.h"
 #include "ImageWriter.h"
 
-namespace CCfits { class FITS; }
-
 namespace blastro {
+
+struct FitsRawLayout {
+    bool valid = false;          // true if uncompressed primary HDU eligible for lock-free direct pread
+    int64_t dataOffset = 0;      // byte offset of pixel data in file
+    int width = 0;
+    int height = 0;
+    int depth = 1;               // 1 for 2D, NAXIS3 for 3D
+    int bitpix = 0;              // FLOAT_IMG (-32) or SHORT_IMG (16)
+    bool isUnsigned16 = false;   // true when bitpix == 16 && bzero == 32768 && bscale == 1
+    bool isDrizzled = false;     // DRIZZLED != 0
+    float invScale = 1.0f;       // 1.0f for float32, 1.0f/65535.0f for 16-bit
+};
 
 class FitsIO : public ImageReader, public ImageWriter {
 public:
@@ -32,8 +44,26 @@ public:
     ~FitsIO() override = default;
 
     static bool readHeaderInfo(const std::string& filepath, FitsHeaderInfo& info);
+    static bool readMetadata(const std::string& filepath, ImageMetadata& metadata);
+    static bool probeRawLayout(const std::string& filepath, FitsRawLayout& outLayout);
 
-    // Clears the internal read cache of FITS files to release file handles.
+    // Lock-free direct horizontal strip reader for uncompressed primary-HDU FITS files.
+    // Reads contiguous rows [yStart, yStart + stripH) for each plane in planeIndices
+    // directly into dstPlanes[k] (must hold stripH * layout.width floats) in a single open/close.
+    static bool readRawStripPlanes(const FitsRawLayout& layout,
+                                   const std::string& filepath,
+                                   int yStart, int stripH,
+                                   const std::vector<int>& planeIndices,
+                                   const std::vector<float*>& dstPlanes);
+
+    // Lock-free direct row-subsampled reader for fast statistics estimation.
+    // Reads up to maxRows evenly spaced full rows across [0, layout.height) for all planes [0..depth-1].
+    static bool readRawSampledRows(const FitsRawLayout& layout,
+                                   const std::string& filepath,
+                                   int maxRows,
+                                   std::vector<std::vector<float>>& outPlaneSamples);
+
+    // Kept for API compatibility (readImagePatch no longer holds persistent file handles).
     void clearCache();
 
     // ImageReader interface
@@ -53,9 +83,6 @@ public:
                               GrayscaleImagePtr rData, GrayscaleImagePtr rWeight,
                               GrayscaleImagePtr gData, GrayscaleImagePtr gWeight,
                               GrayscaleImagePtr bData, GrayscaleImagePtr bWeight);
-
-private:
-    std::map<std::string, std::shared_ptr<CCfits::FITS>> m_readCache;
 };
 
 } // namespace blastro
