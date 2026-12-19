@@ -18,6 +18,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -62,7 +63,8 @@ public:
         std::string& errorMsg,
         int maxStars = 500,
         double minMag = 8.0,
-        double maxMag = 16.0);
+        double maxMag = 16.0,
+        const std::atomic<bool>* cancelFlag = nullptr);
 };
 
 } // namespace blastro

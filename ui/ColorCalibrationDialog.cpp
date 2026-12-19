@@ -35,6 +35,8 @@
 #include <QMdiArea>
 #include <QMainWindow>
 #include <QApplication>
+#include <QEventLoop>
+#include <QMetaObject>
 #include <cmath>
 
 namespace blastro {
@@ -546,11 +548,80 @@ ColorCalibrationDialog::ColorCalibrationDialog(WorkspaceRegistry& workspace, QWi
 }
 
 ColorCalibrationDialog::~ColorCalibrationDialog() {
+    cancelRunningCalculation();
+    joinCalcThread();
     clearPreview();
+}
+
+void ColorCalibrationDialog::joinCalcThread() {
+    if (m_calcThread.joinable()) {
+        m_calcThread.join();
+    }
+}
+
+void ColorCalibrationDialog::cancelRunningCalculation() {
+    if (m_calcRunning.load()) {
+        m_calcCancel.store(true);
+        QPushButton* activeBtn = (m_calcActiveMode == 0) ? m_calcAutoBtn
+                               : (m_calcActiveMode == 1) ? m_calcPhotoBtn
+                               : (m_calcActiveMode == 2) ? m_calcSpectralBtn
+                               : nullptr;
+        if (activeBtn) {
+            activeBtn->setText("Cancelling...");
+            activeBtn->setEnabled(false);
+        }
+    }
+}
+
+void ColorCalibrationDialog::setCalculationBusy(bool busy, int modeIdx) {
+    m_calcRunning.store(busy);
+    m_calcActiveMode = busy ? modeIdx : -1;
+
+    static const QString kNormalStyle = "font-weight: bold; padding: 6px;";
+    static const QString kCancelStyle = "font-weight: bold; padding: 6px; background-color: #8b2e2e; color: #ffffff;";
+
+    if (m_calcAutoBtn) {
+        if (busy && modeIdx == 0) {
+            m_calcAutoBtn->setText("Cancel Calculation");
+            m_calcAutoBtn->setStyleSheet(kCancelStyle);
+            m_calcAutoBtn->setEnabled(true);
+        } else {
+            m_calcAutoBtn->setText("Calculate Automatic Calibration");
+            m_calcAutoBtn->setStyleSheet(kNormalStyle);
+        }
+    }
+    if (m_calcPhotoBtn) {
+        if (busy && modeIdx == 1) {
+            m_calcPhotoBtn->setText("Cancel Calculation");
+            m_calcPhotoBtn->setStyleSheet(kCancelStyle);
+            m_calcPhotoBtn->setEnabled(true);
+        } else {
+            m_calcPhotoBtn->setText("Calculate Photometric Calibration");
+            m_calcPhotoBtn->setStyleSheet(kNormalStyle);
+        }
+    }
+    if (m_calcSpectralBtn) {
+        if (busy && modeIdx == 2) {
+            m_calcSpectralBtn->setText("Cancel Calculation");
+            m_calcSpectralBtn->setStyleSheet(kCancelStyle);
+            m_calcSpectralBtn->setEnabled(true);
+        } else {
+            m_calcSpectralBtn->setText("Calculate Spectral Calibration (SPCC)");
+            m_calcSpectralBtn->setStyleSheet(kNormalStyle);
+        }
+    }
+
+    updateCalculateButtonStates();
+    updateApplyButtonState();
 }
 
 void ColorCalibrationDialog::updateApplyButtonState() {
     if (!m_applyBtn || !m_previewChk) return;
+    if (m_calcRunning.load()) {
+        m_applyBtn->setEnabled(false);
+        m_previewChk->setEnabled(false);
+        return;
+    }
     int mode = m_tabWidget ? m_tabWidget->currentIndex() : 0;
 
     if (mode == 3) { // Manual
@@ -570,6 +641,12 @@ void ColorCalibrationDialog::updateApplyButtonState() {
 
 void ColorCalibrationDialog::updateCalculateButtonStates() {
     if (!m_calcAutoBtn || !m_calcPhotoBtn || !m_calcSpectralBtn) return;
+    if (m_calcRunning.load()) {
+        m_calcAutoBtn->setEnabled(m_calcActiveMode == 0 && !m_calcCancel.load());
+        m_calcPhotoBtn->setEnabled(m_calcActiveMode == 1 && !m_calcCancel.load());
+        m_calcSpectralBtn->setEnabled(m_calcActiveMode == 2 && !m_calcCancel.load());
+        return;
+    }
     WorkspaceImageWindow* win = getActiveImageWindow();
     bool hasTarget = (win != nullptr);
 
@@ -934,6 +1011,11 @@ void ColorCalibrationDialog::syncUiFromValues() {
 }
 
 void ColorCalibrationDialog::onCalculateAutoClicked() {
+    if (m_calcRunning.load()) {
+        if (m_calcActiveMode == 0) cancelRunningCalculation();
+        return;
+    }
+
     WorkspaceImageWindow* win = getActiveImageWindow();
     if (!win) {
         m_autoStatusLabel->setText("No active workspace window selected.");
@@ -942,11 +1024,12 @@ void ColorCalibrationDialog::onCalculateAutoClicked() {
         m_calcAutoValid = false;
         updateCalculateButtonStates();
         updateApplyButtonState();
+        emit calculationFinished(false);
         return;
     }
 
     std::string name = win->name().toStdString();
-    if (!m_workspace.contains(name)) return;
+    if (!m_workspace.contains(name)) { emit calculationFinished(false); return; }
 
     auto elem = m_workspace.getElement(name);
     if (!std::holds_alternative<RGBImagePtr>(elem)) {
@@ -956,6 +1039,7 @@ void ColorCalibrationDialog::onCalculateAutoClicked() {
         m_calcAutoValid = false;
         updateCalculateButtonStates();
         updateApplyButtonState();
+        emit calculationFinished(false);
         return;
     }
 
@@ -965,43 +1049,85 @@ void ColorCalibrationDialog::onCalculateAutoClicked() {
     double minSnr = m_autoMinSnrSpin->value();
     int maxStars = m_autoMaxStarsSpin->value();
 
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    bool ok = ColorCalibrationAlgorithm::computeAutomaticCalibration(img, m_rShift, m_gShift, m_bShift, m_rScale, m_gScale, m_bScale, bgMethod, wbMethod, minSnr, maxStars);
-    QApplication::restoreOverrideCursor();
+    joinCalcThread();
+    m_calcCancel.store(false);
+    setCalculationBusy(true, 0);
+    m_autoStatusLabel->setText("Calculating automatic color calibration...");
+    m_autoStatusLabel->setStyleSheet("color: #88c0f0;");
 
-    if (ok) {
-        m_calcAutoRShift = m_rShift; m_calcAutoGShift = m_gShift; m_calcAutoBShift = m_bShift;
-        m_calcAutoRScale = m_rScale; m_calcAutoGScale = m_gScale; m_calcAutoBScale = m_bScale;
-        syncUiFromValues();
-        m_autoStatusLabel->setText(QString("Calculated Offsets (R: %1, G: %2, B: %3) | Gains (R: %4, B: %5)")
-                                   .arg(m_rShift, 0, 'f', 4)
-                                   .arg(m_gShift, 0, 'f', 4)
-                                   .arg(m_bShift, 0, 'f', 4)
-                                   .arg(m_rScale, 0, 'f', 4)
-                                   .arg(m_bScale, 0, 'f', 4));
-        m_autoStatusLabel->setStyleSheet("color: #4caf50; font-weight: bold;");
-        m_hasCalculatedAuto = true;
-        m_calcAutoValid = true;
-        m_calcAutoBgMethod = bgMethod;
-        m_calcAutoWbMethod = wbMethod;
-        m_calcAutoMinSnr = minSnr;
-        m_calcAutoMaxStars = maxStars;
-        updateCalculateButtonStates();
-        updateApplyButtonState();
-        if (m_previewChk->isChecked() && m_previewChk->isEnabled()) {
-            m_previewTimer->start(15);
-        }
-    } else {
-        m_autoStatusLabel->setText("Failed to calculate automatic color calibration (No stars detected).");
-        m_autoStatusLabel->setStyleSheet("color: #f44336; font-weight: bold;");
-        m_hasCalculatedAuto = false;
-        m_calcAutoValid = false;
-        updateCalculateButtonStates();
-        updateApplyButtonState();
-    }
+    QPointer<ColorCalibrationDialog> self(this);
+    m_calcThread = std::thread([this, self, img, bgMethod, wbMethod, minSnr, maxStars]() {
+        double rSh = 0.0, gSh = 0.0, bSh = 0.0;
+        double rSc = 1.0, gSc = 1.0, bSc = 1.0;
+
+        auto statusCb = [self](const std::string& msg) {
+            QString qMsg = QString::fromStdString(msg);
+            QMetaObject::invokeMethod(self, [self, qMsg]() {
+                if (self && self->m_autoStatusLabel) {
+                    self->m_autoStatusLabel->setText(qMsg);
+                }
+            }, Qt::QueuedConnection);
+        };
+
+        bool ok = ColorCalibrationAlgorithm::computeAutomaticCalibration(
+            img, rSh, gSh, bSh, rSc, gSc, bSc, bgMethod, wbMethod, minSnr, maxStars,
+            &m_calcCancel, statusCb);
+        bool cancelled = m_calcCancel.load();
+
+        QMetaObject::invokeMethod(self, [self, ok, cancelled, rSh, gSh, bSh, rSc, gSc, bSc,
+                                         bgMethod, wbMethod, minSnr, maxStars]() {
+            if (!self) return;
+            self->setCalculationBusy(false);
+            if (cancelled) {
+                self->m_autoStatusLabel->setText("Automatic calibration cancelled.");
+                self->m_autoStatusLabel->setStyleSheet("color: #ff9800; font-weight: bold;");
+                emit self->calculationFinished(false);
+                return;
+            }
+            if (ok) {
+                self->m_rShift = rSh; self->m_gShift = gSh; self->m_bShift = bSh;
+                self->m_rScale = rSc; self->m_gScale = gSc; self->m_bScale = bSc;
+                self->m_calcAutoRShift = rSh; self->m_calcAutoGShift = gSh; self->m_calcAutoBShift = bSh;
+                self->m_calcAutoRScale = rSc; self->m_calcAutoGScale = gSc; self->m_calcAutoBScale = bSc;
+                self->syncUiFromValues();
+                self->m_autoStatusLabel->setText(QString("Calculated Offsets (R: %1, G: %2, B: %3) | Gains (R: %4, B: %5)")
+                                           .arg(rSh, 0, 'f', 4)
+                                           .arg(gSh, 0, 'f', 4)
+                                           .arg(bSh, 0, 'f', 4)
+                                           .arg(rSc, 0, 'f', 4)
+                                           .arg(bSc, 0, 'f', 4));
+                self->m_autoStatusLabel->setStyleSheet("color: #4caf50; font-weight: bold;");
+                self->m_hasCalculatedAuto = true;
+                self->m_calcAutoValid = true;
+                self->m_calcAutoBgMethod = bgMethod;
+                self->m_calcAutoWbMethod = wbMethod;
+                self->m_calcAutoMinSnr = minSnr;
+                self->m_calcAutoMaxStars = maxStars;
+                self->updateCalculateButtonStates();
+                self->updateApplyButtonState();
+                if (self->m_previewChk->isChecked() && self->m_previewChk->isEnabled()) {
+                    self->m_previewTimer->start(15);
+                }
+                emit self->calculationFinished(true);
+            } else {
+                self->m_autoStatusLabel->setText("Failed to calculate automatic color calibration (No stars detected).");
+                self->m_autoStatusLabel->setStyleSheet("color: #f44336; font-weight: bold;");
+                self->m_hasCalculatedAuto = false;
+                self->m_calcAutoValid = false;
+                self->updateCalculateButtonStates();
+                self->updateApplyButtonState();
+                emit self->calculationFinished(false);
+            }
+        }, Qt::QueuedConnection);
+    });
 }
 
 void ColorCalibrationDialog::onCalculatePhotometricClicked() {
+    if (m_calcRunning.load()) {
+        if (m_calcActiveMode == 1) cancelRunningCalculation();
+        return;
+    }
+
     WorkspaceImageWindow* win = getActiveImageWindow();
     if (!win) {
         m_photoStatusLabel->setText("No active workspace window selected.");
@@ -1010,11 +1136,12 @@ void ColorCalibrationDialog::onCalculatePhotometricClicked() {
         m_calcPhotoValid = false;
         updateCalculateButtonStates();
         updateApplyButtonState();
+        emit calculationFinished(false);
         return;
     }
 
     std::string name = win->name().toStdString();
-    if (!m_workspace.contains(name)) return;
+    if (!m_workspace.contains(name)) { emit calculationFinished(false); return; }
 
     auto elem = m_workspace.getElement(name);
     if (!std::holds_alternative<RGBImagePtr>(elem)) {
@@ -1024,6 +1151,7 @@ void ColorCalibrationDialog::onCalculatePhotometricClicked() {
         m_calcPhotoValid = false;
         updateCalculateButtonStates();
         updateApplyButtonState();
+        emit calculationFinished(false);
         return;
     }
 
@@ -1034,44 +1162,90 @@ void ColorCalibrationDialog::onCalculatePhotometricClicked() {
     int maxImgStars = m_photoMaxImgStarsSpin->value();
     double minMag = m_photoMinMagSpin->value();
     double maxMag = m_photoMaxMagSpin->value();
-    std::string infoMsg;
-    m_pccStarMatches.clear();
 
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    bool ok = ColorCalibrationAlgorithm::computePhotometricCalibration(img, m_rShift, m_gShift, m_bShift, m_rScale, m_gScale, m_bScale, infoMsg, catalog, "", matchRadius, maxCatalogStars, maxImgStars, minMag, maxMag, &m_pccStarMatches);
-    QApplication::restoreOverrideCursor();
+    joinCalcThread();
+    m_calcCancel.store(false);
+    setCalculationBusy(true, 1);
+    m_photoStatusLabel->setText("Starting photometric calibration...");
+    m_photoStatusLabel->setStyleSheet("color: #88c0f0;");
 
-    if (ok) {
-        m_calcPhotoRShift = m_rShift; m_calcPhotoGShift = m_gShift; m_calcPhotoBShift = m_bShift;
-        m_calcPhotoRScale = m_rScale; m_calcPhotoGScale = m_gScale; m_calcPhotoBScale = m_bScale;
-        syncUiFromValues();
-        m_photoStatusLabel->setText(QString::fromStdString(infoMsg));
-        m_photoStatusLabel->setStyleSheet("color: #4caf50; font-weight: bold;");
-        m_hasCalculatedPhoto = true;
-        m_calcPhotoValid = true;
-        m_calcPhotoCatalog = catalog;
-        m_calcPhotoMatchRadius = matchRadius;
-        m_calcPhotoMaxCatStars = maxCatalogStars;
-        m_calcPhotoMaxImgStars = maxImgStars;
-        m_calcPhotoMinMag = minMag;
-        m_calcPhotoMaxMag = maxMag;
-        updateCalculateButtonStates();
-        updateApplyButtonState();
-        showPccResultsWindow();
-        if (m_previewChk->isChecked() && m_previewChk->isEnabled()) {
-            m_previewTimer->start(15);
-        }
-    } else {
-        m_photoStatusLabel->setText(QString::fromStdString(infoMsg));
-        m_photoStatusLabel->setStyleSheet("color: #f44336; font-weight: bold;");
-        m_hasCalculatedPhoto = false;
-        m_calcPhotoValid = false;
-        updateCalculateButtonStates();
-        updateApplyButtonState();
-    }
+    QPointer<ColorCalibrationDialog> self(this);
+    m_calcThread = std::thread([this, self, img, catalog, matchRadius, maxCatalogStars, maxImgStars, minMag, maxMag]() {
+        double rSh = 0.0, gSh = 0.0, bSh = 0.0;
+        double rSc = 1.0, gSc = 1.0, bSc = 1.0;
+        std::string infoMsg;
+        std::vector<PCCStarMatch> matches;
+
+        auto statusCb = [self](const std::string& msg) {
+            QString qMsg = QString::fromStdString(msg);
+            QMetaObject::invokeMethod(self, [self, qMsg]() {
+                if (self && self->m_photoStatusLabel) {
+                    self->m_photoStatusLabel->setText(qMsg);
+                }
+            }, Qt::QueuedConnection);
+        };
+
+        bool ok = ColorCalibrationAlgorithm::computePhotometricCalibration(
+            img, rSh, gSh, bSh, rSc, gSc, bSc, infoMsg, catalog, "",
+            matchRadius, maxCatalogStars, maxImgStars, minMag, maxMag,
+            &matches, &m_calcCancel, statusCb);
+        bool cancelled = m_calcCancel.load();
+
+        QMetaObject::invokeMethod(self, [self, ok, cancelled, rSh, gSh, bSh, rSc, gSc, bSc,
+                                         infoMsg = std::move(infoMsg), matches = std::move(matches),
+                                         catalog, matchRadius, maxCatalogStars, maxImgStars, minMag, maxMag]() mutable {
+            if (!self) return;
+            self->setCalculationBusy(false);
+            if (cancelled) {
+                self->m_photoStatusLabel->setText("Photometric calibration cancelled.");
+                self->m_photoStatusLabel->setStyleSheet("color: #ff9800; font-weight: bold;");
+                emit self->calculationFinished(false);
+                return;
+            }
+            if (ok) {
+                self->m_rShift = rSh; self->m_gShift = gSh; self->m_bShift = bSh;
+                self->m_rScale = rSc; self->m_gScale = gSc; self->m_bScale = bSc;
+                self->m_calcPhotoRShift = rSh; self->m_calcPhotoGShift = gSh; self->m_calcPhotoBShift = bSh;
+                self->m_calcPhotoRScale = rSc; self->m_calcPhotoGScale = gSc; self->m_calcPhotoBScale = bSc;
+                self->m_pccStarMatches = std::move(matches);
+                self->syncUiFromValues();
+                self->m_photoStatusLabel->setText(QString::fromStdString(infoMsg));
+                self->m_photoStatusLabel->setStyleSheet("color: #4caf50; font-weight: bold;");
+                self->m_hasCalculatedPhoto = true;
+                self->m_calcPhotoValid = true;
+                self->m_calcPhotoCatalog = catalog;
+                self->m_calcPhotoMatchRadius = matchRadius;
+                self->m_calcPhotoMaxCatStars = maxCatalogStars;
+                self->m_calcPhotoMaxImgStars = maxImgStars;
+                self->m_calcPhotoMinMag = minMag;
+                self->m_calcPhotoMaxMag = maxMag;
+                self->updateCalculateButtonStates();
+                self->updateApplyButtonState();
+                self->showPccResultsWindow();
+                if (self->m_previewChk->isChecked() && self->m_previewChk->isEnabled()) {
+                    self->m_previewTimer->start(15);
+                }
+                emit self->calculationFinished(true);
+            } else {
+                Logger::warning("ColorCalibration", QString("Photometric calibration failed: %1").arg(QString::fromStdString(infoMsg)));
+                self->m_photoStatusLabel->setText(QString::fromStdString(infoMsg));
+                self->m_photoStatusLabel->setStyleSheet("color: #f44336; font-weight: bold;");
+                self->m_hasCalculatedPhoto = false;
+                self->m_calcPhotoValid = false;
+                self->updateCalculateButtonStates();
+                self->updateApplyButtonState();
+                emit self->calculationFinished(false);
+            }
+        }, Qt::QueuedConnection);
+    });
 }
 
 void ColorCalibrationDialog::onCalculateSpectralClicked() {
+    if (m_calcRunning.load()) {
+        if (m_calcActiveMode == 2) cancelRunningCalculation();
+        return;
+    }
+
     WorkspaceImageWindow* win = getActiveImageWindow();
     if (!win) {
         m_spectralStatusLabel->setText("No active workspace window selected.");
@@ -1080,11 +1254,12 @@ void ColorCalibrationDialog::onCalculateSpectralClicked() {
         m_calcSpectralValid = false;
         updateCalculateButtonStates();
         updateApplyButtonState();
+        emit calculationFinished(false);
         return;
     }
 
     std::string name = win->name().toStdString();
-    if (!m_workspace.contains(name)) return;
+    if (!m_workspace.contains(name)) { emit calculationFinished(false); return; }
 
     auto elem = m_workspace.getElement(name);
     if (!std::holds_alternative<RGBImagePtr>(elem)) {
@@ -1094,6 +1269,7 @@ void ColorCalibrationDialog::onCalculateSpectralClicked() {
         m_calcSpectralValid = false;
         updateCalculateButtonStates();
         updateApplyButtonState();
+        emit calculationFinished(false);
         return;
     }
 
@@ -1119,48 +1295,85 @@ void ColorCalibrationDialog::onCalculateSpectralClicked() {
     }
     spcc.whiteRefProfile = m_spectralWhiteRefCombo->currentData().toString().toStdString();
 
-    std::string infoMsg;
-    m_pccStarMatches.clear();
-    m_spccDiagnostics = SpccDiagnostics{};
+    joinCalcThread();
+    m_calcCancel.store(false);
+    setCalculationBusy(true, 2);
+    m_spectralStatusLabel->setText("Starting spectral calibration (SPCC)...");
+    m_spectralStatusLabel->setStyleSheet("color: #88c0f0;");
 
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    bool ok = ColorCalibrationAlgorithm::computeSpectralCalibration(
-        img, m_rShift, m_gShift, m_bShift, m_rScale, m_gScale, m_bScale,
-        infoMsg, spcc, &m_pccStarMatches, &m_spccDiagnostics);
-    QApplication::restoreOverrideCursor();
+    QPointer<ColorCalibrationDialog> self(this);
+    m_calcThread = std::thread([this, self, img, spcc]() {
+        double rSh = 0.0, gSh = 0.0, bSh = 0.0;
+        double rSc = 1.0, gSc = 1.0, bSc = 1.0;
+        std::string infoMsg;
+        std::vector<PCCStarMatch> matches;
+        SpccDiagnostics diag;
 
-    if (ok) {
-        m_calcSpectralRShift = m_rShift; m_calcSpectralGShift = m_gShift; m_calcSpectralBShift = m_bShift;
-        m_calcSpectralRScale = m_rScale; m_calcSpectralGScale = m_gScale; m_calcSpectralBScale = m_bScale;
-        syncUiFromValues();
-        m_spectralStatusLabel->setText(QString::fromStdString(infoMsg));
-        m_spectralStatusLabel->setStyleSheet("color: #4caf50; font-weight: bold;");
-        m_hasCalculatedSpectral = true;
-        m_calcSpectralValid = true;
-        m_calcSpectralCatalog = spcc.catalog;
-        m_calcSpectralMatchRadius = spcc.matchRadiusArcsec;
-        m_calcSpectralMaxCatStars = spcc.maxCatalogStars;
-        m_calcSpectralMaxImgStars = spcc.maxImgStars;
-        m_calcSpectralMinMag = spcc.minMag;
-        m_calcSpectralMaxMag = spcc.maxMag;
-        m_calcSpectralSensor = spcc.sensorProfile;
-        m_calcSpectralFilter = spcc.filterProfile;
-        m_calcSpectralWhiteRef = spcc.whiteRefProfile;
-        updateCalculateButtonStates();
-        updateApplyButtonState();
-        showPccResultsWindow();
-        if (m_previewChk->isChecked() && m_previewChk->isEnabled()) {
-            m_previewTimer->start(15);
-        }
-    } else {
-        Logger::warning("ColorCalibration", QString("Spectral calibration failed: %1").arg(QString::fromStdString(infoMsg)));
-        m_spectralStatusLabel->setText(QString::fromStdString(infoMsg));
-        m_spectralStatusLabel->setStyleSheet("color: #f44336; font-weight: bold;");
-        m_hasCalculatedSpectral = false;
-        m_calcSpectralValid = false;
-        updateCalculateButtonStates();
-        updateApplyButtonState();
-    }
+        auto statusCb = [self](const std::string& msg) {
+            QString qMsg = QString::fromStdString(msg);
+            QMetaObject::invokeMethod(self, [self, qMsg]() {
+                if (self && self->m_spectralStatusLabel) {
+                    self->m_spectralStatusLabel->setText(qMsg);
+                }
+            }, Qt::QueuedConnection);
+        };
+
+        bool ok = ColorCalibrationAlgorithm::computeSpectralCalibration(
+            img, rSh, gSh, bSh, rSc, gSc, bSc,
+            infoMsg, spcc, &matches, &diag, &m_calcCancel, statusCb);
+        bool cancelled = m_calcCancel.load();
+
+        QMetaObject::invokeMethod(self, [self, ok, cancelled, rSh, gSh, bSh, rSc, gSc, bSc,
+                                         infoMsg = std::move(infoMsg), matches = std::move(matches),
+                                         diag = std::move(diag), spcc]() mutable {
+            if (!self) return;
+            self->setCalculationBusy(false);
+            if (cancelled) {
+                self->m_spectralStatusLabel->setText("Spectral calibration cancelled.");
+                self->m_spectralStatusLabel->setStyleSheet("color: #ff9800; font-weight: bold;");
+                emit self->calculationFinished(false);
+                return;
+            }
+            if (ok) {
+                self->m_rShift = rSh; self->m_gShift = gSh; self->m_bShift = bSh;
+                self->m_rScale = rSc; self->m_gScale = gSc; self->m_bScale = bSc;
+                self->m_calcSpectralRShift = rSh; self->m_calcSpectralGShift = gSh; self->m_calcSpectralBShift = bSh;
+                self->m_calcSpectralRScale = rSc; self->m_calcSpectralGScale = gSc; self->m_calcSpectralBScale = bSc;
+                self->m_pccStarMatches = std::move(matches);
+                self->m_spccDiagnostics = std::move(diag);
+                self->syncUiFromValues();
+                self->m_spectralStatusLabel->setText(QString::fromStdString(infoMsg));
+                self->m_spectralStatusLabel->setStyleSheet("color: #4caf50; font-weight: bold;");
+                self->m_hasCalculatedSpectral = true;
+                self->m_calcSpectralValid = true;
+                self->m_calcSpectralCatalog = spcc.catalog;
+                self->m_calcSpectralMatchRadius = spcc.matchRadiusArcsec;
+                self->m_calcSpectralMaxCatStars = spcc.maxCatalogStars;
+                self->m_calcSpectralMaxImgStars = spcc.maxImgStars;
+                self->m_calcSpectralMinMag = spcc.minMag;
+                self->m_calcSpectralMaxMag = spcc.maxMag;
+                self->m_calcSpectralSensor = spcc.sensorProfile;
+                self->m_calcSpectralFilter = spcc.filterProfile;
+                self->m_calcSpectralWhiteRef = spcc.whiteRefProfile;
+                self->updateCalculateButtonStates();
+                self->updateApplyButtonState();
+                self->showPccResultsWindow();
+                if (self->m_previewChk->isChecked() && self->m_previewChk->isEnabled()) {
+                    self->m_previewTimer->start(15);
+                }
+                emit self->calculationFinished(true);
+            } else {
+                Logger::warning("ColorCalibration", QString("Spectral calibration failed: %1").arg(QString::fromStdString(infoMsg)));
+                self->m_spectralStatusLabel->setText(QString::fromStdString(infoMsg));
+                self->m_spectralStatusLabel->setStyleSheet("color: #f44336; font-weight: bold;");
+                self->m_hasCalculatedSpectral = false;
+                self->m_calcSpectralValid = false;
+                self->updateCalculateButtonStates();
+                self->updateApplyButtonState();
+                emit self->calculationFinished(false);
+            }
+        }, Qt::QueuedConnection);
+    });
 }
 
 void ColorCalibrationDialog::onPlatesolveClicked() {
@@ -1266,6 +1479,13 @@ std::map<std::string, std::string> ColorCalibrationDialog::getConfig() const {
     cfg["g_scale"] = std::to_string(m_gScale);
     cfg["b_scale"] = std::to_string(m_bScale);
 
+    bool hasCachedSolution = (currentIdx == 0 && m_hasCalculatedAuto) ||
+                             (currentIdx == 1 && m_hasCalculatedPhoto) ||
+                             (currentIdx == 2 && m_hasCalculatedSpectral);
+    if (hasCachedSolution) {
+        cfg["use_cached_solution"] = "true";
+    }
+
     cfg["preserve_bg"] = m_preserveBgChk->isChecked() ? "true" : "false";
 
     cfg["min_snr"] = std::to_string(m_autoMinSnrSpin->value());
@@ -1312,6 +1532,13 @@ void ColorCalibrationDialog::onApplyClicked() {
 
 bool ColorCalibrationDialog::runAutomatedCalibration(const QString& mode) {
     const QString m = mode.toLower().trimmed();
+    QEventLoop loop;
+    bool calcOk = false;
+    QMetaObject::Connection conn = connect(this, &ColorCalibrationDialog::calculationFinished, &loop, [&](bool ok) {
+        calcOk = ok;
+        loop.quit();
+    });
+
     if (m == "auto" || m == "automatic") {
         m_tabWidget->setCurrentIndex(0);
         onCalculateAutoClicked();
@@ -1323,10 +1550,16 @@ bool ColorCalibrationDialog::runAutomatedCalibration(const QString& mode) {
         onAutoDetectSpccEquipmentClicked();
         onCalculateSpectralClicked();
     } else {
+        disconnect(conn);
         return false;
     }
 
-    if (m_applyBtn && m_applyBtn->isEnabled()) {
+    if (m_calcRunning.load()) {
+        loop.exec();
+    }
+    disconnect(conn);
+
+    if (calcOk && m_applyBtn && m_applyBtn->isEnabled()) {
         onApplyClicked();
         return true;
     }
@@ -1365,6 +1598,7 @@ void ColorCalibrationDialog::onResetClicked() {
 }
 
 void ColorCalibrationDialog::closeEvent(QCloseEvent* event) {
+    cancelRunningCalculation();
     clearPreview();
     AlgorithmDialog::closeEvent(event);
 }

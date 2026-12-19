@@ -34,6 +34,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <memory>
 
 namespace blastro {
 
@@ -110,14 +111,20 @@ std::string substituteChunk(const std::string& urlTemplate, uint32_t chunk) {
     return url;
 }
 
-bool httpFetchRange(const std::string& url, uint64_t startByte, uint64_t endByte,
-                    QByteArray& outData, std::string& errOut, int timeoutMs = 20000) {
+bool httpFetchRange(QNetworkAccessManager& nam,
+                    const std::string& url, uint64_t startByte, uint64_t endByte,
+                    QByteArray& outData, std::string& errOut,
+                    const std::atomic<bool>* cancelFlag = nullptr,
+                    int timeoutMs = 12000) {
+    if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+        errOut = "Cancelled";
+        return false;
+    }
     if (endByte < startByte) {
         outData.clear();
         return true;
     }
 
-    QNetworkAccessManager nam;
     QNetworkRequest req{QUrl(QString::fromStdString(url))};
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setRawHeader("User-Agent", "BLastro-SirilCatalogReader/1.0");
@@ -127,18 +134,38 @@ bool httpFetchRange(const std::string& url, uint64_t startByte, uint64_t endByte
     QEventLoop loop;
     QTimer timer;
     timer.setSingleShot(true);
+    QTimer cancelTimer;
+    cancelTimer.setInterval(100);
 
     bool timedOut = false;
+    bool cancelled = false;
     QObject::connect(&timer, &QTimer::timeout, &loop, [&]() {
         timedOut = true;
         reply->abort();
         loop.quit();
     });
+    if (cancelFlag) {
+        QObject::connect(&cancelTimer, &QTimer::timeout, &loop, [&]() {
+            if (cancelFlag->load(std::memory_order_relaxed)) {
+                cancelled = true;
+                reply->abort();
+                loop.quit();
+            }
+        });
+        cancelTimer.start();
+    }
     QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
 
     timer.start(timeoutMs);
     loop.exec();
     timer.stop();
+    cancelTimer.stop();
+
+    if (cancelled) {
+        errOut = "Cancelled";
+        reply->deleteLater();
+        return false;
+    }
 
     if (timedOut) {
         errOut = "HTTP Range request timed out";
@@ -321,12 +348,14 @@ bool readChunkLocal(const std::string& filePath,
     return true;
 }
 
-bool readChunkRemote(const std::string& url,
+bool readChunkRemote(QNetworkAccessManager& nam,
+                     const std::string& url,
                      const std::vector<uint32_t>& localPixels,
                      double raCenter, double decCenter, double radiusRad,
                      double minMag, double maxMag,
                      std::vector<SirilCatalogStar>& outStars,
-                     std::string& errOut) {
+                     std::string& errOut,
+                     const std::atomic<bool>* cancelFlag = nullptr) {
     uint32_t minPix = localPixels.front();
     uint32_t maxPix = localPixels.back();
     uint32_t idxReadStart = (minPix > 0) ? (minPix - 1) : 0;
@@ -334,7 +363,7 @@ bool readChunkRemote(const std::string& url,
     uint64_t idxByteEnd = kHeaderSize + static_cast<uint64_t>(maxPix + 1) * 4 - 1;
 
     QByteArray idxBuf;
-    if (!httpFetchRange(url, idxByteStart, idxByteEnd, idxBuf, errOut)) {
+    if (!httpFetchRange(nam, url, idxByteStart, idxByteEnd, idxBuf, errOut, cancelFlag)) {
         return false;
     }
 
@@ -358,8 +387,12 @@ bool readChunkRemote(const std::string& url,
     // Coalesce nearby spans (<= 64 KB gap) to minimize HTTP round trips
     auto merged = coalesceRanges(std::move(recRanges), 64 * 1024);
     for (const auto& r : merged) {
+        if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+            errOut = "Cancelled";
+            return false;
+        }
         QByteArray recBuf;
-        if (!httpFetchRange(url, r.start, r.end, recBuf, errOut)) {
+        if (!httpFetchRange(nam, url, r.start, r.end, recBuf, errOut, cancelFlag)) {
             return false;
         }
         const uint8_t* ptr = reinterpret_cast<const uint8_t*>(recBuf.constData());
@@ -557,9 +590,15 @@ std::vector<SirilCatalogStar> SirilCatalogReader::querySpccCatalog(
         std::string& errorMsg,
         int maxStars,
         double minMag,
-        double maxMag) {
+        double maxMag,
+        const std::atomic<bool>* cancelFlag) {
     sourceUsed.clear();
     errorMsg.clear();
+
+    if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+        errorMsg = "Cancelled";
+        return {};
+    }
 
     const double radiusRad = radiusDeg * kDeg2Rad;
     std::vector<uint32_t> pixels = queryDiscNest(8, raCenter, decCenter, radiusDeg);
@@ -580,8 +619,14 @@ std::vector<SirilCatalogStar> SirilCatalogReader::querySpccCatalog(
     bool usedLocal = false;
     bool usedRemotePrimary = false;
     bool usedRemoteBackup = false;
+    std::unique_ptr<QNetworkAccessManager> sharedNam;
 
     for (const auto& [chunk, localPixList] : chunkPixels) {
+        if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+            errorMsg = "Cancelled";
+            return {};
+        }
+
         bool chunkOk = false;
         std::string chunkErr;
 
@@ -605,11 +650,16 @@ std::vector<SirilCatalogStar> SirilCatalogReader::querySpccCatalog(
 
         // 2. Try remote primary HTTP Range mirror
         if (!chunkOk && !remotePrimaryUrlTemplate.empty()) {
+            if (!sharedNam) sharedNam = std::make_unique<QNetworkAccessManager>();
             std::string url = substituteChunk(remotePrimaryUrlTemplate, chunk);
-            if (readChunkRemote(url, localPixList, raCenter, decCenter, radiusRad, minMag, maxMag, stars, chunkErr)) {
+            if (readChunkRemote(*sharedNam, url, localPixList, raCenter, decCenter, radiusRad, minMag, maxMag, stars, chunkErr, cancelFlag)) {
                 chunkOk = true;
                 usedRemotePrimary = true;
             } else {
+                if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+                    errorMsg = "Cancelled";
+                    return {};
+                }
                 Logger::warning("SirilCatalog", QString("Remote primary chunk %1 failed (%2); trying backup mirror.")
                                 .arg(chunk).arg(QString::fromStdString(chunkErr)));
             }
@@ -617,15 +667,18 @@ std::vector<SirilCatalogStar> SirilCatalogReader::querySpccCatalog(
 
         // 3. Try remote backup HTTP Range mirror
         if (!chunkOk && !remoteBackupUrlTemplate.empty() && remoteBackupUrlTemplate != remotePrimaryUrlTemplate) {
+            if (!sharedNam) sharedNam = std::make_unique<QNetworkAccessManager>();
             std::string url = substituteChunk(remoteBackupUrlTemplate, chunk);
-            if (readChunkRemote(url, localPixList, raCenter, decCenter, radiusRad, minMag, maxMag, stars, chunkErr)) {
+            if (readChunkRemote(*sharedNam, url, localPixList, raCenter, decCenter, radiusRad, minMag, maxMag, stars, chunkErr, cancelFlag)) {
                 chunkOk = true;
                 usedRemoteBackup = true;
             }
         }
 
         if (!chunkOk) {
-            errorMsg = "Siril chunk " + std::to_string(chunk) + " unavailable: " + chunkErr;
+            errorMsg = (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+                ? "Cancelled"
+                : ("Siril chunk " + std::to_string(chunk) + " unavailable: " + chunkErr);
             return {};
         }
     }

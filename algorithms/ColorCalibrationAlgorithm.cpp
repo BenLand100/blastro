@@ -29,6 +29,8 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QByteArray>
+#include <QElapsedTimer>
+#include <QUrl>
 #include <cmath>
 #include <algorithm>
 #include <numeric>
@@ -36,6 +38,8 @@
 #include <sstream>
 #include <mutex>
 #include <map>
+#include <set>
+#include <iomanip>
 
 namespace blastro {
 
@@ -43,8 +47,12 @@ static std::mutex s_catalogCacheMutex;
 static std::map<std::string, std::vector<CatalogStar>> s_catalogCache;
 
 // ─────────────────────────────────────────────────────────────────────────────
-// File-static helpers (downsample, pixel-to-sky, VizieR fetch)
+// File-static helpers (downsample, star detection, aperture photometry, curl)
 // ─────────────────────────────────────────────────────────────────────────────
+
+static constexpr double kPi = 3.14159265358979323846;
+static constexpr double kDeg2Rad = kPi / 180.0;
+static constexpr double kRad2Deg = 180.0 / kPi;
 
 static GrayscaleImagePtr downsample2x(GrayscaleImagePtr src) {
     int sw = src->width(), sh = src->height();
@@ -55,10 +63,296 @@ static GrayscaleImagePtr downsample2x(GrayscaleImagePtr src) {
     #pragma omp parallel for schedule(static)
     for (int y = 0; y < dh; ++y) {
         for (int x = 0; x < dw; ++x) {
-            d[y * dw + x] = 0.25f * (s[(2*y)*sw+(2*x)] + s[(2*y)*sw+(2*x+1)] + s[(2*y+1)*sw+(2*x)] + s[(2*y+1)*sw+(2*x+1)]);
+            float v00 = s[(2*y)*sw+(2*x)];
+            float v01 = s[(2*y)*sw+(2*x+1)];
+            float v10 = s[(2*y+1)*sw+(2*x)];
+            float v11 = s[(2*y+1)*sw+(2*x+1)];
+            float sum = 0.0f;
+            int cnt = 0;
+            if (std::isfinite(v00)) { sum += v00; ++cnt; }
+            if (std::isfinite(v01)) { sum += v01; ++cnt; }
+            if (std::isfinite(v10)) { sum += v10; ++cnt; }
+            if (std::isfinite(v11)) { sum += v11; ++cnt; }
+            d[y * dw + x] = (cnt > 0) ? (sum / cnt) : 0.0f;
         }
     }
     return dst;
+}
+
+static GrayscaleImagePtr computeLuminance(RGBImagePtr src) {
+    int w = src->width(), h = src->height();
+    auto lum = std::make_shared<GrayscaleImage>(w, h);
+    const float* rData = src->r()->buffer()->data();
+    const float* gData = src->g()->buffer()->data();
+    const float* bData = src->b()->buffer()->data();
+    float* lumData = lum->buffer()->data();
+    size_t numPixels = static_cast<size_t>(w) * h;
+    #pragma omp parallel for schedule(static)
+    for (size_t i = 0; i < numPixels; ++i) {
+        float r = std::isfinite(rData[i]) ? rData[i] : 0.0f;
+        float g = std::isfinite(gData[i]) ? gData[i] : 0.0f;
+        float b = std::isfinite(bData[i]) ? bData[i] : 0.0f;
+        lumData[i] = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+    }
+    return lum;
+}
+
+static std::vector<Star> detectImageStarsForCalibration(RGBImagePtr src, int maxImgStars, double minSnr = 5.0) {
+    int w = src->width();
+    int h = src->height();
+    GrayscaleImagePtr lumProc = computeLuminance(src);
+    double scaleFactor = 1.0;
+    if (w > 2000 || h > 2000) {
+        scaleFactor = 2.0;
+        lumProc = downsample2x(lumProc);
+    }
+
+    // Scale minFwhm inversely with downsampling so sharp stars (e.g. FWHM 2.0-3.0 px)
+    // on high-res sensors (>2000 px) are not rejected after 2x binning.
+    double minFwhm = (scaleFactor > 1.0) ? 0.75 : 1.2;
+    int patchRad = (scaleFactor > 1.0) ? 6 : 8;
+    int maxRefined = std::max(100, maxImgStars / 2);
+
+    std::vector<Star> imgStars = StarFinder::findStars(
+        lumProc, maxImgStars, minSnr, "adaptive", patchRad, minFwhm, 0.85, maxRefined);
+
+    if (scaleFactor > 1.0) {
+        for (auto& st : imgStars) {
+            st.x = st.x * scaleFactor + 0.5;
+            st.y = st.y * scaleFactor + 0.5;
+            st.fwhm *= scaleFactor;
+        }
+    }
+    return imgStars;
+}
+
+// Great-circle angular separation in degrees (RA 0/360 wrap-safe)
+static double angularSepDeg(double ra1Deg, double dec1Deg, double ra2Deg, double dec2Deg) {
+    double dRa = ra2Deg - ra1Deg;
+    if (dRa > 180.0) dRa -= 360.0;
+    if (dRa < -180.0) dRa += 360.0;
+    double sinHalfD = std::sin(0.5 * (dec2Deg - dec1Deg) * kDeg2Rad);
+    double sinHalfR = std::sin(0.5 * dRa * kDeg2Rad);
+    double a = sinHalfD * sinHalfD +
+               std::cos(dec1Deg * kDeg2Rad) * std::cos(dec2Deg * kDeg2Rad) * sinHalfR * sinHalfR;
+    a = std::clamp(a, 0.0, 1.0);
+    return 2.0 * std::asin(std::sqrt(a)) * kRad2Deg;
+}
+
+static double computeFovRadiusDeg(const ImageMetadata& meta, int w, int h, double centerRa, double centerDec) {
+    double maxCornerDeg = 0.0;
+    const double corners[4][2] = {
+        {0.0, 0.0},
+        {static_cast<double>(w - 1), 0.0},
+        {0.0, static_cast<double>(h - 1)},
+        {static_cast<double>(w - 1), static_cast<double>(h - 1)}
+    };
+    for (int i = 0; i < 4; ++i) {
+        double cRa = 0.0, cDec = 0.0;
+        if (ColorCalibrationAlgorithm::pixelToSky(corners[i][0], corners[i][1], meta, w, h, cRa, cDec)) {
+            double sep = angularSepDeg(centerRa, centerDec, cRa, cDec);
+            if (std::isfinite(sep) && sep > maxCornerDeg && sep < 45.0) {
+                maxCornerDeg = sep;
+            }
+        }
+    }
+    if (maxCornerDeg > 0.01) {
+        return maxCornerDeg * 1.05; // 5% safety margin
+    }
+    double fallback = (std::max(w, h) * (meta.wcsPixelScale > 0.0 ? meta.wcsPixelScale : 1.0)) / 3600.0 * 0.7;
+    return (fallback < 0.05) ? 0.5 : fallback;
+}
+
+// Measure circular aperture flux with local sky annulus median background subtraction.
+// Falls back to global background shift if the annulus has too few valid pixels.
+static bool measureStarAperture(const float* rData, const float* gData, const float* bData,
+                                int w, int h, const Star& st,
+                                float globalR, float globalG, float globalB,
+                                double& sumR, double& sumG, double& sumB,
+                                bool& outOfBounds, bool& saturated) {
+    outOfBounds = false;
+    saturated = false;
+    sumR = sumG = sumB = 0.0;
+
+    int cx = static_cast<int>(std::round(st.x));
+    int cy = static_cast<int>(std::round(st.y));
+    double fwhm = std::clamp(st.fwhm, 1.5, 16.0);
+    int rad = std::max(2, static_cast<int>(std::ceil(fwhm * 1.5)));
+
+    if (cx - rad < 0 || cx + rad >= w || cy - rad < 0 || cy + rad >= h) {
+        outOfBounds = true;
+        return false;
+    }
+
+    // Local sky annulus [rIn, rOut] for gradient- and nebula-immune photometry
+    int rIn  = std::max(rad + 2, static_cast<int>(std::ceil(fwhm * 2.2)));
+    int rOut = std::min(rIn + 6, std::max(rIn + 3, static_cast<int>(std::ceil(fwhm * 3.5))));
+    int rIn2 = rIn * rIn;
+    int rOut2 = rOut * rOut;
+
+    std::vector<float> skyR, skyG, skyB;
+    skyR.reserve(128);
+    skyG.reserve(128);
+    skyB.reserve(128);
+
+    int yMin = std::max(0, cy - rOut);
+    int yMax = std::min(h - 1, cy + rOut);
+    int xMin = std::max(0, cx - rOut);
+    int xMax = std::min(w - 1, cx + rOut);
+    for (int y = yMin; y <= yMax; ++y) {
+        int dy = y - cy;
+        for (int x = xMin; x <= xMax; ++x) {
+            int dx = x - cx;
+            int d2 = dx * dx + dy * dy;
+            if (d2 >= rIn2 && d2 <= rOut2) {
+                size_t idx = static_cast<size_t>(y) * w + x;
+                float pR = rData[idx], pG = gData[idx], pB = bData[idx];
+                if (std::isfinite(pR) && std::isfinite(pG) && std::isfinite(pB)) {
+                    skyR.push_back(pR);
+                    skyG.push_back(pG);
+                    skyB.push_back(pB);
+                }
+            }
+        }
+    }
+
+    float bgR = (skyR.size() >= 8) ? MathUtils::computeMedian(skyR) : globalR;
+    float bgG = (skyG.size() >= 8) ? MathUtils::computeMedian(skyG) : globalG;
+    float bgB = (skyB.size() >= 8) ? MathUtils::computeMedian(skyB) : globalB;
+
+    int rad2 = rad * rad;
+    for (int dy = -rad; dy <= rad; ++dy) {
+        for (int dx = -rad; dx <= rad; ++dx) {
+            if (dx * dx + dy * dy > rad2) continue;
+            size_t idx = static_cast<size_t>(cy + dy) * w + (cx + dx);
+            float pR = rData[idx];
+            float pG = gData[idx];
+            float pB = bData[idx];
+            if (!std::isfinite(pR) || !std::isfinite(pG) || !std::isfinite(pB)) {
+                outOfBounds = true;
+                return false;
+            }
+            if (pR > 0.95f || pG > 0.95f || pB > 0.95f) {
+                saturated = true;
+                return false;
+            }
+            sumR += std::max(0.0f, pR - bgR);
+            sumG += std::max(0.0f, pG - bgG);
+            sumB += std::max(0.0f, pB - bgB);
+        }
+    }
+    return true;
+}
+
+struct StarCrossMatch {
+    size_t imgIdx = 0;
+    size_t catIdx = 0;
+    double distArcsec = 0.0;
+};
+
+// 1-to-1 nearest cross-match between detected image stars and catalog stars within matchRadiusArcsec.
+static std::vector<StarCrossMatch> crossMatchStars(const std::vector<Star>& imgStars,
+                                                   const std::vector<CatalogStar>& catStars,
+                                                   const ImageMetadata& meta,
+                                                   int w, int h,
+                                                   double matchRadiusArcsec,
+                                                   double& medianResidualArcsecOut) {
+    medianResidualArcsecOut = 0.0;
+    double effRadiusArcsec = std::max(1.0, matchRadiusArcsec);
+    double matchRadiusDeg = effRadiusArcsec / 3600.0;
+
+    // For each catalog star, keep the single closest image star (enforces 1-to-1)
+    std::map<size_t, StarCrossMatch> bestForCat;
+
+    for (size_t i = 0; i < imgStars.size(); ++i) {
+        double starRa = 0.0, starDec = 0.0;
+        if (!ColorCalibrationAlgorithm::pixelToSky(imgStars[i].x, imgStars[i].y, meta, w, h, starRa, starDec)) {
+            continue;
+        }
+        double cosDec = std::cos(starDec * kDeg2Rad);
+        double minDistDeg = matchRadiusDeg;
+        size_t bestCatIdx = static_cast<size_t>(-1);
+
+        for (size_t j = 0; j < catStars.size(); ++j) {
+            double dDec = catStars[j].dec - starDec;
+            if (std::abs(dDec) > minDistDeg) continue;
+
+            double rawDRa = catStars[j].ra - starRa;
+            if (rawDRa > 180.0) rawDRa -= 360.0;
+            if (rawDRa < -180.0) rawDRa += 360.0;
+            double dRa = rawDRa * cosDec;
+            if (std::abs(dRa) > minDistDeg) continue;
+
+            double distDeg = std::sqrt(dRa * dRa + dDec * dDec);
+            if (distDeg < minDistDeg) {
+                minDistDeg = distDeg;
+                bestCatIdx = j;
+            }
+        }
+
+        if (bestCatIdx != static_cast<size_t>(-1)) {
+            double distArcsec = minDistDeg * 3600.0;
+            auto it = bestForCat.find(bestCatIdx);
+            if (it == bestForCat.end() || distArcsec < it->second.distArcsec) {
+                bestForCat[bestCatIdx] = StarCrossMatch{i, bestCatIdx, distArcsec};
+            }
+        }
+    }
+
+    std::vector<StarCrossMatch> matches;
+    matches.reserve(bestForCat.size());
+    std::vector<double> residuals;
+    residuals.reserve(bestForCat.size());
+    for (const auto& kv : bestForCat) {
+        matches.push_back(kv.second);
+        residuals.push_back(kv.second.distArcsec);
+    }
+    if (!residuals.empty()) {
+        std::sort(residuals.begin(), residuals.end());
+        medianResidualArcsecOut = residuals[residuals.size() / 2];
+    }
+    return matches;
+}
+
+// Run curl with periodic cancellation checks instead of blocking for 60+ seconds.
+static bool runCurlWithCancel(const QStringList& args, int totalTimeoutMs,
+                              const std::atomic<bool>* cancelFlag,
+                              QByteArray& stdOut, bool& wasCancelled, bool& timedOut) {
+    wasCancelled = false;
+    timedOut = false;
+    stdOut.clear();
+
+    if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+        wasCancelled = true;
+        return false;
+    }
+
+    QProcess proc;
+    proc.start("curl", args);
+    if (!proc.waitForStarted(3000)) {
+        return false;
+    }
+
+    QElapsedTimer timer;
+    timer.start();
+    while (proc.state() != QProcess::NotRunning) {
+        if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) {
+            wasCancelled = true;
+            proc.kill();
+            proc.waitForFinished(1000);
+            return false;
+        }
+        if (timer.elapsed() >= totalTimeoutMs) {
+            timedOut = true;
+            proc.kill();
+            proc.waitForFinished(1000);
+            return false;
+        }
+        proc.waitForFinished(100);
+    }
+
+    stdOut = proc.readAllStandardOutput();
+    return true;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -72,86 +366,185 @@ bool ColorCalibrationAlgorithm::pixelToSky(double px, double py,
     auto getDouble = [&](const std::string& key, double& outVal) {
         auto it = meta.fitsKeywords.find(key);
         if (it != meta.fitsKeywords.end()) {
-            try { outVal = std::stod(it->second); return true; } catch (...) {}
+            try {
+                outVal = std::stod(it->second);
+                return std::isfinite(outVal);
+            } catch (...) {}
         }
         return false;
     };
 
     double crval1 = meta.wcsRaCenter;
     double crval2 = meta.wcsDecCenter;
-    double crpix1 = width / 2.0;
-    double crpix2 = height / 2.0;
+    getDouble("CRVAL1", crval1);
+    getDouble("CRVAL2", crval2);
+
+    double crpix1 = width / 2.0 + 0.5;
+    double crpix2 = height / 2.0 + 0.5;
     getDouble("CRPIX1", crpix1);
     getDouble("CRPIX2", crpix2);
 
+    // Resolve linear WCS transformation matrix CD (deg/pixel):
+    // 1. Direct CD1_1..CD2_2
+    // 2. FITS standard PC1_1..PC2_2 * CDELT1/CDELT2 (used by Siril, PixInsight, etc.)
+    // 3. Classic CDELT1/CDELT2 + CROTA2
+    // 4. Fallback from summary meta.wcsPixelScale / meta.wcsRotation
     double cd11 = 0.0, cd12 = 0.0, cd21 = 0.0, cd22 = 0.0;
-    bool hasCD = getDouble("CD1_1", cd11) && getDouble("CD1_2", cd12) &&
-                 getDouble("CD2_1", cd21) && getDouble("CD2_2", cd22);
+    bool hasMatrix = getDouble("CD1_1", cd11) && getDouble("CD1_2", cd12) &&
+                     getDouble("CD2_1", cd21) && getDouble("CD2_2", cd22);
 
-    if (hasCD) {
-        double dx = px - crpix1;
-        double dy = py - crpix2;
-        double xiDeg  = cd11 * dx + cd12 * dy;
-        double etaDeg = cd21 * dx + cd22 * dy;
-
-        double radConv = 3.14159265358979323846 / 180.0;
-        double xi = xiDeg * radConv;
-        double eta = etaDeg * radConv;
-        double ra0 = crval1 * radConv;
-        double dec0 = crval2 * radConv;
-
-        double r = std::sqrt(xi * xi + eta * eta);
-        if (r < 1e-10) {
-            ra = crval1;
-            dec = crval2;
-            return true;
+    if (!hasMatrix) {
+        double cdelt1 = 0.0, cdelt2 = 0.0;
+        if (getDouble("CDELT1", cdelt1) && getDouble("CDELT2", cdelt2)) {
+            double pc11 = 1.0, pc12 = 0.0, pc21 = 0.0, pc22 = 1.0;
+            bool hasPC = getDouble("PC1_1", pc11) || getDouble("PC1_2", pc12) ||
+                         getDouble("PC2_1", pc21) || getDouble("PC2_2", pc22);
+            if (hasPC) {
+                getDouble("PC1_1", pc11);
+                getDouble("PC1_2", pc12);
+                getDouble("PC2_1", pc21);
+                getDouble("PC2_2", pc22);
+                cd11 = cdelt1 * pc11;
+                cd12 = cdelt1 * pc12;
+                cd21 = cdelt2 * pc21;
+                cd22 = cdelt2 * pc22;
+            } else {
+                double crota2 = 0.0;
+                getDouble("CROTA2", crota2);
+                double rotRad = crota2 * kDeg2Rad;
+                double cosR = std::cos(rotRad);
+                double sinR = std::sin(rotRad);
+                cd11 = cdelt1 * cosR;
+                cd12 = -cdelt2 * sinR;
+                cd21 = cdelt1 * sinR;
+                cd22 = cdelt2 * cosR;
+            }
+            hasMatrix = true;
         }
+    }
 
-        double sinDec0 = std::sin(dec0);
-        double cosDec0 = std::cos(dec0);
-        double atanR = std::atan(r);
-        double sinAtanR = std::sin(atanR);
-        double cosAtanR = std::cos(atanR);
+    if (!hasMatrix) {
+        double scaleDeg = (meta.wcsPixelScale > 0.0 ? meta.wcsPixelScale : 1.0) / 3600.0;
+        double rotRad = meta.wcsRotation * kDeg2Rad;
+        double cosT = std::cos(rotRad);
+        double sinT = std::sin(rotRad);
+        // Standard astronomical sky parity (RA increases left/East, Dec increases up/North in FITS Y)
+        cd11 = -scaleDeg * cosT;
+        cd12 =  scaleDeg * sinT;
+        cd21 =  scaleDeg * sinT;
+        cd22 =  scaleDeg * cosT;
+    }
 
-        double decRad = std::asin(cosAtanR * sinDec0 + (eta * sinAtanR * cosDec0) / r);
-        double raRad = ra0 + std::atan2(xi * sinAtanR, r * cosDec0 * cosAtanR - eta * sinDec0 * sinAtanR);
+    // FITS CRPIX1/CRPIX2 are 1-based pixel centers; BLastro pixel coords (px, py) are 0-based
+    // with row 0 = FITS row 1 (no Y-flip in FitsIO).
+    double u = (px + 1.0) - crpix1;
+    double v = (py + 1.0) - crpix2;
 
-        ra = raRad / radConv;
-        dec = decRad / radConv;
+    // Apply forward SIP distortion polynomials (RA---TAN-SIP / DEC--TAN-SIP) when present
+    double aOrderD = 0.0, bOrderD = 0.0;
+    int aOrder = getDouble("A_ORDER", aOrderD) ? static_cast<int>(std::round(aOrderD)) : 0;
+    int bOrder = getDouble("B_ORDER", bOrderD) ? static_cast<int>(std::round(bOrderD)) : 0;
+    double uCorr = u;
+    double vCorr = v;
+    if (aOrder >= 2 && aOrder <= 9) {
+        double fuv = 0.0;
+        double uPow = 1.0;
+        for (int p = 0; p <= aOrder; ++p) {
+            double vPow = 1.0;
+            for (int q = 0; q <= aOrder - p; ++q) {
+                double coeff = 0.0;
+                if (getDouble("A_" + std::to_string(p) + "_" + std::to_string(q), coeff)) {
+                    fuv += coeff * uPow * vPow;
+                }
+                vPow *= v;
+            }
+            uPow *= u;
+        }
+        uCorr += fuv;
+    }
+    if (bOrder >= 2 && bOrder <= 9) {
+        double guv = 0.0;
+        double uPow = 1.0;
+        for (int p = 0; p <= bOrder; ++p) {
+            double vPow = 1.0;
+            for (int q = 0; q <= bOrder - p; ++q) {
+                double coeff = 0.0;
+                if (getDouble("B_" + std::to_string(p) + "_" + std::to_string(q), coeff)) {
+                    guv += coeff * uPow * vPow;
+                }
+                vPow *= v;
+            }
+            uPow *= u;
+        }
+        vCorr += guv;
+    }
 
+    double xiDeg  = cd11 * uCorr + cd12 * vCorr;
+    double etaDeg = cd21 * uCorr + cd22 * vCorr;
+
+    double xi = xiDeg * kDeg2Rad;
+    double eta = etaDeg * kDeg2Rad;
+    double ra0 = crval1 * kDeg2Rad;
+    double dec0 = crval2 * kDeg2Rad;
+
+    double r = std::sqrt(xi * xi + eta * eta);
+    if (r < 1e-10) {
+        ra = crval1;
+        dec = crval2;
         while (ra < 0.0) ra += 360.0;
         while (ra >= 360.0) ra -= 360.0;
         return true;
     }
 
-    double cx = width  / 2.0;
-    double cy = height / 2.0;
-    double dx = px - cx;
-    double dy = cy - py;  // FITS Y coordinate (bottom to top)
-    double scale = meta.wcsPixelScale / 3600.0;  // arcsec/px -> deg/px
-    double rad = meta.wcsRotation * 3.141592653589793 / 180.0;
-    double cosT = std::cos(rad);
-    double sinT = std::sin(rad);
-    double dRa  = scale * (dx * cosT - dy * sinT);
-    double dDec = scale * (dx * sinT + dy * cosT);
-    ra  = meta.wcsRaCenter  - dRa / std::cos(meta.wcsDecCenter * 3.141592653589793 / 180.0);
-    dec = meta.wcsDecCenter + dDec;
-    return true;
+    double sinDec0 = std::sin(dec0);
+    double cosDec0 = std::cos(dec0);
+    double atanR = std::atan(r);
+    double sinAtanR = std::sin(atanR);
+    double cosAtanR = std::cos(atanR);
+
+    double sinDec = std::clamp(cosAtanR * sinDec0 + (eta * sinAtanR * cosDec0) / r, -1.0, 1.0);
+    double decRad = std::asin(sinDec);
+    double raRad = ra0 + std::atan2(xi * sinAtanR, r * cosDec0 * cosAtanR - eta * sinDec0 * sinAtanR);
+
+    ra = raRad * kRad2Deg;
+    dec = decRad * kRad2Deg;
+
+    while (ra < 0.0) ra += 360.0;
+    while (ra >= 360.0) ra -= 360.0;
+    return std::isfinite(ra) && std::isfinite(dec);
 }
 
 std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
         double raCenter, double decCenter, double radiusDeg,
         const std::string& catalog, const std::string& catalogPath,
-        std::string& infoMsg, int maxStars, double minMag, double maxMag) {
+        std::string& infoMsg, int maxStars, double minMag, double maxMag,
+        const std::atomic<bool>* cancelFlag, StatusCallback statusCb) {
     std::vector<CatalogStar> result;
+    auto reportStatus = [&](const std::string& msg) {
+        if (statusCb) statusCb(msg);
+    };
+    auto isCancelled = [&]() -> bool {
+        return cancelFlag && cancelFlag->load(std::memory_order_relaxed);
+    };
 
-    double sirilRadius = std::min(5.0, std::max(0.05, radiusDeg));
-    double qRadius = std::min(0.5, std::max(0.05, radiusDeg));
-    std::string cacheKey = (QString("%1_%2_%3_%4_%5_%6_%7")
+    if (isCancelled()) {
+        infoMsg = "Cancelled.";
+        return result;
+    }
+
+    // Use the full field radius (clamped to [0.05, 5.0] deg) for both Siril and VizieR
+    // so wide-field images receive catalog stars across the entire frame, not just the central 0.5 deg.
+    double queryRadius = std::min(5.0, std::max(0.05, radiusDeg));
+    std::string localFolder = (catalog == "gaia_dr3")
+        ? (!catalogPath.empty() ? catalogPath : Preferences::instance().getSirilSpccCatalogFolder())
+        : std::string();
+
+    std::string cacheKey = (QString("%1_%2_%3_%4_%5_%6_%7_%8")
                             .arg(QString::fromStdString(catalog))
+                            .arg(QString::fromStdString(localFolder))
                             .arg(raCenter, 0, 'f', 3)
                             .arg(decCenter, 0, 'f', 3)
-                            .arg((catalog == "gaia_dr3") ? sirilRadius : qRadius, 0, 'f', 3)
+                            .arg(queryRadius, 0, 'f', 3)
                             .arg(maxStars)
                             .arg(minMag, 0, 'f', 1)
                             .arg(maxMag, 0, 'f', 1)).toStdString();
@@ -167,17 +560,22 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
     // Primary path for Gaia DR3: Siril HEALPix .dat catalog (1. local disk, 2. remote HTTP Range)
     // Legacy VizieR TAP / ASU servers below serve as automatic fallback.
     if (catalog == "gaia_dr3") {
-        std::string localFolder = !catalogPath.empty()
-            ? catalogPath
-            : Preferences::instance().getSirilSpccCatalogFolder();
+        reportStatus(localFolder.empty()
+            ? "Querying remote Siril Gaia DR3 XP catalog..."
+            : "Reading Siril Gaia DR3 XP catalog...");
         std::string remotePrimary = Preferences::instance().getSirilRemotePrimaryUrl();
         std::string remoteBackup  = Preferences::instance().getSirilRemoteBackupUrl();
 
         std::string sirilSource, sirilErr;
         std::vector<SirilCatalogStar> sirilStars = SirilCatalogReader::querySpccCatalog(
-            raCenter, decCenter, sirilRadius,
+            raCenter, decCenter, queryRadius,
             localFolder, remotePrimary, remoteBackup,
-            sirilSource, sirilErr, maxStars, minMag, maxMag);
+            sirilSource, sirilErr, maxStars, minMag, maxMag, cancelFlag);
+
+        if (isCancelled()) {
+            infoMsg = "Cancelled.";
+            return result;
+        }
 
         if (!sirilStars.empty()) {
             result.reserve(sirilStars.size());
@@ -201,7 +599,7 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
         }
 
         Logger::warning("ColorCalibration",
-                        QString("Siril Gaia DR3 catalog unavailable (%1); falling back to legacy VizieR TAP/ASU servers.")
+                        QString("Siril Gaia DR3 catalog unavailable (%1); falling back to VizieR TAP/ASU servers.")
                             .arg(QString::fromStdString(sirilErr.empty() ? "no stars in cone" : sirilErr)));
     }
 
@@ -215,7 +613,7 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
             "AND Gmag>%5 AND Gmag<%6 "
             "ORDER BY Gmag ASC")
             .arg(maxStars).arg(raCenter,0,'f',6).arg(decCenter,0,'f',6)
-            .arg(qRadius,0,'f',6).arg(minMag,0,'f',2).arg(maxMag,0,'f',2);
+            .arg(queryRadius,0,'f',6).arg(minMag,0,'f',2).arg(maxMag,0,'f',2);
         primaryUrl = Preferences::instance().getGaiaPrimaryUrl();
         backupUrl  = Preferences::instance().getGaiaBackupUrl();
     } else if (catalog == "apass") {
@@ -224,7 +622,7 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
             "WHERE CONTAINS(POINT('ICRS',RAJ2000,DEJ2000),CIRCLE('ICRS',%2,%3,%4))=1 "
             "AND Vmag>%5 AND Vmag<%6 ORDER BY Vmag ASC")
             .arg(maxStars).arg(raCenter,0,'f',6).arg(decCenter,0,'f',6)
-            .arg(qRadius,0,'f',6).arg(minMag,0,'f',2).arg(maxMag,0,'f',2);
+            .arg(queryRadius,0,'f',6).arg(minMag,0,'f',2).arg(maxMag,0,'f',2);
         primaryUrl = Preferences::instance().getApassPrimaryUrl();
         backupUrl  = Preferences::instance().getApassBackupUrl();
     } else {
@@ -232,9 +630,29 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
         return result;
     }
 
+    // Deduplicate CDS Strasbourg aliases (tapvizier.cds.unistra.fr & tapvizier.u-strasbg.fr
+    // resolve to the same backend; retrying both doubles timeout stalls when CDS is overloaded).
+    auto isCdsStrasbourgHost = [](const QString& host) {
+        QString h = host.toLower();
+        return h == "tapvizier.cds.unistra.fr" || h == "tapvizier.u-strasbg.fr";
+    };
+
     std::vector<std::string> urlsToTry;
-    if (!primaryUrl.empty()) urlsToTry.push_back(primaryUrl);
-    if (!backupUrl.empty() && backupUrl != primaryUrl) urlsToTry.push_back(backupUrl);
+    bool addedCds = false;
+    auto pushUrl = [&](const std::string& u) {
+        if (u.empty()) return;
+        for (const auto& existing : urlsToTry) {
+            if (existing == u) return;
+        }
+        QString host = QUrl(QString::fromStdString(u)).host();
+        if (isCdsStrasbourgHost(host)) {
+            if (addedCds) return;
+            addedCds = true;
+        }
+        urlsToTry.push_back(u);
+    };
+    pushUrl(primaryUrl);
+    pushUrl(backupUrl);
     if (urlsToTry.empty()) {
         urlsToTry.push_back("https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync");
     }
@@ -249,20 +667,32 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
     };
 
     for (size_t urlIdx = 0; urlIdx < urlsToTry.size(); ++urlIdx) {
+        if (isCancelled()) {
+            infoMsg = "Cancelled.";
+            return result;
+        }
+
         const std::string& vizierUrl = urlsToTry[urlIdx];
         QString mirrorTag = getShortMirrorName(vizierUrl, urlIdx);
+        reportStatus("Querying VizieR TAP (" + mirrorTag.toStdString() + ")...");
+
         QStringList args;
-        args << "-s" << "-w" << "\nHTTP_STATUS:%{http_code}" << "-m" << "60"
+        args << "-s" << "-w" << "\nHTTP_STATUS:%{http_code}"
+             << "--connect-timeout" << "8" << "-m" << "20"
              << "--data-urlencode" << ("QUERY=" + adql)
              << "-d" << "REQUEST=doQuery&LANG=ADQL&FORMAT=json&VERSION=1.0"
              << QString::fromStdString(vizierUrl);
-        QProcess proc;
-        proc.start("curl", args);
-        if (!proc.waitForFinished(70000)) {
-            mirrorErrors.push_back(QString("[%1: Timeout (60s)]").arg(mirrorTag));
+
+        QByteArray raw;
+        bool wasCancelled = false, timedOut = false;
+        if (!runCurlWithCancel(args, 22000, cancelFlag, raw, wasCancelled, timedOut)) {
+            if (wasCancelled) {
+                infoMsg = "Cancelled.";
+                return result;
+            }
+            mirrorErrors.push_back(QString("[%1: %2]").arg(mirrorTag, timedOut ? "Timeout (20s)" : "Failed to start curl"));
             continue;
         }
-        QByteArray raw = proc.readAllStandardOutput();
         if (raw.isEmpty()) {
             mirrorErrors.push_back(QString("[%1: Empty Response]").arg(mirrorTag));
             continue;
@@ -356,30 +786,51 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
 
     // Fallback 2: ASU TSV Endpoint if TAP endpoints return HTTP 503 or fail
     if (result.empty()) {
+        if (isCancelled()) {
+            infoMsg = "Cancelled.";
+            return result;
+        }
         Logger::info("ColorCalibration", "TAP database query unavailable/throttled. Falling back to VizieR ASU lightweight REST interface...");
         std::vector<std::string> asuUrls = {
             "https://vizier.cds.unistra.fr/viz-bin/asu-tsv",
             "https://vizier.cfa.harvard.edu/viz-bin/asu-tsv"
         };
         for (const auto& asuUrl : asuUrls) {
+            if (isCancelled()) {
+                infoMsg = "Cancelled.";
+                return result;
+            }
+            QString host = QUrl(QString::fromStdString(asuUrl)).host();
+            reportStatus("Querying VizieR ASU fallback (" + host.toStdString() + ")...");
+
             QString srcName = (catalog == "gaia_dr3") ? "I/355/gaiadr3" : "II/336/apass9";
             QString outCols = (catalog == "gaia_dr3") ? "RA_ICRS,DE_ICRS,Gmag,BPmag,RPmag" : "RAJ2000,DEJ2000,Vmag,Bmag,r'mag";
-            double rArcsec = qRadius * 3600.0;
+            QString magCol  = (catalog == "gaia_dr3") ? "Gmag" : "Vmag";
+            double rArcsec = queryRadius * 3600.0;
 
             QStringList args;
-            args << "-s" << "-w" << "\nHTTP_STATUS:%{http_code}" << "-m" << "30"
+            args << "-s" << "-w" << "\nHTTP_STATUS:%{http_code}"
+                 << "--connect-timeout" << "8" << "-m" << "15"
                  << "-G"
                  << "--data-urlencode" << ("-source=" + srcName)
                  << "--data-urlencode" << QString("-c=%1 %2").arg(raCenter, 0, 'f', 6).arg(decCenter, 0, 'f', 6)
                  << "--data-urlencode" << QString("-c.rs=%1").arg(rArcsec, 0, 'f', 1)
                  << "--data-urlencode" << ("-out=" + outCols)
+                 << "--data-urlencode" << QString("%1=%2..%3").arg(magCol).arg(minMag, 0, 'f', 2).arg(maxMag, 0, 'f', 2)
+                 << "--data-urlencode" << ("-sort=" + magCol)
                  << "--data-urlencode" << QString("-out.max=%1").arg(maxStars)
                  << QString::fromStdString(asuUrl);
 
-            QProcess proc;
-            proc.start("curl", args);
-            if (!proc.waitForFinished(35000)) continue;
-            QByteArray raw = proc.readAllStandardOutput();
+            QByteArray raw;
+            bool wasCancelled = false, timedOut = false;
+            if (!runCurlWithCancel(args, 17000, cancelFlag, raw, wasCancelled, timedOut)) {
+                if (wasCancelled) {
+                    infoMsg = "Cancelled.";
+                    return result;
+                }
+                mirrorErrors.push_back(QString("[ASU %1: %2]").arg(host, timedOut ? "Timeout (15s)" : "Failed"));
+                continue;
+            }
             int statusMarker = raw.lastIndexOf("HTTP_STATUS:");
             int httpCode = 0;
             if (statusMarker != -1) {
@@ -387,7 +838,10 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
                 httpCode = codeStr.toInt();
                 raw = raw.left(statusMarker).trimmed();
             }
-            if (httpCode != 200 && httpCode != 0) continue;
+            if (httpCode != 200 && httpCode != 0) {
+                mirrorErrors.push_back(QString("[ASU %1: HTTP %2]").arg(host).arg(httpCode));
+                continue;
+            }
 
             QList<QByteArray> lines = raw.split('\n');
             bool dataStarted = false;
@@ -424,7 +878,8 @@ std::vector<CatalogStar> ColorCalibrationAlgorithm::fetchCatalogStars(
             }
 
             if (!result.empty()) {
-                // Do NOT store in s_catalogCache (caching is for TAP database queries only)
+                std::lock_guard<std::mutex> lock(s_catalogCacheMutex);
+                s_catalogCache[cacheKey] = result;
                 return result;
             }
         }
@@ -528,40 +983,49 @@ bool ColorCalibrationAlgorithm::computeAutomaticCalibration(RGBImagePtr src,
                                                               double& rScale, double& gScale, double& bScale,
                                                               const std::string& bgMethod,
                                                               const std::string& /*wbMethod*/,
-                                                              double minSnr, int maxStars) {
+                                                              double minSnr, int maxStars,
+                                                              const std::atomic<bool>* cancelFlag,
+                                                              StatusCallback statusCb) {
     if (!src) return false;
+    if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) return false;
+    if (statusCb) statusCb("Estimating sky background...");
     computeBackgroundOffsets(src, rShift, gShift, bShift, bgMethod);
-    int w=src->width(), h=src->height();
-    auto lum=std::make_shared<GrayscaleImage>(w,h);
-    const float* rD=src->r()->buffer()->data(), *gD=src->g()->buffer()->data(), *bD=src->b()->buffer()->data();
-    float* lumD=lum->buffer()->data();
-    size_t np=static_cast<size_t>(w)*h;
-    #pragma omp parallel for schedule(static)
-    for(size_t i=0;i<np;++i) lumD[i]=0.2126f*rD[i]+0.7152f*gD[i]+0.0722f*bD[i];
-    GrayscaleImagePtr lumProc=lum; double sf=1.0;
-    if(w>2000||h>2000){sf=2.0;lumProc=downsample2x(lum);}
-    std::vector<Star> stars=StarFinder::findStars(lumProc,maxStars,minSnr,"adaptive",8,1.5,0.85,maxStars/2);
-    if(stars.empty()) return false;
-    if(sf>1.0) for(auto& s:stars){s.x=s.x*sf+0.5;s.y=s.y*sf+0.5;s.fwhm*=sf;}
-    float rSh=(float)rShift, gSh=(float)gShift, bSh=(float)bShift;
-    double sumR=0,sumG=0,sumB=0; int count=0;
-    for(const auto& st:stars){
-        int cx=(int)std::round(st.x), cy=(int)std::round(st.y);
-        int rad=std::max(2,(int)std::ceil(st.fwhm*1.5));
-        if(cx-rad<0||cx+rad>=w||cy-rad<0||cy+rad>=h) continue;
-        double sR=0,sG=0,sB=0; bool sat=false;
-        for(int dy=-rad;dy<=rad&&!sat;++dy) for(int dx=-rad;dx<=rad;++dx){
-            if(dx*dx+dy*dy>rad*rad) continue;
-            size_t idx=static_cast<size_t>(cy+dy)*w+(cx+dx);
-            float pR=rD[idx],pG=gD[idx],pB=bD[idx];
-            if(pR>0.95f||pG>0.95f||pB>0.95f){sat=true;break;}
-            sR+=std::max(0.0f,pR-rSh); sG+=std::max(0.0f,pG-gSh); sB+=std::max(0.0f,pB-bSh);
+    if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) return false;
+
+    int w = src->width(), h = src->height();
+    const float* rD = src->r()->buffer()->data();
+    const float* gD = src->g()->buffer()->data();
+    const float* bD = src->b()->buffer()->data();
+
+    if (statusCb) statusCb("Detecting stars...");
+    std::vector<Star> stars = detectImageStarsForCalibration(src, maxStars, minSnr);
+    if (stars.empty()) return false;
+    if (cancelFlag && cancelFlag->load(std::memory_order_relaxed)) return false;
+
+    if (statusCb) statusCb("Measuring star color ratios...");
+    float rSh = static_cast<float>(rShift);
+    float gSh = static_cast<float>(gShift);
+    float bSh = static_cast<float>(bShift);
+    double sumR = 0, sumG = 0, sumB = 0;
+    int count = 0;
+    for (const auto& st : stars) {
+        double sR = 0, sG = 0, sB = 0;
+        bool oob = false, sat = false;
+        if (!measureStarAperture(rD, gD, bD, w, h, st, rSh, gSh, bSh, sR, sG, sB, oob, sat)) {
+            continue;
         }
-        if(!sat&&sR>1e-4&&sG>1e-4&&sB>1e-4){sumR+=sR/sG;sumG+=1.0;sumB+=sB/sG;++count;}
+        if (sR > 1e-4 && sG > 1e-4 && sB > 1e-4) {
+            sumR += sR / sG;
+            sumG += 1.0;
+            sumB += sB / sG;
+            ++count;
+        }
     }
-    if(count<3) return false;
-    double mRG=sumR/sumG, mBG=sumB/sumG;
-    gScale=1.0; rScale=(mRG>1e-6)?(1.0/mRG):1.0; bScale=(mBG>1e-6)?(1.0/mBG):1.0;
+    if (count < 3) return false;
+    double mRG = sumR / sumG, mBG = sumB / sumG;
+    gScale = 1.0;
+    rScale = (mRG > 1e-6) ? (1.0 / mRG) : 1.0;
+    bScale = (mBG > 1e-6) ? (1.0 / mBG) : 1.0;
     return true;
 }
 
@@ -580,7 +1044,16 @@ bool ColorCalibrationAlgorithm::computePhotometricCalibration(RGBImagePtr src,
                                                                int maxImgStars,
                                                                double minMag,
                                                                double maxMag,
-                                                               std::vector<PCCStarMatch>* starMatches) {
+                                                               std::vector<PCCStarMatch>* starMatches,
+                                                               const std::atomic<bool>* cancelFlag,
+                                                               StatusCallback statusCb) {
+    auto reportStatus = [&](const std::string& msg) {
+        if (statusCb) statusCb(msg);
+    };
+    auto isCancelled = [&]() -> bool {
+        return cancelFlag && cancelFlag->load(std::memory_order_relaxed);
+    };
+
     if (!src) {
         infoMsg = "Invalid RGB image.";
         return false;
@@ -592,141 +1065,112 @@ bool ColorCalibrationAlgorithm::computePhotometricCalibration(RGBImagePtr src,
         return false;
     }
 
+    if (isCancelled()) { infoMsg = "Cancelled."; return false; }
+    reportStatus("Estimating sky background...");
     computeBackgroundOffsets(src, rShift, gShift, bShift);
 
     int w = src->width();
     int h = src->height();
-    auto lum = std::make_shared<GrayscaleImage>(w, h);
     const float* rData = src->r()->buffer()->data();
     const float* gData = src->g()->buffer()->data();
     const float* bData = src->b()->buffer()->data();
-    float* lumData = lum->buffer()->data();
 
-    size_t numPixels = static_cast<size_t>(w) * h;
-    #pragma omp parallel for schedule(static)
-    for (size_t i = 0; i < numPixels; ++i) {
-        lumData[i] = 0.2126f * rData[i] + 0.7152f * gData[i] + 0.0722f * bData[i];
-    }
-
-    GrayscaleImagePtr lumProc = lum;
-    double scaleFactor = 1.0;
-    if (w > 2000 || h > 2000) {
-        scaleFactor = 2.0;
-        lumProc = downsample2x(lum);
-    }
-
-    std::vector<Star> imgStars = StarFinder::findStars(lumProc, maxImgStars, 5.0, "adaptive", 8, 1.5, 0.85, maxImgStars / 2);
+    if (isCancelled()) { infoMsg = "Cancelled."; return false; }
+    reportStatus("Detecting image stars...");
+    std::vector<Star> imgStars = detectImageStarsForCalibration(src, maxImgStars, 5.0);
     if (imgStars.empty()) {
         infoMsg = "No stars detected in target image.";
         return false;
     }
 
-    if (scaleFactor > 1.0) {
-        for (auto& st : imgStars) {
-            st.x = st.x * scaleFactor + 0.5;
-            st.y = st.y * scaleFactor + 0.5;
-            st.fwhm *= scaleFactor;
-        }
-    }
-
     double centerRa = meta.wcsRaCenter, centerDec = meta.wcsDecCenter;
     pixelToSky(w / 2.0, h / 2.0, meta, w, h, centerRa, centerDec);
+    double radiusDeg = computeFovRadiusDeg(meta, w, h, centerRa, centerDec);
 
-    double radiusDeg = (std::max(w, h) * (meta.wcsPixelScale > 0 ? meta.wcsPixelScale : 1.0)) / 3600.0 * 0.7;
-    if (radiusDeg < 0.1) radiusDeg = 0.5;
-
-    std::vector<CatalogStar> catStars = fetchCatalogStars(centerRa, centerDec, radiusDeg, catalog, catalogPath, infoMsg, maxCatalogStars, minMag, maxMag);
+    if (isCancelled()) { infoMsg = "Cancelled."; return false; }
+    std::vector<CatalogStar> catStars = fetchCatalogStars(
+        centerRa, centerDec, radiusDeg, catalog, catalogPath, infoMsg,
+        maxCatalogStars, minMag, maxMag, cancelFlag, statusCb);
     if (catStars.empty()) {
         return false;
     }
 
-    // ── Aperture photometry + cross-match ────────────────────────────────────
+    if (isCancelled()) { infoMsg = "Cancelled."; return false; }
+    reportStatus("Cross-matching " + std::to_string(imgStars.size()) + " image stars with "
+                 + std::to_string(catStars.size()) + " catalog stars...");
+
+    // ── Cross-match + local-annulus aperture photometry ──────────────────────
+    double medianResidArcsec = 0.0;
+    std::vector<StarCrossMatch> xmatches = crossMatchStars(
+        imgStars, catStars, meta, w, h, matchRadiusArcsec, medianResidArcsec);
 
     struct MatchedStar {
-        double obsR    = 0.0;
-        double obsG    = 0.0;
-        double obsB    = 0.0;
+        double obsR     = 0.0;
+        double obsG     = 0.0;
+        double obsB     = 0.0;
         double catFluxR = 0.0;
         double catFluxG = 0.0;
         double catFluxB = 0.0;
     };
 
     std::vector<MatchedStar> matched;
+    matched.reserve(xmatches.size());
     float rShiftF = static_cast<float>(rShift);
     float gShiftF = static_cast<float>(gShift);
     float bShiftF = static_cast<float>(bShift);
 
-    double effectiveMatchArcsec = std::max(45.0, matchRadiusArcsec);
-    double matchRadiusDeg = effectiveMatchArcsec / 3600.0;
+    size_t rejOob = 0, rejSat = 0, rejLowFlux = 0;
 
-    for (const auto& st : imgStars) {
-        double starRa = 0.0, starDec = 0.0;
-        if (!pixelToSky(st.x, st.y, meta, w, h, starRa, starDec)) continue;
+    for (const auto& xm : xmatches) {
+        const Star& st = imgStars[xm.imgIdx];
+        const CatalogStar& cat = catStars[xm.catIdx];
 
-        double minDist = matchRadiusDeg;
-        const CatalogStar* bestCat = nullptr;
-
-        for (const auto& cat : catStars) {
-            double dRa = (cat.ra - starRa) * std::cos(starDec * 3.141592653589793 / 180.0);
-            double dDec = cat.dec - starDec;
-            double dist = std::sqrt(dRa * dRa + dDec * dDec);
-            if (dist < minDist) {
-                minDist = dist;
-                bestCat = &cat;
-            }
+        double sumR = 0.0, sumG = 0.0, sumB = 0.0;
+        bool oob = false, sat = false;
+        if (!measureStarAperture(rData, gData, bData, w, h, st, rShiftF, gShiftF, bShiftF,
+                                 sumR, sumG, sumB, oob, sat)) {
+            if (oob) ++rejOob;
+            else if (sat) ++rejSat;
+            continue;
         }
 
-        if (bestCat) {
-            int cx = static_cast<int>(std::round(st.x));
-            int cy = static_cast<int>(std::round(st.y));
-            int rad = std::max(2, static_cast<int>(std::ceil(st.fwhm * 1.5)));
-
-            if (cx - rad < 0 || cx + rad >= w || cy - rad < 0 || cy + rad >= h) continue;
-
-            double sumR = 0.0, sumG = 0.0, sumB = 0.0;
-            bool saturated = false;
-
-            for (int dy = -rad; dy <= rad; ++dy) {
-                for (int dx = -rad; dx <= rad; ++dx) {
-                    if (dx * dx + dy * dy > rad * rad) continue;
-                    size_t idx = static_cast<size_t>(cy + dy) * w + (cx + dx);
-
-                    float pR = rData[idx];
-                    float pG = gData[idx];
-                    float pB = bData[idx];
-
-                    if (pR > 0.95f || pG > 0.95f || pB > 0.95f) {
-                        saturated = true;
-                        break;
-                    }
-
-                    sumR += std::max(0.0f, pR - rShiftF);
-                    sumG += std::max(0.0f, pG - gShiftF);
-                    sumB += std::max(0.0f, pB - bShiftF);
-                }
-                if (saturated) break;
-            }
-
-            if (!saturated && sumR > 1e-4 && sumG > 1e-4 && sumB > 1e-4) {
-                double catG  = std::pow(10.0, -0.4 * bestCat->gMag);
-                double catBP = (bestCat->bpMag != 0.0) ? std::pow(10.0, -0.4 * bestCat->bpMag) : catG;
-                double catRP = (bestCat->rpMag != 0.0) ? std::pow(10.0, -0.4 * bestCat->rpMag) : catG;
-
-                MatchedStar ms;
-                ms.obsR     = sumR;
-                ms.obsG     = sumG;
-                ms.obsB     = sumB;
-                ms.catFluxR = catRP;
-                ms.catFluxG = catG;
-                ms.catFluxB = catBP;
-                matched.push_back(ms);
-            }
+        if (sumR <= 1e-4 || sumG <= 1e-4 || sumB <= 1e-4) {
+            ++rejLowFlux;
+            continue;
         }
+
+        double catG  = std::pow(10.0, -0.4 * cat.gMag);
+        double catBP = (cat.bpMag != 0.0) ? std::pow(10.0, -0.4 * cat.bpMag) : catG;
+        double catRP = (cat.rpMag != 0.0) ? std::pow(10.0, -0.4 * cat.rpMag) : catG;
+
+        MatchedStar ms;
+        ms.obsR     = sumR;
+        ms.obsG     = sumG;
+        ms.obsB     = sumB;
+        ms.catFluxR = catRP;
+        ms.catFluxG = catG;
+        ms.catFluxB = catBP;
+        matched.push_back(ms);
     }
 
+    Logger::info("ColorCalibration",
+                 QString("PCC funnel: %1 img stars, %2 cat stars (FOV r=%3 deg), %4 WCS matches within %5\" (med resid %6\"), "
+                         "%7 usable (rejected: %8 saturated, %9 low-flux, %10 edge/NaN)")
+                     .arg(imgStars.size()).arg(catStars.size()).arg(radiusDeg, 0, 'f', 2)
+                     .arg(xmatches.size()).arg(std::max(1.0, matchRadiusArcsec), 0, 'f', 1).arg(medianResidArcsec, 0, 'f', 2)
+                     .arg(matched.size()).arg(rejSat).arg(rejLowFlux).arg(rejOob));
+
     if (matched.size() < 5) {
-        infoMsg = "Matched only " + std::to_string(matched.size()) + " stars out of "
-                + std::to_string(catStars.size()) + " catalog stars. Requires at least 5.";
+        std::ostringstream oss;
+        oss << "Matched only " << matched.size() << " usable stars (requires >= 5). "
+            << "[Detected " << imgStars.size() << " image stars, fetched " << catStars.size()
+            << " catalog stars in r=" << std::fixed << std::setprecision(2) << radiusDeg << " deg, "
+            << xmatches.size() << " within " << std::setprecision(1) << std::max(1.0, matchRadiusArcsec) << "\"";
+        if (rejSat > 0 || rejLowFlux > 0 || rejOob > 0) {
+            oss << "; rejected " << rejSat << " saturated, " << rejLowFlux << " low-flux, " << rejOob << " edge/NaN";
+        }
+        oss << "]";
+        infoMsg = oss.str();
         return false;
     }
 
@@ -1018,7 +1462,16 @@ bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
                                                             std::string& infoMsg,
                                                             const SpccParameters& params,
                                                             std::vector<PCCStarMatch>* starMatches,
-                                                            SpccDiagnostics* diagnostics) {
+                                                            SpccDiagnostics* diagnostics,
+                                                            const std::atomic<bool>* cancelFlag,
+                                                            StatusCallback statusCb) {
+    auto reportStatus = [&](const std::string& msg) {
+        if (statusCb) statusCb(msg);
+    };
+    auto isCancelled = [&]() -> bool {
+        return cancelFlag && cancelFlag->load(std::memory_order_relaxed);
+    };
+
     if (!src) {
         infoMsg = "Invalid RGB image.";
         return false;
@@ -1030,55 +1483,38 @@ bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
         return false;
     }
 
+    if (isCancelled()) { infoMsg = "Cancelled."; return false; }
+    reportStatus("Estimating sky background...");
     computeBackgroundOffsets(src, rShift, gShift, bShift);
 
     int w = src->width();
     int h = src->height();
-    auto lum = std::make_shared<GrayscaleImage>(w, h);
     const float* rData = src->r()->buffer()->data();
     const float* gData = src->g()->buffer()->data();
     const float* bData = src->b()->buffer()->data();
-    float* lumData = lum->buffer()->data();
 
-    size_t numPixels = static_cast<size_t>(w) * h;
-    #pragma omp parallel for schedule(static)
-    for (size_t i = 0; i < numPixels; ++i) {
-        lumData[i] = 0.2126f * rData[i] + 0.7152f * gData[i] + 0.0722f * bData[i];
-    }
-
-    GrayscaleImagePtr lumProc = lum;
-    double scaleFactor = 1.0;
-    if (w > 2000 || h > 2000) {
-        scaleFactor = 2.0;
-        lumProc = downsample2x(lum);
-    }
-
-    std::vector<Star> imgStars = StarFinder::findStars(lumProc, params.maxImgStars, 5.0, "adaptive", 8, 1.5, 0.85, params.maxImgStars / 2);
+    if (isCancelled()) { infoMsg = "Cancelled."; return false; }
+    reportStatus("Detecting image stars...");
+    std::vector<Star> imgStars = detectImageStarsForCalibration(src, params.maxImgStars, 5.0);
     if (imgStars.empty()) {
         infoMsg = "No stars detected in target image.";
         return false;
     }
 
-    if (scaleFactor > 1.0) {
-        for (auto& st : imgStars) {
-            st.x = st.x * scaleFactor + 0.5;
-            st.y = st.y * scaleFactor + 0.5;
-            st.fwhm *= scaleFactor;
-        }
-    }
-
     double centerRa = meta.wcsRaCenter, centerDec = meta.wcsDecCenter;
     pixelToSky(w / 2.0, h / 2.0, meta, w, h, centerRa, centerDec);
+    double radiusDeg = computeFovRadiusDeg(meta, w, h, centerRa, centerDec);
 
-    double radiusDeg = (std::max(w, h) * (meta.wcsPixelScale > 0 ? meta.wcsPixelScale : 1.0)) / 3600.0 * 0.7;
-    if (radiusDeg < 0.1) radiusDeg = 0.5;
-
+    if (isCancelled()) { infoMsg = "Cancelled."; return false; }
     std::vector<CatalogStar> catStars = fetchCatalogStars(
         centerRa, centerDec, radiusDeg, params.catalog, "", infoMsg,
-        params.maxCatalogStars, params.minMag, params.maxMag);
+        params.maxCatalogStars, params.minMag, params.maxMag, cancelFlag, statusCb);
     if (catStars.empty()) {
         return false;
     }
+
+    if (isCancelled()) { infoMsg = "Cancelled."; return false; }
+    reportStatus("Loading equipment spectral response curves...");
 
     // ── Resolve equipment spectral response curves from Siril SPCC database ──
     SirilSpccDatabase db = SirilSpccDatabase::load(params.spccDbFolder);
@@ -1250,6 +1686,14 @@ bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
     double whiteNormB = whiteIntB / whiteIntG;
 
     // ── Cross-match image stars with catalog stars & integrate stellar SEDs ──
+    if (isCancelled()) { infoMsg = "Cancelled."; return false; }
+    reportStatus("Cross-matching " + std::to_string(imgStars.size()) + " image stars with "
+                 + std::to_string(catStars.size()) + " catalog stars...");
+
+    double medianResidArcsec = 0.0;
+    std::vector<StarCrossMatch> xmatches = crossMatchStars(
+        imgStars, catStars, meta, w, h, params.matchRadiusArcsec, medianResidArcsec);
+
     struct SpccEntry {
         double obsRG    = 0.0; // Observed R/G flux ratio
         double obsBG    = 0.0; // Observed B/G flux ratio
@@ -1261,78 +1705,47 @@ bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
     };
 
     std::vector<SpccEntry> entries;
+    entries.reserve(xmatches.size());
     float rShiftF = static_cast<float>(rShift);
     float gShiftF = static_cast<float>(gShift);
     float bShiftF = static_cast<float>(bShift);
 
-    double matchRadiusDeg = std::max(45.0, params.matchRadiusArcsec) / 3600.0;
     bool anyXpUsed = false;
+    size_t rejOob = 0, rejSat = 0, rejLowFlux = 0, rejSyn = 0;
 
-    for (const auto& st : imgStars) {
-        double starRa = 0.0, starDec = 0.0;
-        if (!pixelToSky(st.x, st.y, meta, w, h, starRa, starDec)) continue;
-
-        double minDist = matchRadiusDeg;
-        const CatalogStar* bestCat = nullptr;
-
-        for (const auto& cat : catStars) {
-            double dRa = (cat.ra - starRa) * std::cos(starDec * 3.141592653589793 / 180.0);
-            double dDec = cat.dec - starDec;
-            double dist = std::sqrt(dRa * dRa + dDec * dDec);
-            if (dist < minDist) {
-                minDist = dist;
-                bestCat = &cat;
-            }
-        }
-
-        if (!bestCat) continue;
-
-        int cx = static_cast<int>(std::round(st.x));
-        int cy = static_cast<int>(std::round(st.y));
-        int rad = std::max(2, static_cast<int>(std::ceil(st.fwhm * 1.5)));
-        if (cx - rad < 0 || cx + rad >= w || cy - rad < 0 || cy + rad >= h) continue;
+    for (const auto& xm : xmatches) {
+        const Star& st = imgStars[xm.imgIdx];
+        const CatalogStar& cat = catStars[xm.catIdx];
 
         double sumR = 0.0, sumG = 0.0, sumB = 0.0;
-        bool saturated = false;
-
-        for (int dy = -rad; dy <= rad; ++dy) {
-            for (int dx = -rad; dx <= rad; ++dx) {
-                if (dx * dx + dy * dy > rad * rad) continue;
-                size_t idx = static_cast<size_t>(cy + dy) * w + (cx + dx);
-
-                float pR = rData[idx];
-                float pG = gData[idx];
-                float pB = bData[idx];
-
-                if (pR > 0.95f || pG > 0.95f || pB > 0.95f) {
-                    saturated = true;
-                    break;
-                }
-
-                sumR += std::max(0.0f, pR - rShiftF);
-                sumG += std::max(0.0f, pG - gShiftF);
-                sumB += std::max(0.0f, pB - bShiftF);
-            }
-            if (saturated) break;
+        bool oob = false, sat = false;
+        if (!measureStarAperture(rData, gData, bData, w, h, st, rShiftF, gShiftF, bShiftF,
+                                 sumR, sumG, sumB, oob, sat)) {
+            if (oob) ++rejOob;
+            else if (sat) ++rejSat;
+            continue;
         }
 
-        if (saturated || sumG < 1e-5 || sumR < 1e-5 || sumB < 1e-5) continue;
+        if (sumG < 1e-5 || sumR < 1e-5 || sumB < 1e-5) {
+            ++rejLowFlux;
+            continue;
+        }
 
         // Photon-flux trapezoidal integration across full 336-1020 nm Gaia XP grid
         double synIntR = 0.0, synIntG = 0.0, synIntB = 0.0;
-        if (bestCat->hasXpSpectrum()) {
+        if (cat.hasXpSpectrum()) {
             anyXpUsed = true;
             for (int k = 0; k < N_GRID; ++k) {
                 double trapW = (k == 0 || k == N_GRID - 1) ? 0.5 : 1.0;
                 double lam = gridLambda[k];
-                double sSed = std::max(0.0, static_cast<double>(bestCat->xpSpectrum[static_cast<size_t>(k)]));
+                double sSed = std::max(0.0, static_cast<double>(cat.xpSpectrum[static_cast<size_t>(k)]));
                 double photonFlux = trapW * lam * sSed;
                 synIntR += photonFlux * respR[k];
                 synIntG += photonFlux * respG[k];
                 synIntB += photonFlux * respB[k];
             }
         } else {
-            double colorIdx = bestCat->bpMag - bestCat->rpMag;
+            double colorIdx = cat.bpMag - cat.rpMag;
             double teff = std::clamp(4600.0 / (0.92 * colorIdx + 1.70) + 3000.0, 2500.0, 30000.0);
             for (int k = 0; k < N_GRID; ++k) {
                 double trapW = (k == 0 || k == N_GRID - 1) ? 0.5 : 1.0;
@@ -1344,7 +1757,10 @@ bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
             }
         }
 
-        if (synIntG <= 1e-35 || synIntR <= 1e-35 || synIntB <= 1e-35) continue;
+        if (synIntG <= 1e-35 || synIntR <= 1e-35 || synIntB <= 1e-35) {
+            ++rejSyn;
+            continue;
+        }
 
         SpccEntry e;
         e.obsRG    = sumR / sumG;
@@ -1352,13 +1768,31 @@ bool ColorCalibrationAlgorithm::computeSpectralCalibration(RGBImagePtr src,
         e.targetRG = (synIntR / synIntG) / whiteNormR;
         e.targetBG = (synIntB / synIntG) / whiteNormB;
         e.weight   = sumG;
-        e.catGMag  = bestCat->gMag;
+        e.catGMag  = cat.gMag;
         e.active   = true;
         entries.push_back(e);
     }
 
+    Logger::info("ColorCalibration",
+                 QString("SPCC funnel: %1 img stars, %2 cat stars (FOV r=%3 deg), %4 WCS matches within %5\" (med resid %6\"), "
+                         "%7 usable (rejected: %8 saturated, %9 low-flux, %10 edge/NaN, %11 zero-SED)")
+                     .arg(imgStars.size()).arg(catStars.size()).arg(radiusDeg, 0, 'f', 2)
+                     .arg(xmatches.size()).arg(std::max(1.0, params.matchRadiusArcsec), 0, 'f', 1).arg(medianResidArcsec, 0, 'f', 2)
+                     .arg(entries.size()).arg(rejSat).arg(rejLowFlux).arg(rejOob).arg(rejSyn));
+
     if (entries.size() < 3) {
-        infoMsg = "Insufficient matching unsaturated stars found for Spectral calibration (" + std::to_string(entries.size()) + " matched).";
+        std::ostringstream oss;
+        oss << "Insufficient matching unsaturated stars found for Spectral calibration (" << entries.size()
+            << " matched, requires >= 3). [Detected " << imgStars.size() << " image stars, fetched "
+            << catStars.size() << " catalog stars in r=" << std::fixed << std::setprecision(2) << radiusDeg
+            << " deg, " << xmatches.size() << " within " << std::setprecision(1)
+            << std::max(1.0, params.matchRadiusArcsec) << "\"";
+        if (rejSat > 0 || rejLowFlux > 0 || rejOob > 0 || rejSyn > 0) {
+            oss << "; rejected " << rejSat << " saturated, " << rejLowFlux << " low-flux, "
+                << rejOob << " edge/NaN, " << rejSyn << " zero-SED";
+        }
+        oss << "]";
+        infoMsg = oss.str();
         return false;
     }
 
@@ -1555,7 +1989,16 @@ void ColorCalibrationAlgorithm::execute(WorkspaceRegistry& workspace,
     double rScale = 1.0, gScale = 1.0, bScale = 1.0;
     double targetBg = getBool("preserve_bg", true) ? -1.0 : 0.0; // sentinel; handled below
 
-    if (mode == "automatic") {
+    // When ColorCalibrationDialog has already solved shifts/scales in Calculate,
+    // it passes use_cached_solution=true so Apply applies immediately without re-querying catalogs.
+    if (getBool("use_cached_solution", false)) {
+        rShift = getDouble("r_shift", 0.0);
+        gShift = getDouble("g_shift", 0.0);
+        bShift = getDouble("b_shift", 0.0);
+        rScale = getDouble("r_scale", 1.0);
+        gScale = getDouble("g_scale", 1.0);
+        bScale = getDouble("b_scale", 1.0);
+    } else if (mode == "automatic") {
         double minSnr = getDouble("min_snr", 5.0);
         int maxStars  = getInt("max_stars", 500);
         if (!computeAutomaticCalibration(src, rShift, gShift, bShift, rScale, gScale, bScale, "median", "star_average", minSnr, maxStars)) {

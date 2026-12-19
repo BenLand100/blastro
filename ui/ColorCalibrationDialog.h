@@ -32,6 +32,8 @@
 #include <QTimer>
 #include <QPointer>
 #include <QMdiSubWindow>
+#include <atomic>
+#include <thread>
 
 namespace blastro {
 
@@ -58,6 +60,9 @@ public:
     // and triggers Apply if valid. Returns true if Apply was emitted.
     bool runAutomatedCalibration(const QString& mode);
 
+signals:
+    void calculationFinished(bool ok);
+
 protected:
     void closeEvent(QCloseEvent* event) override;
 
@@ -81,6 +86,9 @@ private:
     void updateWcsStatus();
     void updateApplyButtonState();
     void updateCalculateButtonStates();
+    void setCalculationBusy(bool busy, int modeIdx = -1);
+    void cancelRunningCalculation();
+    void joinCalcThread();
     void showPccResultsWindow();
     ImageVariant applyPreview(const ImageVariant& baseImg);
 
@@ -210,6 +218,12 @@ private:
 
     QPointer<QMdiSubWindow> m_currentTrackedSub;
     bool m_ignoreUiUpdates = false;
+
+    // Background calculation worker state
+    std::thread m_calcThread;
+    std::atomic<bool> m_calcRunning{false};
+    std::atomic<bool> m_calcCancel{false};
+    int m_calcActiveMode = -1;
 };
 
 } // namespace blastro

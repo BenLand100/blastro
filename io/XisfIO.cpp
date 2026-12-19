@@ -936,6 +936,24 @@ static QByteArray buildXisfXmlHeader(int width,
         }
     };
 
+    auto hasValidDouble = [&](const std::string& key) -> bool {
+        auto it = metadata.fitsKeywords.find(key);
+        if (it == metadata.fitsKeywords.end()) return false;
+        try {
+            double v = std::stod(it->second);
+            return std::isfinite(v);
+        } catch (...) {
+            return false;
+        }
+    };
+
+    const bool hasExactCD = hasValidDouble("CD1_1") && hasValidDouble("CD1_2") &&
+                            hasValidDouble("CD2_1") && hasValidDouble("CD2_2");
+    const bool hasPcCdelt = hasValidDouble("CDELT1") && hasValidDouble("CDELT2") &&
+                            (hasValidDouble("PC1_1") || hasValidDouble("PC1_2") ||
+                             hasValidDouble("PC2_1") || hasValidDouble("PC2_2"));
+    const bool hasExactWcsMatrix = hasExactCD || hasPcCdelt;
+
     for (const auto& pair : metadata.fitsKeywords) {
         const std::string& name = pair.first;
         const std::string& val = pair.second;
@@ -946,8 +964,8 @@ static QByteArray buildXisfXmlHeader(int width,
         }
         if (name == "EXPTIME" || name == "GAIN" || name == "FILTER" || name == "FILTNAM" ||
             (metadata.wcsSolved && (name == "CRVAL1" || name == "CRVAL2")) ||
-            name == "CD1_1" || name == "CD1_2" || name == "CD2_1" || name == "CD2_2" ||
-            name == "CDELT1" || name == "CDELT2" || name == "CROTA2" || name == "WCS_SLVD") {
+            (!hasExactCD && (name == "CD1_1" || name == "CD1_2" || name == "CD2_1" || name == "CD2_2")) ||
+            name == "WCS_SLVD") {
             continue;
         }
         QString formattedVal;
@@ -973,17 +991,19 @@ static QByteArray buildXisfXmlHeader(int width,
         writeFitsKw("CRVAL1", QString::number(metadata.wcsRaCenter, 'g', 12), "RA at reference pixel");
         writeFitsKw("CRVAL2", QString::number(metadata.wcsDecCenter, 'g', 12), "DEC at reference pixel");
 
-        double scaleDeg = metadata.wcsPixelScale / 3600.0;
-        double rotRad = metadata.wcsRotation * PI / 180.0;
-        double cd11 = scaleDeg * std::cos(rotRad);
-        double cd12 = scaleDeg * std::sin(rotRad);
-        double cd21 = -scaleDeg * std::sin(rotRad);
-        double cd22 = scaleDeg * std::cos(rotRad);
+        if (!hasExactWcsMatrix) {
+            double scaleDeg = metadata.wcsPixelScale / 3600.0;
+            double rotRad = metadata.wcsRotation * PI / 180.0;
+            double cd11 = -scaleDeg * std::cos(rotRad);
+            double cd12 =  scaleDeg * std::sin(rotRad);
+            double cd21 =  scaleDeg * std::sin(rotRad);
+            double cd22 =  scaleDeg * std::cos(rotRad);
 
-        writeFitsKw("CD1_1", QString::number(cd11, 'g', 12), "WCS CD matrix 1_1");
-        writeFitsKw("CD1_2", QString::number(cd12, 'g', 12), "WCS CD matrix 1_2");
-        writeFitsKw("CD2_1", QString::number(cd21, 'g', 12), "WCS CD matrix 2_1");
-        writeFitsKw("CD2_2", QString::number(cd22, 'g', 12), "WCS CD matrix 2_2");
+            writeFitsKw("CD1_1", QString::number(cd11, 'g', 12), "WCS CD matrix 1_1");
+            writeFitsKw("CD1_2", QString::number(cd12, 'g', 12), "WCS CD matrix 1_2");
+            writeFitsKw("CD2_1", QString::number(cd21, 'g', 12), "WCS CD matrix 2_1");
+            writeFitsKw("CD2_2", QString::number(cd22, 'g', 12), "WCS CD matrix 2_2");
+        }
     }
 
     xml.writeEndElement(); // </Image>

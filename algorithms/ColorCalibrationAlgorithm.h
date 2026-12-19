@@ -23,6 +23,8 @@
 #include "core/GrayscaleImage.h"
 #include "core/Star.h"
 #include "core/ImageMetadata.h"
+#include <atomic>
+#include <functional>
 #include <string>
 #include <vector>
 #include <map>
@@ -90,6 +92,8 @@ struct SpccDiagnostics {
 
 class ColorCalibrationAlgorithm : public Algorithm {
 public:
+    using StatusCallback = std::function<void(const std::string&)>;
+
     ColorCalibrationAlgorithm() = default;
     ~ColorCalibrationAlgorithm() override = default;
 
@@ -112,7 +116,9 @@ public:
                                             const std::string& bgMethod = "median",
                                             const std::string& wbMethod = "star_average",
                                             double minSnr = 5.0,
-                                            int maxStars = 500);
+                                            int maxStars = 500,
+                                            const std::atomic<bool>* cancelFlag = nullptr,
+                                            StatusCallback statusCb = nullptr);
 
     // Compute photometric calibration (WCS + catalog cross-matching)
     // Optionally fills starMatches with per-star diagnostic data for scatter plots
@@ -127,7 +133,9 @@ public:
                                                int maxImgStars = 500,
                                                double minMag = 8.0,
                                                double maxMag = 16.0,
-                                               std::vector<PCCStarMatch>* starMatches = nullptr);
+                                               std::vector<PCCStarMatch>* starMatches = nullptr,
+                                               const std::atomic<bool>* cancelFlag = nullptr,
+                                               StatusCallback statusCb = nullptr);
 
     // Compute spectrophotometric color calibration (SPCC) using Siril equipment DB + Gaia DR3 XP spectra
     static bool computeSpectralCalibration(RGBImagePtr src,
@@ -136,7 +144,9 @@ public:
                                             std::string& infoMsg,
                                             const SpccParameters& params,
                                             std::vector<PCCStarMatch>* starMatches = nullptr,
-                                            SpccDiagnostics* diagnostics = nullptr);
+                                            SpccDiagnostics* diagnostics = nullptr,
+                                            const std::atomic<bool>* cancelFlag = nullptr,
+                                            StatusCallback statusCb = nullptr);
 
     // Convenience overload preserving legacy parameter signature
     static bool computeSpectralCalibration(RGBImagePtr src,
@@ -166,7 +176,9 @@ public:
     static std::vector<CatalogStar> fetchCatalogStars(double raCenter, double decCenter, double radiusDeg,
                                                       const std::string& catalog, const std::string& catalogPath,
                                                       std::string& infoMsg, int maxStars = 500,
-                                                      double minMag = 8.0, double maxMag = 16.0);
+                                                      double minMag = 8.0, double maxMag = 16.0,
+                                                      const std::atomic<bool>* cancelFlag = nullptr,
+                                                      StatusCallback statusCb = nullptr);
 };
 
 } // namespace blastro

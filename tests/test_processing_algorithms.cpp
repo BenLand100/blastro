@@ -674,18 +674,88 @@ void testColorCalibration() {
     assert(std::abs(gShift - 0.15) < 1e-3);
     assert(std::abs(bShift - 0.20) < 1e-3);
 
-    // 3. Test WCS Pixel to Sky transformation
-    ImageMetadata meta;
-    meta.wcsSolved = true;
-    meta.wcsRaCenter = 180.0;
-    meta.wcsDecCenter = 45.0;
-    meta.wcsPixelScale = 1.0;
+    // 3. Test WCS Pixel to Sky transformation (CD, PC+CDELT, SIP, RA wraparound)
+    {
+        ImageMetadata meta;
+        meta.wcsSolved = true;
+        meta.wcsRaCenter = 180.0;
+        meta.wcsDecCenter = 45.0;
+        meta.wcsPixelScale = 1.0;
 
-    double ra = 0.0, dec = 0.0;
-    bool wcsOk = ColorCalibrationAlgorithm::pixelToSky(50.0, 50.0, meta, w, h, ra, dec);
-    assert(wcsOk == true);
-    assert(std::abs(ra - 180.0) < 1.0);
-    assert(std::abs(dec - 45.0) < 1.0);
+        double ra = 0.0, dec = 0.0;
+        bool wcsOk = ColorCalibrationAlgorithm::pixelToSky(50.0, 50.0, meta, w, h, ra, dec);
+        assert(wcsOk == true);
+        assert(std::abs(ra - 180.0) < 1.0);
+        assert(std::abs(dec - 45.0) < 1.0);
+
+        // 3a. Exact CD matrix + 1-based CRPIX
+        ImageMetadata cdMeta;
+        cdMeta.wcsSolved = true;
+        cdMeta.wcsRaCenter = 0.01;
+        cdMeta.wcsDecCenter = 10.0;
+        cdMeta.fitsKeywords["CRVAL1"] = "0.01";
+        cdMeta.fitsKeywords["CRVAL2"] = "10.0";
+        cdMeta.fitsKeywords["CRPIX1"] = "51.0"; // 1-based -> 0-based x=50.0
+        cdMeta.fitsKeywords["CRPIX2"] = "51.0"; // 1-based -> 0-based y=50.0
+        cdMeta.fitsKeywords["CD1_1"]  = "-0.001"; // -3.6"/px
+        cdMeta.fitsKeywords["CD1_2"]  = "0.0";
+        cdMeta.fitsKeywords["CD2_1"]  = "0.0";
+        cdMeta.fitsKeywords["CD2_2"]  = "0.001";
+
+        assert(ColorCalibrationAlgorithm::pixelToSky(50.0, 50.0, cdMeta, w, h, ra, dec));
+        assert(std::abs(ra - 0.01) < 1e-9);
+        assert(std::abs(dec - 10.0) < 1e-9);
+
+        // Moving +20 px in X shifts RA by -0.02/cos(10°) -> wraps cleanly below 0° into 359.98..°
+        assert(ColorCalibrationAlgorithm::pixelToSky(70.0, 50.0, cdMeta, w, h, ra, dec));
+        assert(ra > 359.9 && ra < 360.0);
+        assert(std::abs(dec - 10.0) < 1e-3);
+
+        // 3b. PC + CDELT (FITS standard WCS without CD keywords)
+        ImageMetadata pcMeta;
+        pcMeta.wcsSolved = true;
+        pcMeta.wcsRaCenter = 120.0;
+        pcMeta.wcsDecCenter = 30.0;
+        pcMeta.fitsKeywords["CRVAL1"] = "120.0";
+        pcMeta.fitsKeywords["CRVAL2"] = "30.0";
+        pcMeta.fitsKeywords["CRPIX1"] = "51.0";
+        pcMeta.fitsKeywords["CRPIX2"] = "51.0";
+        pcMeta.fitsKeywords["CDELT1"] = "-0.001";
+        pcMeta.fitsKeywords["CDELT2"] = "0.001";
+        pcMeta.fitsKeywords["PC1_1"]  = "1.0";
+        pcMeta.fitsKeywords["PC1_2"]  = "0.0";
+        pcMeta.fitsKeywords["PC2_1"]  = "0.0";
+        pcMeta.fitsKeywords["PC2_2"]  = "1.0";
+        assert(ColorCalibrationAlgorithm::pixelToSky(50.0, 60.0, pcMeta, w, h, ra, dec));
+        assert(std::abs(dec - 30.01) < 1e-5);
+        assert(std::abs(ra - 120.0) < 1e-5);
+
+        // 3c. SIP forward distortion (A_ORDER=2, A_2_0=0.001 -> at u=10, du=+0.1 px)
+        ImageMetadata sipMeta = cdMeta;
+        sipMeta.fitsKeywords["A_ORDER"] = "2";
+        sipMeta.fitsKeywords["A_2_0"]   = "0.001";
+        double raNoSip = 0.0, decNoSip = 0.0;
+        double raSip = 0.0, decSip = 0.0;
+        assert(ColorCalibrationAlgorithm::pixelToSky(60.0, 50.0, cdMeta, w, h, raNoSip, decNoSip));
+        assert(ColorCalibrationAlgorithm::pixelToSky(60.0, 50.0, sipMeta, w, h, raSip, decSip));
+        double dRaSip = raSip - raNoSip;
+        if (dRaSip > 180.0) dRaSip -= 360.0;
+        if (dRaSip < -180.0) dRaSip += 360.0;
+        // u=10 -> f(u,v)=+0.1 px -> xi changes by -0.0001 deg -> dRa ≈ -0.0001 / cos(10°)
+        double expectedDRa = -0.0001 / std::cos(10.0 * 3.14159265358979323846 / 180.0);
+        assert(std::abs(dRaSip - expectedDRa) < 1e-6);
+
+        // 3d. Immediate cancellation in computePhotometricCalibration
+        std::atomic<bool> cancelFlag{true};
+        std::string cancelMsg;
+        rgb->setMetadata(cdMeta);
+        double cRs = 0, cGs = 0, cBs = 0, cRg = 1, cGg = 1, cBg = 1;
+        bool cancelOk = ColorCalibrationAlgorithm::computePhotometricCalibration(
+            rgb, cRs, cGs, cBs, cRg, cGg, cBg, cancelMsg, "gaia_dr3", "", 5.0, 100, 100, 8.0, 16.0,
+            nullptr, &cancelFlag);
+        assert(!cancelOk);
+        assert(cancelMsg.find("Cancel") != std::string::npos);
+    }
 
     // 4. Test execution via WorkspaceRegistry
     WorkspaceRegistry workspace;
