@@ -28,6 +28,7 @@ class StarFinder {
 public:
     // Finds stars in a grayscale image.
     // Methods: "centroid" (fast centroid), "gaussian" (global threshold + Gaussian fit), "adaptive" (local block-based max search + hybrid fit)
+    // If outTotalDetected is non-null, writes the total number of valid detected stars (before the maxRefinedStars cap in adaptive mode).
     static std::vector<Star> findStars(GrayscaleImagePtr img,
                                        int maxStars = 10000,
                                        double snrMin = 5.0,
@@ -35,7 +36,8 @@ public:
                                        int patchRadius = 10,
                                        double minFwhm = 2.0,
                                        double maxEccentricity = 0.85,
-                                       int maxRefinedStars = 250);
+                                       int maxRefinedStars = 250,
+                                       int* outTotalDetected = nullptr);
 };
 
 } // namespace blastro

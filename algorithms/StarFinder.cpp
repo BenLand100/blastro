@@ -86,7 +86,8 @@ std::vector<Star> StarFinder::findStars(GrayscaleImagePtr img,
                                        int patchRadius,
                                        double minFwhm,
                                        double maxEccentricity,
-                                       int maxRefinedStars) {
+                                       int maxRefinedStars,
+                                       int* outTotalDetected) {
     if (!img) {
         throw std::runtime_error("StarFinder input image is null");
     }
@@ -447,22 +448,50 @@ std::vector<Star> StarFinder::findStars(GrayscaleImagePtr img,
                     finalY += sumY / sumWeights;
                     star_lvl = patchMax - bkg_lvl;
 
-                    // Rough FWHM estimation based on variance
+                    // Rough FWHM estimation based on variance, plus 2nd-order central moments
+                    // (thresholded above background noise) for analytic eccentricity filtering.
                     double sumVar = 0.0;
                     double meanDx = sumX / sumWeights;
                     double meanDy = sumY / sumWeights;
+                    double mThresh = bkg_lvl + 1.5 * localNoise;
+                    double sumMomentW = 0.0;
+                    double mxx = 0.0;
+                    double myy = 0.0;
+                    double mxy = 0.0;
                     for (int i = 0; i < patchDim * patchDim; ++i) {
                         double wVal = std::max(0.0, patchValues[i] - bkg_lvl);
                         double dx = pxGrid[i] - meanDx;
                         double dy = pyGrid[i] - meanDy;
                         sumVar += (dx * dx + dy * dy) * wVal;
+
+                        double mw = patchValues[i] - mThresh;
+                        if (mw > 0.0) {
+                            sumMomentW += mw;
+                            mxx += dx * dx * mw;
+                            myy += dy * dy * mw;
+                            mxy += dx * dy * mw;
+                        }
                     }
                     double variance = sumVar / sumWeights;
                     fwhm = std::sqrt(8.0 * std::log(2.0) * (variance / 2.0));
                     eccentricity = 0.0;
-                    
+                    if (sumMomentW > 1e-5) {
+                        mxx /= sumMomentW;
+                        myy /= sumMomentW;
+                        mxy /= sumMomentW;
+                        double trace = mxx + myy;
+                        double diff = mxx - myy;
+                        double disc = std::sqrt(diff * diff + 4.0 * mxy * mxy);
+                        double lambdaMax = std::max(0.0, 0.5 * (trace + disc));
+                        double lambdaMin = std::max(0.0, 0.5 * (trace - disc));
+                        if (lambdaMax > 1e-10) {
+                            eccentricity = std::sqrt(std::max(0.0, 1.0 - (lambdaMin / lambdaMax)));
+                        }
+                    }
+
                     double dist = std::sqrt(sumX * sumX + sumY * sumY) / sumWeights;
-                    if (dist < 3.0 && fwhm > minFwhm && star_lvl > 0.0 && ((star_lvl / localNoise) > snrMin)) {
+                    if (dist < 3.0 && fwhm > minFwhm && fwhm <= 20.0 && eccentricity < maxEccentricity &&
+                        star_lvl > 0.0 && ((star_lvl / localNoise) > snrMin)) {
                         fitSuccess = true;
                     }
                 }
@@ -576,6 +605,8 @@ std::vector<Star> StarFinder::findStars(GrayscaleImagePtr img,
             }
         }
     }
+
+    int totalDetected = static_cast<int>(detectedStars.size());
 
     // Adaptive Refinement Phase: Run high-precision Nelder-Mead on unsaturated bright stars first,
     // refining in batches until we collect up to maxRefinedStars valid stars.
@@ -745,15 +776,30 @@ std::vector<Star> StarFinder::findStars(GrayscaleImagePtr img,
                 }
             }
 
-            for (int bi = 0; bi < batchSize && static_cast<int>(refinedStars.size()) < maxRefinedStars; ++bi) {
+            int bi = 0;
+            for (; bi < batchSize && static_cast<int>(refinedStars.size()) < maxRefinedStars; ++bi) {
                 if (batchValid[bi]) {
                     refinedStars.push_back(detectedStars[offset + bi]);
                 }
             }
-            offset += batchSize;
+            offset += bi;
+        }
+
+        if (static_cast<int>(refinedStars.size()) >= maxRefinedStars) {
+            // We hit the refinement cap early: count all refined stars plus the remaining
+            // unrefined Phase 1 candidates that passed moment/SNR/FWHM/eccentricity checks.
+            totalDetected = static_cast<int>(refinedStars.size()) + std::max(0, totalCandidates - offset);
+        } else {
+            // Refinement exhausted all candidates (or hit maxCandidatesToTry without filling
+            // maxRefinedStars); report the exact validated refined count.
+            totalDetected = static_cast<int>(refinedStars.size());
         }
 
         detectedStars = std::move(refinedStars);
+    }
+
+    if (outTotalDetected) {
+        *outTotalDetected = totalDetected;
     }
 
     return detectedStars;

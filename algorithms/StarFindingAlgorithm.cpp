@@ -117,7 +117,8 @@ void StarFindingAlgorithm::execute(WorkspaceRegistry& workspace,
                 continue;
             }
 
-            std::vector<Star> detectedStars = StarFinder::findStars(channel, maxStars, snrMin, detectionMethod, 10, minFwhm, maxEccentricity, maxRefinedStars);
+            int totalDetected = 0;
+            std::vector<Star> detectedStars = StarFinder::findStars(channel, maxStars, snrMin, detectionMethod, 10, minFwhm, maxEccentricity, maxRefinedStars, &totalDetected);
 
             // Compute statistics
             double sumFwhm = 0.0;
@@ -147,7 +148,7 @@ void StarFindingAlgorithm::execute(WorkspaceRegistry& workspace,
             }
 
             FrameMetadata meta = batch->frameMetadata(i);
-            meta.starCount = detectedStars.size();
+            meta.starCount = totalDetected;
             meta.fwhm = avgFwhm;
             meta.snr = avgSnr;
             meta.skyBackground = bgMed;
@@ -159,7 +160,8 @@ void StarFindingAlgorithm::execute(WorkspaceRegistry& workspace,
             meta.stars = detectedStars;
             batch->setFrameMetadata(i, meta);
 
-            Logger::info("StarFinding", QString("Detected %1 stars (avg FWHM=%2, avg SNR=%3, skyBg=%4) in frame %5/%6 (%7) in %8 ms")
+            Logger::info("StarFinding", QString("Detected %1 stars (%2 refined, avg FWHM=%3, avg SNR=%4, skyBg=%5) in frame %6/%7 (%8) in %9 ms")
+                         .arg(totalDetected)
                          .arg(detectedStars.size())
                          .arg(avgFwhm, 0, 'f', 2)
                          .arg(avgSnr, 0, 'f', 2)

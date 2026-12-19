@@ -151,15 +151,63 @@ void testGaussianStarFitting() {
             }
         }
 
-        // Request maxRefinedStars = 6; unsaturated stars must be selected and refined first
-        std::vector<Star> refined = StarFinder::findStars(field, 100, 4.0, "adaptive", 10, 1.5, 0.9, 6);
+        // Request maxRefinedStars = 6; unsaturated stars must be selected and refined first,
+        // while outTotalDetected reports the full pre-cap star count (8 + 6 = 14).
+        int totalDetected = 0;
+        std::vector<Star> refined = StarFinder::findStars(field, 100, 4.0, "adaptive", 10, 1.5, 0.9, 6, &totalDetected);
         int unsatFound = 0;
         for (const auto& st : refined) {
             if (std::abs(st.y - 160.0) < 2.0) unsatFound++;
         }
         std::cout << "[+] Adaptive Saturated+Unsaturated Field: refined " << refined.size()
-                  << " stars (" << unsatFound << "/6 unsaturated round stars found)" << std::endl;
+                  << " stars (" << unsatFound << "/6 unsaturated round stars found), totalDetected="
+                  << totalDetected << std::endl;
         assert(unsatFound == 6);
+        assert(totalDetected >= 6);
+    }
+
+    // 5. Total star counting beyond maxRefinedStars + 2nd-order moment eccentricity rejection
+    {
+        auto field = std::make_shared<GrayscaleImage>(512, 512);
+        float* fdata = field->buffer()->data();
+        std::mt19937 frng(456);
+        std::normal_distribution<float> fnoise(0.01f, 0.0005f);
+        for (int i = 0; i < 512 * 512; ++i) fdata[i] = fnoise(frng);
+
+        // Place 20 crisp round stars on a 5x4 grid (spacing >= 60 px)
+        for (int row = 0; row < 4; ++row) {
+            for (int col = 0; col < 5; ++col) {
+                double sx = 50.0 + col * 90.0;
+                double sy = 50.0 + row * 80.0;
+                for (int y = std::max(0, static_cast<int>(sy) - 12); y <= std::min(511, static_cast<int>(sy) + 12); ++y) {
+                    for (int x = std::max(0, static_cast<int>(sx) - 12); x <= std::min(511, static_cast<int>(sx) + 12); ++x) {
+                        double dx = x - sx, dy = y - sy;
+                        double v = 0.35 * std::exp(-(dx * dx + dy * dy) / (2.0 * 1.4 * 1.4));
+                        fdata[y * 512 + x] += static_cast<float>(v);
+                    }
+                }
+            }
+        }
+
+        // Place 5 strongly elongated streaks (eccentricity ~ 0.986 > 0.85) along bottom row
+        for (int s = 0; s < 5; ++s) {
+            double sx = 60.0 + s * 95.0;
+            double sy = 420.0;
+            for (int y = std::max(0, static_cast<int>(sy) - 15); y <= std::min(511, static_cast<int>(sy) + 15); ++y) {
+                for (int x = std::max(0, static_cast<int>(sx) - 20); x <= std::min(511, static_cast<int>(sx) + 20); ++x) {
+                    double dx = x - sx, dy = y - sy;
+                    double v = 0.35 * std::exp(-(dx * dx) / (2.0 * 6.0 * 6.0) - (dy * dy) / (2.0 * 1.0 * 1.0));
+                    fdata[y * 512 + x] += static_cast<float>(v);
+                }
+            }
+        }
+
+        int totalDetected = 0;
+        std::vector<Star> refined = StarFinder::findStars(field, 1000, 4.0, "adaptive", 10, 1.5, 0.85, 8, &totalDetected);
+        std::cout << "[+] Adaptive Total Star Count + Eccentricity Filter: refined=" << refined.size()
+                  << ", totalDetected=" << totalDetected << " (expected 8 refined, 20 total)" << std::endl;
+        assert(refined.size() == 8);
+        assert(totalDetected == 20);
     }
 
     std::cout << "[+] Gaussian Star Fitting Test PASSED." << std::endl << std::endl;
