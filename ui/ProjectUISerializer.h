@@ -42,6 +42,7 @@ class ColorCalibrationDialog;
 class SCNRDialog;
 class ChannelOperationsDialog;
 class RangeMaskDialog;
+class FrameAlignmentDialog;
 class LogWindow;
 
 /// Struct holding concrete dialog pointers for UI serialization.
@@ -61,6 +62,7 @@ struct UIDialogSet {
     SCNRDialog*                 scnr        = nullptr;
     ChannelOperationsDialog*    channelOps  = nullptr;
     RangeMaskDialog*            rangeMask   = nullptr;
+    FrameAlignmentDialog*       frameAlign  = nullptr;
     LogWindow*                  logWindow   = nullptr;
 };
 

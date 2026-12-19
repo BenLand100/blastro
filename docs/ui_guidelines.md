@@ -117,6 +117,7 @@ All algorithm dialogs follow these sizing rules:
   - `BatchImageWidget`: Batch frame navigation and inclusion controls embedded in `WorkspaceImageWindow`. The checkbox and Spacebar toggle manual inclusion only, while the red `X` overlay and dropdown `[X]` styling reflect the dynamic logical AND.
   - `HistogramBaseWidget` (`HtWidget`, `GhsWidget`, `CurvesWidget`): Interactive histogram and spline stretch widgets used inside `StretchingDialog`.
   - `RangeMaskDialog` & `RangeHistogramWidget`: Persistent `AlgorithmDialog` for creating range masks with a cached quantity buffer, 256-bin quantity histogram strip (including a hue spectrum bar for `Hue`), and debounced live previews in both **Red Overlay on Image** (`setPreviewMaskOverlay`) and **Grayscale Mask** (`setPreviewImage(..., /*applyMask=*/false)`) modes.
+  - `FrameAlignmentDialog`: Persistent `AlgorithmDialog` (`Postprocessing -> Frame Alignment`) with live Reference/Target dimension & WCS status badges, a Swap button, Auto/WCS/Constellation mode selection, and resampling/fill controls.
   - `ImageView` Mask Overlay & `WorkspaceImageWindow` Mask Badge: `ImageView::drawBackground()` blends live LUT previews against active masks and composites a translucent rubylith red overlay `(220, 40, 40)` over protected pixels (`(1 - w_eff) * 0.45`) when mask visibility is enabled; `WorkspaceImageWindow` displays a clickable mask status pill in its header bar.
   - `PCCResultsWindow`: Transient diagnostic window plotting R/G and B/G photometric regressions and SPCC system spectral response curves.
 

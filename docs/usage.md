@@ -149,6 +149,19 @@ BLastro supports live grayscale masking to protect selected regions of an image 
 
 ---
 
+## 7c. Frame Alignment (Postprocessing)
+
+Open **Postprocessing -> Frame Alignment** to transform any single Grayscale or RGB image into the exact pixel coordinate space, dimensions, and WCS metadata of another reference image for downstream combination (e.g., PixelMath, LRGB/SHO Channel Combine, multi-rig or multi-night composites):
+
+- **Alignment Methods**:
+  - **Auto (Default)**: Automatically uses exact **Image Solution (WCS Reprojection)** when both Reference and Target images carry a plate solution, and falls back to **Constellation Matching** otherwise.
+  - **Image Solution (WCS Reprojection)**: Performs exact per-pixel TAN / TAN-SIP astrometric reprojection across arbitrary focal lengths, sensor dimensions, rotations, flips, and optical distortion.
+  - **Constellation Matching (Stars)**: Detects stars in both images and matches star constellations using `Affine` (supporting scale/focal-length changes and flips) or `Rigid` models.
+- **Resampling & Fill**: Choose `Lanczos-3` (recommended), `Lanczos-4`, `Bicubic`, or `Bilinear` interpolation, and fill out-of-bounds pixels with `Black (0.0)` (ready for PixelMath / channel mixing) or `NaN`.
+- **Metadata**: The aligned output inherits the reference image's astrometric WCS solution (if solved) and records the alignment in `OperationHistory`.
+
+---
+
 ## 8. Preprocessing Wizard (PPW)
 
 Open **Automation -> Preprocessing Wizard** to automate calibration, star detection, registration, background normalization, alignment, and stacking:

@@ -54,6 +54,7 @@ class ColorCalibrationDialog;
 class SCNRDialog;
 class ChannelOperationsDialog;
 class RangeMaskDialog;
+class FrameAlignmentDialog;
 class RcAstroDialog;
 }
 
@@ -188,6 +189,7 @@ private slots:
     void onOpenSCNR();
     void onOpenChannelOperations();
     void onOpenRangeMask();
+    void onOpenFrameAlignment();
     void onOpenPpw();
     void onOpenGhs();
     void onOpenHistory();
@@ -304,6 +306,7 @@ private:
     SCNRDialog*                m_scnrDlg        = nullptr;
     ChannelOperationsDialog*   m_channelOpsDlg  = nullptr;
     RangeMaskDialog*           m_rangeMaskDlg   = nullptr;
+    FrameAlignmentDialog*      m_frameAlignDlg  = nullptr;
     HistoryDialog*             m_historyDlg     = nullptr;
     WorkflowDialog*            m_workflowDlg    = nullptr;
 
@@ -323,6 +326,7 @@ private:
     QMdiSubWindow*             m_scnrSub        = nullptr;
     QMdiSubWindow*             m_channelOpsSub  = nullptr;
     QMdiSubWindow*             m_rangeMaskSub   = nullptr;
+    QMdiSubWindow*             m_frameAlignSub  = nullptr;
     QMdiSubWindow*             m_historySub     = nullptr;
     QMdiSubWindow*             m_workflowSub    = nullptr;
 
@@ -370,6 +374,7 @@ private:
     QAction* m_colorCalibAct;
     QAction* m_scnrAct;
     QAction* m_channelOpsAct;
+    QAction* m_frameAlignAct = nullptr;
     QAction* m_platesolveAct;
     QAction* m_stretchAct;
     QAction* m_setWorkFolderAct = nullptr;

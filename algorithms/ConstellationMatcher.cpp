@@ -108,7 +108,8 @@ AlignmentResult ConstellationMatcher::match(const std::vector<Star>& refStars,
                                              int kNearest,
                                              double matchTolerance,
                                              bool useAffine,
-                                             int maxStars) {
+                                             int maxStars,
+                                             bool allowScaleChange) {
     AlignmentResult result;
     if (refStars.size() < 3 || targetStars.size() < 3) {
         return result;
@@ -444,34 +445,72 @@ AlignmentResult ConstellationMatcher::match(const std::vector<Star>& refStars,
             double tSide = std::hypot(tt.abc[1].x - tt.abc[2].x, tt.abc[1].y - tt.abc[2].y);
             if (tSide < 1e-6) continue;
             double scale = rSide / tSide;
-            if (scale < 0.95 || scale > 1.05) continue;
+            const double minScale = allowScaleChange ? 0.15 : 0.95;
+            const double maxScale = allowScaleChange ? 6.50 : 1.05;
+            if (scale < minScale || scale > maxScale) continue;
 
-            // Compute rigid 2D transform from the 3 triangle vertices
-            double mrx = (rt.abc[0].x + rt.abc[1].x + rt.abc[2].x) / 3.0;
-            double mry = (rt.abc[0].y + rt.abc[1].y + rt.abc[2].y) / 3.0;
-            double mtx = (tt.abc[0].x + tt.abc[1].x + tt.abc[2].x) / 3.0;
-            double mty = (tt.abc[0].y + tt.abc[1].y + tt.abc[2].y) / 3.0;
+            std::array<double, 6> hypTrans = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
 
-            double Sxx = 0, Sxy = 0, Syx = 0, Syy = 0;
-            for (int c = 0; c < 3; ++c) {
-                double rx = rt.abc[c].x - mrx, ry = rt.abc[c].y - mry;
-                double tx = tt.abc[c].x - mtx, ty = tt.abc[c].y - mty;
-                Sxx += tx * rx; Sxy += tx * ry; Syx += ty * rx; Syy += ty * ry;
+            if (allowScaleChange && useAffine) {
+                // Solve exact 2D affine transform mapping the 3 triangle vertices tt.abc -> rt.abc
+                // (handles arbitrary rotation, scale change, and mirror flips).
+                const double x0 = tt.abc[0].x, y0 = tt.abc[0].y;
+                const double x1 = tt.abc[1].x - x0, y1 = tt.abc[1].y - y0;
+                const double x2 = tt.abc[2].x - x0, y2 = tt.abc[2].y - y0;
+                const double detT = x1 * y2 - x2 * y1;
+                if (std::abs(detT) < 1e-3) continue;
+
+                const double u0 = rt.abc[0].x, v0 = rt.abc[0].y;
+                const double u1 = rt.abc[1].x - u0, v1 = rt.abc[1].y - v0;
+                const double u2 = rt.abc[2].x - u0, v2 = rt.abc[2].y - v0;
+
+                const double invDetT = 1.0 / detT;
+                const double a = ( u1 * y2 - u2 * y1) * invDetT;
+                const double b = (-u1 * x2 + u2 * x1) * invDetT;
+                const double c = ( v1 * y2 - v2 * y1) * invDetT;
+                const double d = (-v1 * x2 + v2 * x1) * invDetT;
+
+                // Reject excessively sheared / anisotropic transforms (astronomical frames have nearly square pixels)
+                const double col1 = std::hypot(a, c);
+                const double col2 = std::hypot(b, d);
+                const double detA = std::abs(a * d - b * c);
+                if (col1 < minScale || col1 > maxScale || col2 < minScale || col2 > maxScale) continue;
+                const double aspect = (col1 > col2) ? (col1 / col2) : (col2 / col1);
+                if (aspect > 1.25) continue;
+                if (detA < 0.85 * col1 * col2) continue; // Reject shear > ~30 deg
+
+                const double tx0 = u0 - (a * x0 + b * y0);
+                const double ty0 = v0 - (c * x0 + d * y0);
+                hypTrans = {a, b, tx0, c, d, ty0};
+            } else {
+                // Compute rigid 2D transform from the 3 triangle vertices
+                double mrx = (rt.abc[0].x + rt.abc[1].x + rt.abc[2].x) / 3.0;
+                double mry = (rt.abc[0].y + rt.abc[1].y + rt.abc[2].y) / 3.0;
+                double mtx = (tt.abc[0].x + tt.abc[1].x + tt.abc[2].x) / 3.0;
+                double mty = (tt.abc[0].y + tt.abc[1].y + tt.abc[2].y) / 3.0;
+
+                double Sxx = 0, Sxy = 0, Syx = 0, Syy = 0;
+                for (int c = 0; c < 3; ++c) {
+                    double rx = rt.abc[c].x - mrx, ry = rt.abc[c].y - mry;
+                    double tx = tt.abc[c].x - mtx, ty = tt.abc[c].y - mty;
+                    Sxx += tx * rx; Sxy += tx * ry; Syx += ty * rx; Syy += ty * ry;
+                }
+                double th = std::atan2(Sxy - Syx, Sxx + Syy);
+                double cosT = std::cos(th), sinT = std::sin(th);
+                double tx0 = mrx - (mtx * cosT - mty * sinT);
+                double ty0 = mry - (mty * cosT + mtx * sinT);
+
+                // Verify triangle vertices fit tightly (rejects mirrored triangles)
+                bool triOk = true;
+                for (int c = 0; c < 3; ++c) {
+                    double px = cosT * tt.abc[c].x - sinT * tt.abc[c].y + tx0;
+                    double py = sinT * tt.abc[c].x + cosT * tt.abc[c].y + ty0;
+                    double ex = rt.abc[c].x - px, ey = rt.abc[c].y - py;
+                    if (ex * ex + ey * ey > verifyRadSq) { triOk = false; break; }
+                }
+                if (!triOk) continue;
+                hypTrans = {cosT, -sinT, tx0, sinT, cosT, ty0};
             }
-            double th = std::atan2(Sxy - Syx, Sxx + Syy);
-            double cosT = std::cos(th), sinT = std::sin(th);
-            double tx0 = mrx - (mtx * cosT - mty * sinT);
-            double ty0 = mry - (mty * cosT + mtx * sinT);
-
-            // Verify triangle vertices fit tightly (rejects mirrored triangles)
-            bool triOk = true;
-            for (int c = 0; c < 3; ++c) {
-                double px = cosT * tt.abc[c].x - sinT * tt.abc[c].y + tx0;
-                double py = sinT * tt.abc[c].x + cosT * tt.abc[c].y + ty0;
-                double ex = rt.abc[c].x - px, ey = rt.abc[c].y - py;
-                if (ex * ex + ey * ey > verifyRadSq) { triOk = false; break; }
-            }
-            if (!triOk) continue;
 
             evaluatedHyps++;
 
@@ -479,8 +518,8 @@ AlignmentResult ConstellationMatcher::match(const std::vector<Star>& refStars,
             int inlierCount = 0;
             for (size_t j = 0; j < tgtTriStars.size(); ++j) {
                 const Star& ts = tgtTriStars[j];
-                double px = cosT * ts.x - sinT * ts.y + tx0;
-                double py = sinT * ts.x + cosT * ts.y + ty0;
+                double px = hypTrans[0] * ts.x + hypTrans[1] * ts.y + hypTrans[2];
+                double py = hypTrans[3] * ts.x + hypTrans[4] * ts.y + hypTrans[5];
                 for (size_t rj = 0; rj < refTriStars.size(); ++rj) {
                     double ex = refTriStars[rj].x - px;
                     double ey = refTriStars[rj].y - py;
@@ -493,7 +532,7 @@ AlignmentResult ConstellationMatcher::match(const std::vector<Star>& refStars,
 
             if (inlierCount > bestHypInliers) {
                 bestHypInliers = inlierCount;
-                bestHypTrans = {cosT, -sinT, tx0, sinT, cosT, ty0};
+                bestHypTrans = hypTrans;
                 if (bestHypInliers >= targetGoodMatches) {
                     return refineGlobally(bestHypTrans, std::max(matchTolerance * 2.5, 10.0));
                 }

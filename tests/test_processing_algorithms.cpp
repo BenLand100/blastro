@@ -994,9 +994,9 @@ void testParameterSchemaAndAutoHelpers() {
 
     // 1. Verify all 16 built-in algorithms are creatable and expose valid schemas
     auto names = Algorithm::registeredNames();
-    assert(names.size() == 17);
+    assert(names.size() == 18);
     auto schemas = Algorithm::allSchemas();
-    assert(schemas.size() == 17);
+    assert(schemas.size() == 18);
 
     for (const auto& name : names) {
         auto alg = Algorithm::createByName(name);

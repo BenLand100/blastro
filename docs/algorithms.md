@@ -123,7 +123,7 @@ For Gaia DR3 queries (`ColorCalibrationAlgorithm::fetchCatalogStars`), `SirilCat
 - **Rejection Map Outputs (`output_rejection_maps=true`)**:
   - Tracks per-pixel low and high rejected frame fractions (`rejectedCount / validFrameCount`) in both RAM and horizontal-strip chunked stacking modes (Grayscale and RGB) and registers `<output_name>_rejection_low` and `<output_name>_rejection_high` in the workspace.
 - **Formal Parameter Schema (`core/ParameterSchema.h` & `Algorithm::schemaForName`)**:
-  - All 17 built-in algorithms (including `SCNR`, `ChannelOperations`, `RangeMask`, `RcAstro`/`CliPlugin`, `StarNet`, and `GraXpert`) expose typed `ParameterDef` metadata (type, default value, numeric bounds or enum choices, description, and `presettable` flag to strip transient workspace I/O bindings like `input_name`/`output_name`/`target`).
+  - All 18 built-in algorithms (including `SCNR`, `ChannelOperations`, `RangeMask`, `FrameAlignment`, `RcAstro`/`CliPlugin`, `StarNet`, and `GraXpert`) expose typed `ParameterDef` metadata (type, default value, numeric bounds or enum choices, description, and `presettable` flag to strip transient workspace I/O bindings like `input_name`/`output_name`/`target`).
   - `Algorithm::createByName()` and `Algorithm::validateConfig()` provide a single canonical dispatch and validation path shared by `AlgorithmWorker`, `PresetRegistry`, and `WorkflowRunner`.
 - **Headless Automated Helpers**:
   - `StretchingAlgorithm::computeAutoStretchParams()` / `computeAutoStretchParamsRGB()` power `StretchingAlgorithmWrapper` (`mode=autostretch`, `level=0|1|2`, `linked=true|false`) headlessly without requiring `ImageView` or `StretchingDialog`, using `1e-6` MTF `med`/`mp` clamps so deep linear stacks accurately reach their target sky median (`0.0625`, `0.125`, `0.25`).
@@ -154,7 +154,13 @@ When a Master Dark is provided and `cosmetic_correction=true` (default), `Calibr
   - `combine_lrgb` combines grayscale `R`, `G`, `B`, and optional `L` channels with per-channel multipliers, luminance blending, saturation control, and optional Rousseeuw-Sn `linear_fit` channel matching.
   - `palette_mix` composes narrowband `SII`/`Ha`/`OIII` channels using `sho`, `hoo`, `hos`, `ohs`, dynamic non-linear `foraxx`, or a custom 3×3 row-normalized matrix with optional luminance injection and live preview.
 - **Constellation Matching (`ConstellationMatcher`)**:
-  - Builds k-nearest-neighbor triangle descriptors (`kNearest=7`) and matches candidate star constellations with RANSAC to solve similarity or 6-parameter affine transforms robustly across meridian flips and outliers.
+  - Builds k-nearest-neighbor triangle descriptors (`kNearest=7`) and matches candidate star constellations with RANSAC to solve similarity or 6-parameter affine transforms robustly across meridian flips and outliers. When `allowScaleChange=true` (with `useAffine=true`), triangle-ratio RANSAC solves an exact 3-point affine hypothesis across arbitrary scale ratios (`0.15×..6.5×`) and mirror flips for cross-rig / cross-scale frame alignment.
+- **Postprocessing Frame Alignment (`FrameAlignmentAlgorithm`)**:
+  - Transforms a moving Grayscale or RGB target image into the exact pixel grid, dimensions, and WCS metadata of a reference Grayscale or RGB image for downstream combination (PixelMath, LRGB/SHO mixing, blending).
+  - Supports `method=auto|wcs|constellation`:
+    - **WCS Reprojection (`wcs`)**: Pre-parses both images' TAN / TAN-SIP astrometric solutions (`CD`, `PC+CDELT`, `CDELT+CROTA2`, or summary scale/rotation + forward/inverse SIP polynomials) into 3D tangent-plane unit basis vectors (`WcsModel::pixelToRay` / `rayToPixel`) for zero-trig per-pixel backward reprojection with Newton-Raphson exact SIP inversion (`Warping::warpGrayscaleWithMapper` / `warpRGBWithMapper`).
+    - **Constellation Matching (`constellation`)**: Detects stars on equal-weight luminance buffers (`StarFinder::findStars`), solves an `affine` (with optional `allow_scale_change`) or `rigid` transform via `ConstellationMatcher::match`, and warps directly into the reference canvas (`Warping::warpGrayscaleToSize` / `warpRGBToSize`).
+  - Supports `lanczos3` (default), `lanczos4`, `bicubic`, and `bilinear` interpolation, `fill_mode=zero|nan` for out-of-bounds pixels, and inherits the reference image's WCS metadata onto the output image.
 - **Image Operations (`ImageOperations`)**:
   - Provides deep-copy cloning (`cloneImageVariant`), vertical/horizontal flips, 90°/180° rotations, cropping, and `findLargestBoundingRectangle()` for NaN-free auto-cropping of rotated/dithered stacks.
 - **RC-Astro CLI Integration (`RcAstroClient` & `RcAstroAlgorithm`)**:
@@ -165,7 +171,7 @@ When a Master Dark is provided and `cosmetic_correction=true` (default), `Calibr
 ## 10. Masking Subsystem & Range Mask Generation (`RangeMaskAlgorithm`)
 
 - **Universal Mask Enforcement (`Algorithm::executeWithMask` & `Algorithm::supportsMask`)**:
-  - Pixel-modifying algorithms default to `supportsMask() == true`; geometric, metadata-only, and batch/structural algorithms (`Calibration`, `Debayer`, `StarFinding`, `Register`, `Align`, `Stacking`, `Platesolve`, `ChannelOperations`, `RangeMask`) opt out (`supportsMask() == false`).
+  - Pixel-modifying algorithms default to `supportsMask() == true`; geometric, metadata-only, and batch/structural algorithms (`Calibration`, `Debayer`, `StarFinding`, `Register`, `Align`, `Stacking`, `Platesolve`, `ChannelOperations`, `RangeMask`, `FrameAlignment`) opt out (`supportsMask() == false`).
   - When an in-place operation runs on a target image with an enabled mask in `WorkspaceRegistry`, `Algorithm::executeWithMask()` clones the pre-operation image, executes the algorithm, and blends pre- and post-operation pixels via `MaskUtils::blendImageWithMask()` (`1.0` = fully editable, `0.0` = protected, inverted flips weight to `1 - m`).
   - Direct UI apply paths (`StretchingDialog::onApplyClicked`) and legacy PCL runs (`MainWindow::executePCLProcessOnActiveImage`) apply the same post-process mask blend.
 - **Range Mask Generator (`RangeMaskAlgorithm`)**:

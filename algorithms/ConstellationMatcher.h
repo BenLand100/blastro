@@ -40,13 +40,16 @@ struct AlignmentResult {
 
 class ConstellationMatcher {
 public:
-    // Computes the rotation and translation that maps the target stars onto the reference stars.
+    // Computes the rotation and translation (or full affine) that maps the target stars onto the reference stars.
+    // When allowScaleChange is true, triangle-ratio RANSAC permits arbitrary scale ratios (0.15x..6.5x)
+    // and mirror flips using an exact 3-point affine hypothesis (requires useAffine = true for refinement).
     static AlignmentResult match(const std::vector<Star>& refStars,
                                  const std::vector<Star>& targetStars,
                                  int kNearest = 7,
                                  double matchTolerance = 1.5,
                                  bool useAffine = false,
-                                 int maxStars = 250);
+                                 int maxStars = 250,
+                                 bool allowScaleChange = false);
 
 private:
     static std::vector<Triangle> buildTriangles(const std::vector<Star>& stars, int kNearest);

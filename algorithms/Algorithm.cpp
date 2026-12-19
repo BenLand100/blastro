@@ -32,6 +32,7 @@
 #include "algorithms/SCNRAlgorithm.h"
 #include "algorithms/ChannelOperationsAlgorithm.h"
 #include "algorithms/RangeMaskAlgorithm.h"
+#include "algorithms/FrameAlignmentAlgorithm.h"
 #include "algorithms/RegisterAlgorithm.h"
 #include "algorithms/StackingAlgorithm.h"
 #include "algorithms/StarFindingAlgorithm.h"
@@ -140,6 +141,7 @@ std::unique_ptr<Algorithm> Algorithm::createByName(const std::string& name) {
     if (canon == "SCNR") return std::make_unique<SCNRAlgorithm>();
     if (canon == "ChannelOperations") return std::make_unique<ChannelOperationsAlgorithm>();
     if (canon == "RangeMask") return std::make_unique<RangeMaskAlgorithm>();
+    if (canon == "FrameAlignment") return std::make_unique<FrameAlignmentAlgorithm>();
     return nullptr;
 }
 
@@ -157,6 +159,7 @@ std::vector<std::string> Algorithm::registeredNames() {
         "SCNR",
         "ChannelOperations",
         "RangeMask",
+        "FrameAlignment",
         "Platesolve",
         "PixelMath",
         "RcAstro",
@@ -462,6 +465,31 @@ ParameterSchema Algorithm::schemaForName(const std::string& name) {
             P::makeBool("screening", "Screening", false, "Multiply mask by the selected quantity value."),
             P::makeBool("invert", "Invert Mask", false, "Invert the generated mask (1 - mask)."),
             P::makeBool("apply_as_mask", "Apply as Mask", false, "Attach generated mask to the source image."),
+            P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
+        });
+    }
+
+    if (canon == "FrameAlignment") {
+        return ParameterSchema("FrameAlignment", "Transforms a target image into the coordinate space and dimensions of a reference image using WCS reprojection or constellation matching.", {
+            P::makeWorkspaceRef("reference_name", "Reference Image", true, "Reference Grayscale or RGB image defining the output space."),
+            P::makeWorkspaceRef("input_name", "Target Image", true, "Moving Grayscale or RGB image to transform into the reference space."),
+            P::makeWorkspaceRef("output_name", "Output Image", false, "Output aligned image name (default: <input>_aligned)."),
+            P::makeEnum("method", "Alignment Method", "auto", {"auto", "wcs", "constellation"},
+                        "Auto uses WCS reprojection if both images are plate-solved, otherwise Constellation Matching."),
+            P::makeEnum("interpolation", "Interpolation", "lanczos3", {"lanczos3", "lanczos4", "bicubic", "bilinear"},
+                        "Resampling kernel used to warp the target image."),
+            P::makeEnum("fill_mode", "Out-of-Bounds Fill", "zero", {"zero", "nan"},
+                        "Value assigned to output pixels outside the target image overlap."),
+            P::makeEnum("transformation_model", "Transformation Model", "affine", {"affine", "rigid"},
+                        "Geometric model fitted in Constellation Matching mode."),
+            P::makeBool("allow_scale_change", "Allow Scale Change", true,
+                        "Allow matching across different pixel scales, focal lengths, or mirror flips (Affine mode)."),
+            P::makeDouble("snr_min", "Min Star SNR", 5.0, true, 1.0, true, 100.0,
+                          "Minimum star signal-to-noise ratio for constellation matching."),
+            P::makeInt("max_stars", "Max Stars", 250, true, 10, true, 2000,
+                       "Maximum brightest stars used for constellation matching."),
+            P::makeDouble("match_tolerance", "Match Tolerance (px)", 2.0, true, 0.2, true, 20.0,
+                          "Maximum star matching residual in pixels."),
             P::makeInt("threads", "Threads", -1, true, -1, true, 128, "OpenMP thread count (-1 = default).")
         });
     }

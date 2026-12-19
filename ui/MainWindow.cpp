@@ -53,6 +53,7 @@
 #include "ui/SCNRDialog.h"
 #include "ui/ChannelOperationsDialog.h"
 #include "ui/RangeMaskDialog.h"
+#include "ui/FrameAlignmentDialog.h"
 #include "core/MaskUtils.h"
 #include "ui/HistoryDialog.h"
 #include "ui/WorkflowDialog.h"
@@ -311,6 +312,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_scnrDlg        = new SCNRDialog(m_workspace, this);
     m_channelOpsDlg  = new ChannelOperationsDialog(m_workspace, this);
     m_rangeMaskDlg   = new RangeMaskDialog(m_workspace, this);
+    m_frameAlignDlg  = new FrameAlignmentDialog(m_workspace, this);
     m_historyDlg     = new HistoryDialog(this);
     m_workflowDlg    = new WorkflowDialog(m_workspace, this);
 
@@ -368,7 +370,7 @@ MainWindow::MainWindow(QWidget* parent)
              m_stretchingDlg, m_bgeDlg, m_stackingDlg, m_registerDlg,
              m_starFindingDlg, m_alignDlg, m_debayerDlg, m_calibrationDlg,
              m_pixelMathDlg, m_platesolveDlg, m_colorCalibDlg,
-             m_scnrDlg, m_channelOpsDlg, m_rangeMaskDlg}) {
+             m_scnrDlg, m_channelOpsDlg, m_rangeMaskDlg, m_frameAlignDlg}) {
         if (dlg) dlg->installPresetBar();
     }
     if (m_ppwDlg) {
@@ -400,6 +402,7 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_scnrDlg,         &SCNRDialog::algorithmExecuted,                this, &MainWindow::executeAlgorithmSlot);
     connect(m_channelOpsDlg,   &ChannelOperationsDialog::algorithmExecuted,   this, &MainWindow::executeAlgorithmSlot);
     connect(m_rangeMaskDlg,    &RangeMaskDialog::algorithmExecuted,           this, &MainWindow::executeAlgorithmSlot);
+    connect(m_frameAlignDlg,   &FrameAlignmentDialog::algorithmExecuted,      this, &MainWindow::executeAlgorithmSlot);
 
     // Add them to MDI area and hide them initially
     m_stretchingSub  = m_workspaceArea->addSubWindow(m_stretchingDlg);  m_stretchingSub->hide();
@@ -417,6 +420,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_scnrSub        = m_workspaceArea->addSubWindow(m_scnrDlg);        m_scnrSub->hide();
     m_channelOpsSub  = m_workspaceArea->addSubWindow(m_channelOpsDlg);  m_channelOpsSub->hide();
     m_rangeMaskSub   = m_workspaceArea->addSubWindow(m_rangeMaskDlg);   m_rangeMaskSub->hide();
+    m_frameAlignSub  = m_workspaceArea->addSubWindow(m_frameAlignDlg);  m_frameAlignSub->hide();
 
     // Disable WA_DeleteOnClose to keep dialog widgets alive on close
     m_stretchingSub->setAttribute(Qt::WA_DeleteOnClose, false);
@@ -434,6 +438,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_scnrSub->setAttribute(Qt::WA_DeleteOnClose, false);
     m_channelOpsSub->setAttribute(Qt::WA_DeleteOnClose, false);
     m_rangeMaskSub->setAttribute(Qt::WA_DeleteOnClose, false);
+    m_frameAlignSub->setAttribute(Qt::WA_DeleteOnClose, false);
 }
 
 void MainWindow::createMenus() {
@@ -685,6 +690,10 @@ void MainWindow::createMenus() {
     connect(m_channelOpsAct, &QAction::triggered, this, &MainWindow::onOpenChannelOperations);
     m_postprocMenu->addAction(m_channelOpsAct);
 
+    m_frameAlignAct = new QAction("&Frame Alignment", this);
+    connect(m_frameAlignAct, &QAction::triggered, this, &MainWindow::onOpenFrameAlignment);
+    m_postprocMenu->addAction(m_frameAlignAct);
+
     m_postprocMenu->addAction(m_rangeMaskAct);
 
     m_stretchAct = new QAction("&Stretching", this);
@@ -870,6 +879,14 @@ void MainWindow::onOpenRangeMask() {
     m_rangeMaskSub->show();
     m_rangeMaskSub->raise();
     m_workspaceArea->setActiveSubWindow(m_rangeMaskSub);
+}
+
+void MainWindow::onOpenFrameAlignment() {
+    m_frameAlignDlg->refreshWorkspaceElements();
+    m_frameAlignDlg->show();
+    m_frameAlignSub->show();
+    m_frameAlignSub->raise();
+    m_workspaceArea->setActiveSubWindow(m_frameAlignSub);
 }
 
 void MainWindow::onOpenPpw() {
@@ -1239,6 +1256,7 @@ UIDialogSet MainWindow::buildDialogSet() const {
     ds.scnr        = m_scnrDlg;
     ds.channelOps  = m_channelOpsDlg;
     ds.rangeMask   = m_rangeMaskDlg;
+    ds.frameAlign  = m_frameAlignDlg;
     ds.logWindow   = LogWindow::instance();
     return ds;
 }

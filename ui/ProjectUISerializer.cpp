@@ -38,6 +38,7 @@
 #include "ui/SCNRDialog.h"
 #include "ui/ChannelOperationsDialog.h"
 #include "ui/RangeMaskDialog.h"
+#include "ui/FrameAlignmentDialog.h"
 #include "ui/LogWindow.h"
 
 #include <QMdiSubWindow>
@@ -132,6 +133,7 @@ static QList<ToolWindowDef> toolWindowDefs(const UIDialogSet& dialogs) {
         { "SCNRDialog",                dialogs.scnr },
         { "ChannelOperationsDialog",   dialogs.channelOps },
         { "RangeMaskDialog",           dialogs.rangeMask },
+        { "FrameAlignmentDialog",      dialogs.frameAlign },
         { "LogWindow",                 dialogs.logWindow }
     };
 }

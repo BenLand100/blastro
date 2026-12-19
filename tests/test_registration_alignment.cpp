@@ -27,6 +27,7 @@
 #include "algorithms/RegisterAlgorithm.h"
 #include "algorithms/StarFindingAlgorithm.h"
 #include "algorithms/AlignAlgorithm.h"
+#include "algorithms/FrameAlignmentAlgorithm.h"
 #include "algorithms/Warping.h"
 #include "core/MathUtils.h"
 #include "algorithms/BackgroundExtractionAlgorithm.h"
@@ -1462,6 +1463,278 @@ void testBatchSelectionExcludesUnprocessedFrames() {
 }
 
 
+// ============================================================================
+// Postprocessing Frame Alignment (WCS + SIP Reprojection & Constellation Match)
+// ============================================================================
+void testFrameAlignment() {
+    std::cout << "[*] Testing Postprocessing Frame Alignment (WCS + Constellation)..." << std::endl;
+
+    auto makeWcsMeta = [](double raDeg, double decDeg, double crpix1, double crpix2,
+                          double scaleArcsec, double rotDeg, bool withSip) {
+        ImageMetadata meta;
+        meta.wcsSolved = true;
+        meta.wcsRaCenter = raDeg;
+        meta.wcsDecCenter = decDeg;
+        meta.wcsPixelScale = scaleArcsec;
+        meta.wcsRotation = rotDeg;
+
+        const double scaleDeg = scaleArcsec / 3600.0;
+        const double rad = rotDeg * M_PI / 180.0;
+        const double cosT = std::cos(rad);
+        const double sinT = std::sin(rad);
+        const double cd11 = -scaleDeg * cosT;
+        const double cd12 =  scaleDeg * sinT;
+        const double cd21 =  scaleDeg * sinT;
+        const double cd22 =  scaleDeg * cosT;
+
+        meta.fitsKeywords["CTYPE1"] = withSip ? "RA---TAN-SIP" : "RA---TAN";
+        meta.fitsKeywords["CTYPE2"] = withSip ? "DEC--TAN-SIP" : "DEC--TAN";
+        meta.fitsKeywords["CRVAL1"] = std::to_string(raDeg);
+        meta.fitsKeywords["CRVAL2"] = std::to_string(decDeg);
+        meta.fitsKeywords["CRPIX1"] = std::to_string(crpix1);
+        meta.fitsKeywords["CRPIX2"] = std::to_string(crpix2);
+        meta.fitsKeywords["CD1_1"]  = std::to_string(cd11);
+        meta.fitsKeywords["CD1_2"]  = std::to_string(cd12);
+        meta.fitsKeywords["CD2_1"]  = std::to_string(cd21);
+        meta.fitsKeywords["CD2_2"]  = std::to_string(cd22);
+        if (withSip) {
+            meta.fitsKeywords["A_ORDER"] = "2";
+            meta.fitsKeywords["B_ORDER"] = "2";
+            meta.fitsKeywords["A_2_0"]   = "1.5e-5";
+            meta.fitsKeywords["A_1_1"]   = "-1.0e-5";
+            meta.fitsKeywords["B_0_2"]   = "-1.2e-5";
+            meta.fitsKeywords["B_1_1"]   = "0.8e-5";
+        }
+        return meta;
+    };
+
+    auto renderStars = [](int w, int h, const std::vector<std::tuple<double, double, double>>& stars) {
+        auto img = std::make_shared<GrayscaleImage>(w, h);
+        float* d = img->buffer()->data();
+        std::fill_n(d, w * h, 0.05f);
+        const double sigma = 1.6;
+        const double inv2s2 = 1.0 / (2.0 * sigma * sigma);
+        for (const auto& [sx, sy, amp] : stars) {
+            int x0 = std::max(0, static_cast<int>(std::floor(sx - 8.0)));
+            int x1 = std::min(w - 1, static_cast<int>(std::ceil(sx + 8.0)));
+            int y0 = std::max(0, static_cast<int>(std::floor(sy - 8.0)));
+            int y1 = std::min(h - 1, static_cast<int>(std::ceil(sy + 8.0)));
+            for (int y = y0; y <= y1; ++y) {
+                for (int x = x0; x <= x1; ++x) {
+                    double dx = x - sx;
+                    double dy = y - sy;
+                    d[y * w + x] += static_cast<float>(amp * std::exp(-(dx * dx + dy * dy) * inv2s2));
+                }
+            }
+        }
+        return img;
+    };
+
+    // 1. WCS + SIP Reprojection across different dimensions, scale (1.4x), rotation (28 deg), and center
+    const int refW = 240, refH = 190;
+    const int tgtW = 300, tgtH = 240;
+    ImageMetadata refMeta = makeWcsMeta(83.822, -5.391, 120.5, 95.5, 4.0, 0.0, false);
+    ImageMetadata tgtMeta = makeWcsMeta(83.835, -5.382, 150.5, 120.5, 2.8, 28.0, true);
+
+    FrameAlignmentAlgorithm::WcsModel refWcs, tgtWcs;
+    assert(FrameAlignmentAlgorithm::WcsModel::fromMetadata(refMeta, refW, refH, refWcs));
+    assert(FrameAlignmentAlgorithm::WcsModel::fromMetadata(tgtMeta, tgtW, tgtH, tgtWcs));
+
+    // Verify WcsModel round-trip accuracy with SIP distortion (< 1e-6 px)
+    {
+        double ra = 0, dec = 0, px2 = 0, py2 = 0;
+        assert(tgtWcs.pixelToSky(210.25, 175.75, ra, dec));
+        assert(tgtWcs.skyToPixel(ra, dec, px2, py2));
+        assert(approxEqual(px2, 210.25, 1e-6) && approxEqual(py2, 175.75, 1e-6) &&
+               "WcsModel TAN-SIP forward/inverse round-trip failed");
+    }
+
+    // Generate 22 non-degenerate synthetic stars in reference pixel space, project to sky, then to target pixels
+    std::mt19937 rng(42);
+    std::uniform_real_distribution<double> distX(30.0, refW - 30.0);
+    std::uniform_real_distribution<double> distY(25.0, refH - 25.0);
+    std::uniform_real_distribution<double> distAmp(0.45, 0.95);
+
+    std::vector<std::tuple<double, double, double>> refStarSpecs, tgtStarSpecs;
+    while (refStarSpecs.size() < 22) {
+        double rx = distX(rng);
+        double ry = distY(rng);
+        bool tooClose = false;
+        for (const auto& [ox, oy, _] : refStarSpecs) {
+            if (std::hypot(rx - ox, ry - oy) < 18.0) { tooClose = true; break; }
+        }
+        if (tooClose) continue;
+        double ra = 0, dec = 0, tx = 0, ty = 0;
+        if (!refWcs.pixelToSky(rx, ry, ra, dec)) continue;
+        if (!tgtWcs.skyToPixel(ra, dec, tx, ty)) continue;
+        if (tx < 20.0 || tx > tgtW - 20.0 || ty < 20.0 || ty > tgtH - 20.0) continue;
+        double amp = distAmp(rng);
+        refStarSpecs.emplace_back(rx, ry, amp);
+        tgtStarSpecs.emplace_back(tx, ty, amp);
+    }
+
+    auto refImg = renderStars(refW, refH, refStarSpecs);
+    refImg->setMetadata(refMeta);
+    auto tgtImg = renderStars(tgtW, tgtH, tgtStarSpecs);
+    tgtImg->setMetadata(tgtMeta);
+
+    WorkspaceRegistry ws;
+    ws.registerElement("ref_img", refImg);
+    ws.registerElement("tgt_img", tgtImg);
+
+    auto algo = Algorithm::createByName("FrameAlignment");
+    assert(algo != nullptr && "Algorithm::createByName('FrameAlignment') returned null");
+    assert(!algo->supportsMask() && "FrameAlignment should opt out of mask blending");
+
+    // Run explicit WCS reprojection
+    algo->execute(ws, {
+        {"reference_name", "ref_img"},
+        {"input_name", "tgt_img"},
+        {"output_name", "aligned_wcs"},
+        {"method", "wcs"},
+        {"interpolation", "lanczos3"},
+        {"fill_mode", "zero"},
+        {"threads", "2"}
+    });
+
+    assert(ws.contains("aligned_wcs"));
+    auto alignedWcs = std::get<GrayscaleImagePtr>(ws.getElement("aligned_wcs"));
+    assert(alignedWcs->width() == refW && alignedWcs->height() == refH);
+    assert(alignedWcs->metadata().wcsSolved &&
+           approxEqual(alignedWcs->metadata().wcsRaCenter, refMeta.wcsRaCenter, 1e-6) &&
+           "Aligned image must inherit reference WCS");
+
+    auto foundWcsStars = StarFinder::findStars(alignedWcs, 100, 4.0, "adaptive", 8, 1.5, 0.9, 100);
+    int matchedWcs = 0;
+    for (const auto& [rx, ry, _] : refStarSpecs) {
+        double bestErr = 1e9;
+        for (const auto& s : foundWcsStars) {
+            bestErr = std::min(bestErr, std::hypot(s.x - rx, s.y - ry));
+        }
+        if (bestErr < 0.25) ++matchedWcs;
+    }
+    assert(matchedWcs >= 18 && "WCS+SIP reprojection failed to align stars within 0.25 px");
+    std::cout << "  [frame_align] WCS+SIP reprojection matched " << matchedWcs << "/"
+              << refStarSpecs.size() << " stars within 0.25 px." << std::endl;
+
+    // 2. Constellation Matching (unsolved, RGB target -> Mono reference, 1.35x scale, 22 deg rot, NaN fill)
+    auto refUnsolved = renderStars(refW, refH, refStarSpecs);
+    // Build target RGB image using a pure affine scale(1.35) + rot(22 deg) around image center + shift
+    const int constTgtW = 190, constTgtH = 150;
+    const double scaleTgtToRef = 1.35;
+    const double rotRad = 22.0 * M_PI / 180.0;
+    const double cosR = std::cos(rotRad), sinR = std::sin(rotRad);
+    const double aC = scaleTgtToRef * cosR, bC = -scaleTgtToRef * sinR;
+    const double cC = scaleTgtToRef * sinR, dC =  scaleTgtToRef * cosR;
+    const double tgtCx = 0.5 * (constTgtW - 1), tgtCy = 0.5 * (constTgtH - 1);
+    const double refCx = 0.5 * (refW - 1) + 22.0, refCy = 0.5 * (refH - 1) - 14.0;
+    const std::array<double, 6> trueTgtToRef = {
+        aC, bC, refCx - (aC * tgtCx + bC * tgtCy),
+        cC, dC, refCy - (cC * tgtCx + dC * tgtCy)
+    };
+    const std::array<double, 6> trueRefToTgt = MathUtils::invertAffine(trueTgtToRef);
+
+    std::vector<std::tuple<double, double, double>> constTgtSpecs;
+    int expectedInsideTgt = 0;
+    for (const auto& [rx, ry, amp] : refStarSpecs) {
+        auto [tx, ty] = MathUtils::transformPoint(trueRefToTgt, rx, ry);
+        constTgtSpecs.emplace_back(tx, ty, amp);
+        if (tx >= 12.0 && tx <= constTgtW - 12.0 && ty >= 12.0 && ty <= constTgtH - 12.0) {
+            ++expectedInsideTgt;
+        }
+    }
+    auto tgtChR = renderStars(constTgtW, constTgtH, constTgtSpecs);
+    auto tgtChG = renderStars(constTgtW, constTgtH, constTgtSpecs);
+    auto tgtChB = renderStars(constTgtW, constTgtH, constTgtSpecs);
+    auto tgtRgb = std::make_shared<RGBImage>(tgtChR, tgtChG, tgtChB);
+
+    ws.registerElement("ref_unsolved", refUnsolved);
+    ws.registerElement("tgt_rgb", tgtRgb);
+
+    algo->execute(ws, {
+        {"reference_name", "ref_unsolved"},
+        {"input_name", "tgt_rgb"},
+        {"output_name", "aligned_const_rgb"},
+        {"method", "constellation"},
+        {"transformation_model", "affine"},
+        {"allow_scale_change", "true"},
+        {"interpolation", "lanczos3"},
+        {"fill_mode", "zero"},
+        {"snr_min", "4.0"},
+        {"max_stars", "100"},
+        {"match_tolerance", "2.0"},
+        {"threads", "2"}
+    });
+
+    assert(ws.contains("aligned_const_rgb"));
+    auto alignedRgb = std::get<RGBImagePtr>(ws.getElement("aligned_const_rgb"));
+    assert(alignedRgb->width() == refW && alignedRgb->height() == refH);
+    assert(!alignedRgb->metadata().wcsSolved && "Aligned image from unsolved ref must not claim WCS solved");
+
+    // Verify out-of-bounds fill_mode='zero' produced 0.0f in non-overlapping corners
+    bool sawZeroBorder = false;
+    const float* rData = alignedRgb->r()->buffer()->data();
+    for (int i = 0; i < refW * refH; ++i) {
+        if (rData[i] == 0.0f) { sawZeroBorder = true; break; }
+    }
+    assert(sawZeroBorder && "fill_mode='zero' must produce 0.0f for out-of-bounds pixels");
+
+    auto foundConstStars = StarFinder::findStars(alignedRgb->g(), 100, 4.0, "adaptive", 8, 1.5, 0.9, 100);
+    int matchedConst = 0;
+    for (const auto& [rx, ry, _] : refStarSpecs) {
+        double bestErr = 1e9;
+        for (const auto& s : foundConstStars) {
+            bestErr = std::min(bestErr, std::hypot(s.x - rx, s.y - ry));
+        }
+        if (bestErr < 0.35) ++matchedConst;
+    }
+    assert(matchedConst >= std::max(10, expectedInsideTgt - 2) &&
+           "Constellation matching (1.35x scale + 22 deg rot) failed to align stars");
+    std::cout << "  [frame_align] Constellation matching (1.35x scale, 22 deg rot, RGB) matched "
+              << matchedConst << "/" << expectedInsideTgt << " overlapping stars within 0.35 px." << std::endl;
+
+    // Also verify fill_mode='nan' produces NaNs outside overlap
+    {
+        FrameAlignmentAlgorithm::Params nanParams;
+        nanParams.method = "constellation";
+        nanParams.fillMode = "nan";
+        nanParams.snrMin = 4.0;
+        nanParams.threads = 2;
+        auto nanRes = FrameAlignmentAlgorithm::alignImages(refUnsolved, tgtRgb, nanParams);
+        auto nanRgb = std::get<RGBImagePtr>(nanRes.alignedImage);
+        bool sawNan = false;
+        const float* nd = nanRgb->r()->buffer()->data();
+        for (int i = 0; i < refW * refH; ++i) {
+            if (std::isnan(nd[i])) { sawNan = true; break; }
+        }
+        assert(sawNan && "fill_mode='nan' must produce NaN for out-of-bounds pixels");
+    }
+
+    // 3. Auto mode selection: WCS when both solved, Constellation fallback when unsolved
+    FrameAlignmentAlgorithm::Params autoParams;
+    autoParams.method = "auto";
+    autoParams.threads = 2;
+    auto autoWcsInfo = FrameAlignmentAlgorithm::alignImages(refImg, tgtImg, autoParams);
+    assert(autoWcsInfo.methodUsed == "wcs" && "Auto mode must choose WCS when both images are solved");
+
+    auto autoConstInfo = FrameAlignmentAlgorithm::alignImages(refUnsolved, tgtRgb, autoParams);
+    assert(autoConstInfo.methodUsed == "constellation" && "Auto mode must fall back to constellation when unsolved");
+
+    // 4. Explicit WCS mode on unsolved image must throw cleanly
+    bool threw = false;
+    try {
+        FrameAlignmentAlgorithm::Params wcsOnly;
+        wcsOnly.method = "wcs";
+        FrameAlignmentAlgorithm::alignImages(refUnsolved, tgtRgb, wcsOnly);
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    assert(threw && "Explicit WCS mode on unsolved images must throw std::runtime_error");
+
+    std::cout << "[+] Postprocessing Frame Alignment Test PASSED." << std::endl << std::endl;
+}
+
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     blastro_test::installSilentMessageHandler();
@@ -1480,6 +1753,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testFindCentermostMeridianFlip);
     RUN_TEST(testDrizzlePixelCenterAndAffineMath);
     RUN_TEST(testBatchSelectionExcludesUnprocessedFrames);
+    RUN_TEST(testFrameAlignment);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Registration & Alignment Tests PASSED!" << std::endl;
