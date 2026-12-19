@@ -33,6 +33,15 @@ BLastro distinguishes strictly between persistent and transient subwindows:
 - **Applies to**: `WorkspaceImageWindow`, `PreferencesWindow`, `PCCResultsWindow`.
 - **Behavior**: Instantiated fresh on each open request and destroyed on close.
 
+### Maximize Button & 3-Tier Z-Order (`WorkspaceSubWindow` & `MdiLayer`)
+- `WorkspaceArea::addSubWindow()` wraps every MDI widget in `WorkspaceSubWindow` (a `QMdiSubWindow` subclass).
+- **3-Tier Z-Order (`MdiLayer`)**: `WorkspaceArea::enforceLayerOrder()` maintains three strict stacking tiers while preserving normal last-focused occlusion order within each tier:
+  1. `MdiLayer::Algorithm` (top): All `AlgorithmDialog` subclasses, `PreprocessingWizardDialog`, `WorkflowDialog`, RC-Astro/StarNet/GraXpert dialogs, and PCL/plugin subwindows.
+  2. `MdiLayer::Informational` (middle): `LogWindow` (Process Console), `HistoryDialog`, `PCCResultsWindow`, `PreferencesWindow`.
+  3. `MdiLayer::Image` (bottom): `WorkspaceImageWindow` views.
+- **Image subwindows** (`WorkspaceImageWindow`, created via `WorkspaceArea::addElementView()`) disable the maximize override (`setMaximizeRestoresOriginalSize(false)`) and retain standard MDI maximize/restore behavior.
+- **All other MDI subwindows** record their initial/original dimensions (`originalSize()`, captured on first show or before project-restore resizing). Triggering maximize (via the titlebar maximize button, double-clicking the titlebar, system menu, or `showMaximized()`) clears the maximized/minimized state and resizes the subwindow back to its original dimensions while preserving its current position.
+
 ---
 
 ## 2. UI Preview Recipes & Performance Strategy
@@ -90,6 +99,7 @@ All algorithm dialogs follow these sizing rules:
 - `PresetBar` also includes **Copy as Workflow Step JSON** to export configured tool/preset settings directly into `WorkflowRunner` pipelines.
 
 - **Local Histogram (CLAHE) Rendering**: `ImageView::ensureLocalHistComputed()` computes the pre-stretched (`1e-6` MTF clamp) tile-normalized CLAHE buffers synchronously for both `drawBackground()` and offscreen/workflow `renderLocalHistImage(level)` exports, preventing empty-buffer fallbacks when no paint event has fired.
+- **Zoomed-In Pixel Rendering**: When zoomed past 1:1 (`dx < 1.0 && dy < 1.0`), `ImageView::drawBackground()` defaults to crisp nearest-neighbor pixel sampling. Optional bilinear interpolation can be enabled via **Preferences → General Settings → Zoom Interpolation** (`Preferences::getInterpolateZoomedPixels()`, stored under `ui/interpolate_zoomed_pixels`).
 
 ---
 

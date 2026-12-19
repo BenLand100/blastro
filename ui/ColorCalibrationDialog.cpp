@@ -599,7 +599,7 @@ void ColorCalibrationDialog::showPccResultsWindow() {
                               catalogName, targetName, isSpectral,
                               isSpectral ? &m_spccDiagnostics : nullptr);
 
-    QMdiSubWindow* sub = area->addSubWindow(resultsWidget);
+    QMdiSubWindow* sub = area->addSubWindow(resultsWidget, MdiLayer::Informational);
     sub->setWindowTitle(isSpectral ? "SPCC Results" : "PCC Results");
     sub->setAttribute(Qt::WA_DeleteOnClose);
     sub->resize(740, isSpectral ? 680 : 580);

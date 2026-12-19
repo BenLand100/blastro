@@ -18,8 +18,10 @@
 
 #include "core/GrayscaleImage.h"
 #include "core/ImageMetadata.h"
+#include "core/Preferences.h"
 #include "io/FitsIO.h"
 #include "ui/ImageView.h"
+#include "ui/WorkspaceArea.h"
 
 #include <QApplication>
 #include <QDir>
@@ -30,8 +32,11 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMouseEvent>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QStyle>
+#include <QStyleOptionTitleBar>
 
 #include <fitsio.h>
 #include <algorithm>
@@ -801,6 +806,213 @@ int main(int argc, char** argv) {
             checkRenderedNotWhiteOrBlack(view, fits.readImage(rgbRef.toStdString()),
                                          /*maxNormalMedian=*/40, /*minAutoMedian=*/8, /*maxAutoMedian=*/120);
         }
+
+        // 6c. Zoomed-in rendering (>1:1): nearest-neighbor by default, bilinear when enabled in Preferences
+        {
+            auto checker = std::make_shared<GrayscaleImage>(4, 4);
+            float* d = checker->buffer()->data();
+            for (int y = 0; y < 4; ++y) {
+                for (int x = 0; x < 4; ++x) {
+                    d[y * 4 + x] = ((x + y) % 2 == 0) ? 0.0f : 1.0f;
+                }
+            }
+            const bool savedPref = Preferences::instance().getInterpolateZoomedPixels();
+
+            ImageView zoomView;
+            zoomView.resize(64, 64);
+            zoomView.setImage(checker);
+            zoomView.resetTransform();
+            zoomView.scale(16.0, 16.0); // 16:1 zoom so each source pixel spans 16x16 viewport pixels
+            zoomView.centerOn(2.0, 2.0);
+            zoomView.show();
+            QCoreApplication::processEvents();
+
+            auto countMidGrays = [&zoomView]() {
+                QImage grab = zoomView.viewport()->grab().toImage().convertToFormat(QImage::Format_RGB888);
+                int midCount = 0;
+                for (int y = 0; y < grab.height(); ++y) {
+                    const uchar* row = grab.constScanLine(y);
+                    for (int x = 0; x < grab.width(); ++x) {
+                        int v = row[3 * x];
+                        if (v > 5 && v < 250 && v != 30) { // exclude background #1e1e1e (30)
+                            ++midCount;
+                        }
+                    }
+                }
+                return midCount;
+            };
+
+            Preferences::instance().setInterpolateZoomedPixels(false);
+            zoomView.viewport()->update();
+            QCoreApplication::processEvents();
+            assert(countMidGrays() == 0 && "Nearest-neighbor zoomed-in rendering must not produce interpolated grays");
+
+            Preferences::instance().setInterpolateZoomedPixels(true);
+            zoomView.viewport()->update();
+            QCoreApplication::processEvents();
+            assert(countMidGrays() > 0 && "Bilinear zoomed-in rendering must produce interpolated grays");
+
+            Preferences::instance().setInterpolateZoomedPixels(savedPref);
+        }
+
+        std::cout << "PASSED" << std::endl;
+    }
+
+    // 7. MDI subwindow maximize button restores original dimensions
+    {
+        std::cout << "  [7/7] MDI subwindow maximize button restores original dimensions... " << std::flush;
+        WorkspaceArea area;
+        area.resize(1280, 960);
+        area.show();
+        QCoreApplication::processEvents();
+
+        // 7a. Standard widget subwindow: resize -> click maximize button -> restores original size & preserves position
+        auto* content = new QWidget();
+        content->setMinimumSize(120, 100);
+        QMdiSubWindow* sub = area.addSubWindow(content);
+        assert(sub != nullptr);
+        sub->setAttribute(Qt::WA_DeleteOnClose, false);
+        sub->resize(420, 310);
+        sub->move(60, 45);
+        sub->show();
+        QCoreApplication::processEvents();
+
+        const QSize origSize = sub->size();
+        assert(origSize == QSize(420, 310));
+
+        sub->move(140, 110);
+        sub->resize(900, 650);
+        QCoreApplication::processEvents();
+        assert(sub->size() == QSize(900, 650));
+
+        // Synthesize a left-click on the titlebar Maximize button
+        QStyleOptionTitleBar opt;
+        opt.initFrom(sub);
+        opt.titleBarFlags = sub->windowFlags();
+        opt.titleBarState = sub->windowState();
+        opt.subControls = QStyle::SC_All;
+        const int tbh = sub->style()->pixelMetric(QStyle::PM_TitleBarHeight, &opt, sub);
+        opt.rect = QRect(0, 0, sub->width(), tbh);
+        const QRect maxBtnRect = sub->style()->subControlRect(
+            QStyle::CC_TitleBar, &opt, QStyle::SC_TitleBarMaxButton, sub);
+        assert(!maxBtnRect.isEmpty());
+        const QPointF clickPos(maxBtnRect.center());
+        QMouseEvent moveEv(QEvent::MouseMove, clickPos, sub->mapToGlobal(clickPos),
+                           Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QMouseEvent pressEv(QEvent::MouseButtonPress, clickPos, sub->mapToGlobal(clickPos),
+                            Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent releaseEv(QEvent::MouseButtonRelease, clickPos, sub->mapToGlobal(clickPos),
+                              Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(sub, &moveEv);
+        QCoreApplication::sendEvent(sub, &pressEv);
+        QCoreApplication::sendEvent(sub, &releaseEv);
+        QCoreApplication::processEvents();
+
+        assert(!sub->isMaximized());
+        assert(sub->size() == origSize);
+        assert(sub->pos() == QPoint(140, 110));
+
+        // 7b. Minimized -> maximize restores from minimized and resets to original size
+        sub->resize(760, 520);
+        sub->showMinimized();
+        QCoreApplication::processEvents();
+        assert(sub->isMinimized());
+
+        sub->showMaximized();
+        QCoreApplication::processEvents();
+        assert(!sub->isMinimized());
+        assert(!sub->isMaximized());
+        assert(sub->size() == origSize);
+
+        // 7c. Persistent close/reopen keeps original size intact
+        sub->resize(680, 480);
+        sub->close();
+        QCoreApplication::processEvents();
+        content->show();
+        sub->show();
+        QCoreApplication::processEvents();
+        assert(sub->size() == QSize(680, 480));
+        sub->showMaximized();
+        QCoreApplication::processEvents();
+        assert(!sub->isMaximized());
+        assert(sub->size() == origSize);
+
+        // 7d. WorkspaceImageWindow retains standard maximize/restore behavior
+        auto img = std::make_shared<GrayscaleImage>(64, 64);
+        QMdiSubWindow* imgSub = area.addElementView("test_img", WorkspaceElement(img), /*visible=*/true);
+        assert(imgSub != nullptr);
+        QCoreApplication::processEvents();
+        assert(imgSub->size() == QSize(800, 600));
+
+        imgSub->showMaximized();
+        QCoreApplication::processEvents();
+        assert(imgSub->isMaximized());
+
+        imgSub->showNormal();
+        QCoreApplication::processEvents();
+        assert(!imgSub->isMaximized());
+        assert(imgSub->size() == QSize(800, 600));
+
+        // 7e. 3-tier MDI Z-ordering: Algorithm > Informational > Image, with last-focused occlusion per tier
+        auto img2 = std::make_shared<GrayscaleImage>(64, 64);
+        QMdiSubWindow* imgSub2 = area.addElementView("test_img_2", WorkspaceElement(img2), /*visible=*/true);
+        QMdiSubWindow* info1 = area.addSubWindow(new QWidget(), MdiLayer::Informational);
+        QMdiSubWindow* info2 = area.addSubWindow(new QWidget(), MdiLayer::Informational);
+        QMdiSubWindow* algo2 = area.addSubWindow(new QWidget(), MdiLayer::Algorithm);
+        info1->resize(300, 200); info1->show();
+        info2->resize(300, 200); info2->show();
+        algo2->resize(300, 200); algo2->show();
+        QCoreApplication::processEvents();
+
+        auto zIndex = [&area](QMdiSubWindow* target) {
+            const auto& kids = area.viewport()->children();
+            for (int i = 0; i < kids.size(); ++i) {
+                if (kids[i] == target) return i;
+            }
+            return -1;
+        };
+        auto checkTierOrder = [&]() {
+            int maxImg  = std::max(zIndex(imgSub), zIndex(imgSub2));
+            int minInfo = std::min(zIndex(info1), zIndex(info2));
+            int maxInfo = std::max(zIndex(info1), zIndex(info2));
+            int minAlgo = std::min(zIndex(sub), zIndex(algo2));
+            assert(maxImg >= 0 && minInfo > maxImg && minAlgo > maxInfo);
+        };
+
+        checkTierOrder();
+
+        // Focusing imgSub raises it over imgSub2, stays under Informational & Algorithm, keeps active focus
+        area.setActiveSubWindow(imgSub);
+        imgSub->raise();
+        QCoreApplication::processEvents();
+        checkTierOrder();
+        assert(zIndex(imgSub) > zIndex(imgSub2));
+        assert(area.activeSubWindow() == imgSub);
+
+        // Focusing info1 raises it over info2, stays under Algorithm and preserves Image tier order
+        area.setActiveSubWindow(info1);
+        info1->raise();
+        QCoreApplication::processEvents();
+        checkTierOrder();
+        assert(zIndex(info1) > zIndex(info2));
+        assert(zIndex(imgSub) > zIndex(imgSub2));
+
+        // Focusing sub (Algorithm) raises it over algo2 while preserving lower tiers
+        area.setActiveSubWindow(sub);
+        sub->raise();
+        QCoreApplication::processEvents();
+        checkTierOrder();
+        assert(zIndex(sub) > zIndex(algo2));
+        assert(zIndex(info1) > zIndex(info2));
+        assert(zIndex(imgSub) > zIndex(imgSub2));
+
+        // Maximizing an image keeps it below Informational & Algorithm tiers
+        imgSub->showMaximized();
+        QCoreApplication::processEvents();
+        assert(imgSub->isMaximized());
+        checkTierOrder();
+        imgSub->showNormal();
+        QCoreApplication::processEvents();
 
         std::cout << "PASSED" << std::endl;
     }

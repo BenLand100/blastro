@@ -150,7 +150,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     // Create the persistent MDI Log window
     LogWindow* logWindow = new LogWindow(this);
-    QMdiSubWindow* logSub = m_workspaceArea->addSubWindow(logWindow);
+    QMdiSubWindow* logSub = m_workspaceArea->addSubWindow(logWindow, MdiLayer::Informational);
     logSub->setWindowTitle("Process Console");
     logSub->resize(600, 200);
     logSub->show();
@@ -297,7 +297,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_historyDlg     = new HistoryDialog(this);
     m_workflowDlg    = new WorkflowDialog(m_workspace, this);
 
-    m_historySub = m_workspaceArea->addSubWindow(m_historyDlg);
+    m_historySub = m_workspaceArea->addSubWindow(m_historyDlg, MdiLayer::Informational);
     m_historySub->setWindowTitle("Operation History");
     m_historySub->setAttribute(Qt::WA_DeleteOnClose, false);
     m_historySub->hide();
@@ -1071,7 +1071,7 @@ void MainWindow::updateWindowMenu() {
 
 void MainWindow::restoreProcessConsole() {
     LogWindow* logWindow = new LogWindow(this);
-    QMdiSubWindow* logSub = m_workspaceArea->addSubWindow(logWindow);
+    QMdiSubWindow* logSub = m_workspaceArea->addSubWindow(logWindow, MdiLayer::Informational);
     logSub->setWindowTitle("Process Console");
     logSub->resize(600, 200);
     logSub->show();
@@ -1121,8 +1121,18 @@ void MainWindow::onOpenPreferences() {
 
     PreferencesWindow* dlg = new PreferencesWindow(this);
     connect(dlg, &PreferencesWindow::preferencesSaved, this, &MainWindow::refreshRcAstroTools);
+    connect(dlg, &PreferencesWindow::preferencesSaved, this, [this]() {
+        if (!m_workspaceArea) return;
+        for (QMdiSubWindow* sub : m_workspaceArea->subWindowList()) {
+            if (auto* imgWin = qobject_cast<WorkspaceImageWindow*>(sub->widget())) {
+                if (auto* view = imgWin->imageView()) {
+                    view->viewport()->update();
+                }
+            }
+        }
+    });
     connect(dlg, &PreferencesWindow::pclPluginsCleared, this, &MainWindow::clearLoadedPclPlugins);
-    QMdiSubWindow* sub = m_workspaceArea->addSubWindow(dlg);
+    QMdiSubWindow* sub = m_workspaceArea->addSubWindow(dlg, MdiLayer::Informational);
     sub->setAttribute(Qt::WA_DeleteOnClose);
     sub->show();
 }

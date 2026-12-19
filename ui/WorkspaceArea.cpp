@@ -22,8 +22,90 @@
 #include <QVBoxLayout>
 #include <QMessageBox>
 #include <QIcon>
+#include <QWindowStateChangeEvent>
 
 namespace blastro {
+
+WorkspaceSubWindow::WorkspaceSubWindow(QWidget* parent, Qt::WindowFlags flags)
+    : QMdiSubWindow(parent, flags) {}
+
+void WorkspaceSubWindow::setOriginalSize(const QSize& size) {
+    if (size.isValid()) {
+        m_originalSize = size;
+    }
+}
+
+void WorkspaceSubWindow::captureOriginalSizeIfUnset() {
+    if (m_originalSize.isValid()) return;
+    ensurePolished();
+    if (testAttribute(Qt::WA_Resized) && size().isValid()) {
+        m_originalSize = size();
+        return;
+    }
+    QSize hint = sizeHint().expandedTo(minimumSizeHint());
+    if (hint.isValid()) {
+        m_originalSize = hint;
+    } else if (size().isValid()) {
+        m_originalSize = size();
+    }
+}
+
+void WorkspaceSubWindow::restoreOriginalSize() {
+    if (m_originalSize.isValid()) {
+        resize(m_originalSize);
+    }
+}
+
+void WorkspaceSubWindow::setLayer(MdiLayer layer) {
+    if (m_layer == layer) return;
+    m_layer = layer;
+    if (auto* ws = qobject_cast<WorkspaceArea*>(mdiArea())) {
+        ws->enforceLayerOrder();
+    }
+}
+
+bool WorkspaceSubWindow::event(QEvent* event) {
+    const bool handled = QMdiSubWindow::event(event);
+    if (event->type() == QEvent::ZOrderChange) {
+        if (auto* ws = qobject_cast<WorkspaceArea*>(mdiArea())) {
+            ws->enforceLayerOrder();
+        }
+    }
+    return handled;
+}
+
+void WorkspaceSubWindow::showEvent(QShowEvent* event) {
+    QMdiSubWindow::showEvent(event);
+    if (!m_originalSize.isValid() && !isMinimized() && !isMaximized() && size().isValid()) {
+        m_originalSize = size();
+    }
+    if (auto* ws = qobject_cast<WorkspaceArea*>(mdiArea())) {
+        ws->enforceLayerOrder();
+    }
+}
+
+void WorkspaceSubWindow::changeEvent(QEvent* event) {
+    if (m_maximizeRestoresOriginalSize && event->type() == QEvent::WindowStateChange) {
+        if (m_handlingMaximize) {
+            return;
+        }
+        if (windowState() & Qt::WindowMaximized) {
+            auto* stateEvent = static_cast<QWindowStateChangeEvent*>(event);
+            const bool wasMinimized = (stateEvent->oldState() & Qt::WindowMinimized) != 0;
+
+            m_handlingMaximize = true;
+            setWindowState(windowState() & ~(Qt::WindowMaximized | Qt::WindowMinimized));
+            m_handlingMaximize = false;
+
+            if (wasMinimized) {
+                QMdiSubWindow::changeEvent(event);
+            }
+            restoreOriginalSize();
+            return;
+        }
+    }
+    QMdiSubWindow::changeEvent(event);
+}
 
 WorkspaceArea::WorkspaceArea(QWidget* parent)
     : QMdiArea(parent) {
@@ -31,6 +113,9 @@ WorkspaceArea::WorkspaceArea(QWidget* parent)
     setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     setStyleSheet("background-color: #121212;");
+    connect(this, &QMdiArea::subWindowActivated, this, [this](QMdiSubWindow*) {
+        enforceLayerOrder();
+    });
 }
 
 WorkspaceArea::~WorkspaceArea() {
@@ -41,6 +126,71 @@ WorkspaceArea::~WorkspaceArea() {
         }
     }
     m_subWindows.clear();
+}
+
+QMdiSubWindow* WorkspaceArea::addSubWindow(QWidget* widget, Qt::WindowFlags windowFlags) {
+    return addSubWindow(widget, MdiLayer::Algorithm, windowFlags);
+}
+
+QMdiSubWindow* WorkspaceArea::addSubWindow(QWidget* widget, MdiLayer layer, Qt::WindowFlags windowFlags) {
+    if (!widget) return nullptr;
+    if (auto* existing = qobject_cast<QMdiSubWindow*>(widget)) {
+        if (auto* wsSub = qobject_cast<WorkspaceSubWindow*>(existing)) {
+            wsSub->setLayer(layer);
+        }
+        return QMdiArea::addSubWindow(existing, windowFlags);
+    }
+    auto* sub = new WorkspaceSubWindow(viewport(), windowFlags);
+    sub->setAttribute(Qt::WA_DeleteOnClose);
+    sub->setLayer(layer);
+    sub->setWidget(widget);
+    QMdiSubWindow* result = QMdiArea::addSubWindow(sub, windowFlags);
+    enforceLayerOrder();
+    return result;
+}
+
+void WorkspaceArea::enforceLayerOrder() {
+    if (m_destroying || m_enforcingLayerOrder) return;
+    QWidget* vp = viewport();
+    if (!vp) return;
+
+    QList<WorkspaceSubWindow*> current;
+    for (QObject* child : vp->children()) {
+        if (auto* sub = qobject_cast<WorkspaceSubWindow*>(child)) {
+            if (sub->isVisible()) {
+                current.append(sub);
+            }
+        }
+    }
+    if (current.size() < 2) return;
+
+    QList<WorkspaceSubWindow*> desired;
+    desired.reserve(current.size());
+    for (int tier = static_cast<int>(MdiLayer::Image);
+         tier <= static_cast<int>(MdiLayer::Algorithm); ++tier) {
+        for (WorkspaceSubWindow* sub : current) {
+            if (static_cast<int>(sub->layer()) == tier) {
+                desired.append(sub);
+            }
+        }
+    }
+
+    if (current == desired) return;
+
+    m_enforcingLayerOrder = true;
+    auto currentIndexOf = [vp](const WorkspaceSubWindow* target) {
+        const auto& kids = vp->children();
+        for (int i = 0; i < kids.size(); ++i) {
+            if (kids[i] == target) return i;
+        }
+        return -1;
+    };
+    for (int i = desired.size() - 2; i >= 0; --i) {
+        if (currentIndexOf(desired[i]) > currentIndexOf(desired[i + 1])) {
+            desired[i]->stackUnder(desired[i + 1]);
+        }
+    }
+    m_enforcingLayerOrder = false;
 }
 
 QMdiSubWindow* WorkspaceArea::addElementView(const QString& name, const WorkspaceElement& element, bool visible) {
@@ -58,11 +208,15 @@ QMdiSubWindow* WorkspaceArea::addElementView(const QString& name, const Workspac
     connect(viewWidget, &WorkspaceImageWindow::renameRequested, this, &WorkspaceArea::elementRenameRequested);
 
     // Create MDI subwindow
-    QMdiSubWindow* sub = addSubWindow(viewWidget);
+    QMdiSubWindow* sub = addSubWindow(viewWidget, MdiLayer::Image);
     sub->setWindowTitle(name);
     sub->setWindowIcon(QIcon(":/icons/bl_symbol_icon.png"));
     sub->setAttribute(Qt::WA_DeleteOnClose);
     sub->resize(800, 600);
+    if (auto* wsSub = qobject_cast<WorkspaceSubWindow*>(sub)) {
+        wsSub->setOriginalSize(QSize(800, 600));
+        wsSub->setMaximizeRestoresOriginalSize(false);
+    }
     
     // Calculate cascading position: offset in x and y sequentially, then offset in x and repeat
     int startX = 15;

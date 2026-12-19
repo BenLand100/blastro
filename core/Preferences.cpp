@@ -61,6 +61,7 @@ Preferences::Preferences() {
     m_graXpertBinaryPath = "";
     m_graXpertUseGpu = true;
     m_histogramLineWidth = 1.5f;
+    m_interpolateZoomedPixels = false;
 
     m_apassPrimaryUrl = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
     m_apassBackupUrl = "https://tapvizier.u-strasbg.fr/TAPVizieR/tap/sync";
@@ -466,6 +467,16 @@ void Preferences::setHistogramLineWidth(float width) {
     m_histogramLineWidth = width;
 }
 
+bool Preferences::getInterpolateZoomedPixels() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_interpolateZoomedPixels;
+}
+
+void Preferences::setInterpolateZoomedPixels(bool interpolate) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_interpolateZoomedPixels = interpolate;
+}
+
 std::string Preferences::getApassPrimaryUrl() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_apassPrimaryUrl;
@@ -608,6 +619,7 @@ void Preferences::load() {
     }
     
     m_histogramLineWidth = settings.value("ui/histogram_line_width", 1.5).toFloat();
+    m_interpolateZoomedPixels = settings.value("ui/interpolate_zoomed_pixels", false).toBool();
 }
 
 void Preferences::save() {
@@ -655,6 +667,7 @@ void Preferences::save() {
     settings.setValue("Preferences/UpdateRepositories", reposList);
     
     settings.setValue("ui/histogram_line_width", static_cast<double>(m_histogramLineWidth));
+    settings.setValue("ui/interpolate_zoomed_pixels", m_interpolateZoomedPixels);
 }
 
 } // namespace blastro

@@ -28,11 +28,54 @@ namespace blastro {
 
 class WorkspaceImageWindow;
 
+enum class MdiLayer {
+    Image = 0,
+    Informational = 1,
+    Algorithm = 2
+};
+
+class WorkspaceSubWindow : public QMdiSubWindow {
+    Q_OBJECT
+public:
+    explicit WorkspaceSubWindow(QWidget* parent = nullptr,
+                                Qt::WindowFlags flags = Qt::WindowFlags());
+
+    QSize originalSize() const { return m_originalSize; }
+    void setOriginalSize(const QSize& size);
+    void captureOriginalSizeIfUnset();
+    void restoreOriginalSize();
+
+    bool maximizeRestoresOriginalSize() const { return m_maximizeRestoresOriginalSize; }
+    void setMaximizeRestoresOriginalSize(bool enabled) { m_maximizeRestoresOriginalSize = enabled; }
+
+    MdiLayer layer() const { return m_layer; }
+    void setLayer(MdiLayer layer);
+
+protected:
+    bool event(QEvent* event) override;
+    void showEvent(QShowEvent* showEvent) override;
+    void changeEvent(QEvent* changeEvent) override;
+
+private:
+    QSize m_originalSize;
+    MdiLayer m_layer = MdiLayer::Algorithm;
+    bool m_maximizeRestoresOriginalSize = true;
+    bool m_handlingMaximize = false;
+};
+
 class WorkspaceArea : public QMdiArea {
     Q_OBJECT
 public:
     explicit WorkspaceArea(QWidget* parent = nullptr);
     ~WorkspaceArea() override;
+
+    // Wraps widgets in WorkspaceSubWindow with tiered Z-order and maximize behavior
+    QMdiSubWindow* addSubWindow(QWidget* widget, Qt::WindowFlags windowFlags = Qt::WindowFlags());
+    QMdiSubWindow* addSubWindow(QWidget* widget, MdiLayer layer, Qt::WindowFlags windowFlags = Qt::WindowFlags());
+
+    // Enforces 3-tier Z-order (Algorithm > Informational > Image) while preserving
+    // last-focused occlusion order within each tier.
+    void enforceLayerOrder();
 
     // Adds a workspace element visually as an MDI window (visible or hidden)
     QMdiSubWindow* addElementView(const QString& name, const WorkspaceElement& element, bool visible = true);
@@ -63,6 +106,7 @@ signals:
 private:
     QMap<QString, QMdiSubWindow*> m_subWindows;
     bool m_destroying = false;
+    bool m_enforcingLayerOrder = false;
     int m_cascadeIndex = 0;
     int m_cascadeColumn = 0;
 };

@@ -79,6 +79,7 @@ private:
     QSpinBox* m_threadSpin;
     QSpinBox* m_ramSpin;
     QDoubleSpinBox* m_histLineWidthSpin;
+    QCheckBox* m_interpolateZoomChk;
     QListWidget* m_reposListWidget;
     QLineEdit* m_newRepoEdit;
 

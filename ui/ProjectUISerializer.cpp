@@ -21,6 +21,7 @@
 #include "core/PresetRegistry.h"
 #include "core/Preferences.h"
 #include "ui/MainWindow.h"
+#include "ui/WorkspaceArea.h"
 #include "ui/WorkspaceImageWindow.h"
 #include "ui/StretchingDialog.h"
 #include "ui/BackgroundExtractionDialog.h"
@@ -180,10 +181,20 @@ static void restoreMdiToolWindows(const QJsonArray& arr,
 
         if (open) {
             if (!sub) {
-                sub = mdi->addSubWindow(widget);
+                if (auto* ws = qobject_cast<WorkspaceArea*>(mdi)) {
+                    MdiLayer layer = (type == "log" || type == "history")
+                        ? MdiLayer::Informational
+                        : MdiLayer::Algorithm;
+                    sub = ws->addSubWindow(widget, layer);
+                } else {
+                    sub = mdi->addSubWindow(widget);
+                }
             }
             if (entry.contains("subwindow")) {
                 QJsonObject sw = entry["subwindow"].toObject();
+                if (auto* wsSub = qobject_cast<WorkspaceSubWindow*>(sub)) {
+                    wsSub->captureOriginalSizeIfUnset();
+                }
                 sub->move(sw["x"].toInt(), sw["y"].toInt());
                 sub->resize(sw["width"].toInt(), sw["height"].toInt());
                 if (sw["minimized"].toBool()) {

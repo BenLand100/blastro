@@ -108,6 +108,9 @@ public:
     float getHistogramLineWidth() const;
     void setHistogramLineWidth(float width);
 
+    bool getInterpolateZoomedPixels() const;
+    void setInterpolateZoomedPixels(bool interpolate);
+
     // Catalog mirror configurations
     std::string getApassPrimaryUrl() const;
     void setApassPrimaryUrl(const std::string& url);
@@ -166,6 +169,7 @@ private:
     std::string m_graXpertBinaryPath;
     bool m_graXpertUseGpu = true;
     float m_histogramLineWidth;
+    bool m_interpolateZoomedPixels = false;
 
     std::string m_apassPrimaryUrl;
     std::string m_apassBackupUrl;

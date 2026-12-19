@@ -17,6 +17,7 @@
  */
 
 #include "ImageView.h"
+#include "core/Preferences.h"
 #include "algorithms/StretchingAlgorithm.h"
 #include <QScrollBar>
 #include <QMouseEvent>
@@ -1361,6 +1362,7 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
     // 4. Render loop
     int stepX = std::max(1, static_cast<int>(dx));
     int stepY = std::max(1, static_cast<int>(dy));
+    const bool interpolateZoom = Preferences::instance().getInterpolateZoomedPixels();
 
     #pragma omp parallel for schedule(static)
     for (int vy = 0; vy < vpH; ++vy) {
@@ -1368,8 +1370,8 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
         double sy = p0.y() + vy * dy;
         double sx = p0.x();
         for (int vx = 0; vx < vpW; ++vx, sx += dx) {
-            int isx = static_cast<int>(sx);
-            int isy = static_cast<int>(sy);
+            int isx = static_cast<int>(std::floor(sx));
+            int isy = static_cast<int>(std::floor(sy));
 
             if (isx >= 0 && isx < imgW && isy >= 0 && isy < imgH) {
                 float r = 0.0f, g = 0.0f, b = 0.0f, val = 0.0f;
@@ -1401,7 +1403,7 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
                             val = sumV / cnt;
                         }
                     }
-                } else if (dx < 1.0 && dy < 1.0 && isx + 1 < imgW && isy + 1 < imgH) {
+                } else if (interpolateZoom && dx < 1.0 && dy < 1.0 && isx + 1 < imgW && isy + 1 < imgH) {
                     int x0 = isx;
                     int y0 = isy;
                     int x1 = x0 + 1;

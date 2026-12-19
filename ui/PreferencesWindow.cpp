@@ -232,6 +232,11 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     m_histLineWidthSpin->setSingleStep(0.1);
     m_histLineWidthSpin->setDecimals(1);
     sysForm->addRow("Histogram Trace Thickness:", m_histLineWidthSpin);
+
+    m_interpolateZoomChk = new QCheckBox("Bilinear interpolation when zoomed past 1:1", this);
+    m_interpolateZoomChk->setToolTip(
+        "When unchecked (default), zooming past 1:1 displays crisp nearest-neighbor pixels.");
+    sysForm->addRow("Zoom Interpolation:", m_interpolateZoomChk);
     
     generalLayout->addWidget(sysGroup);
     generalLayout->addStretch(1);
@@ -451,6 +456,7 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     m_threadSpin->setValue(prefs.getThreadCount());
     m_ramSpin->setValue(prefs.getMaxRamUsage());
     m_histLineWidthSpin->setValue(prefs.getHistogramLineWidth());
+    m_interpolateZoomChk->setChecked(prefs.getInterpolateZoomedPixels());
 
     m_apassPrimaryEdit->setText(QString::fromStdString(prefs.getApassPrimaryUrl()));
     m_apassBackupEdit->setText(QString::fromStdString(prefs.getApassBackupUrl()));
@@ -655,6 +661,7 @@ void PreferencesWindow::onSaveClicked() {
     prefs.setThreadCount(m_threadSpin->value());
     prefs.setMaxRamUsage(m_ramSpin->value());
     prefs.setHistogramLineWidth(m_histLineWidthSpin->value());
+    prefs.setInterpolateZoomedPixels(m_interpolateZoomChk->isChecked());
 
     prefs.setApassPrimaryUrl(m_apassPrimaryEdit->text().trimmed().toStdString());
     prefs.setApassBackupUrl(m_apassBackupEdit->text().trimmed().toStdString());
