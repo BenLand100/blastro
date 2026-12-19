@@ -151,61 +151,47 @@ AlignmentResult ConstellationMatcher::match(const std::vector<Star>& refStars,
             if (numInliers < 3) break;
 
             if (localUseAffine) {
-                double sum_x = 0, sum_y = 0, sum_xx = 0, sum_xy = 0, sum_yy = 0;
-                double sum_rx = 0, sum_ry = 0;
-                double sum_x_rx = 0, sum_y_rx = 0;
-                double sum_x_ry = 0, sum_y_ry = 0;
-                double n = 0;
-
+                double mrx = 0.0, mry = 0.0, mtx = 0.0, mty = 0.0;
                 for (size_t i = 0; i < pairs.size(); ++i) {
                     if (!inliers[i]) continue;
-                    double tx = pairs[i].target.x;
-                    double ty = pairs[i].target.y;
-                    double rx = pairs[i].ref.x;
-                    double ry = pairs[i].ref.y;
+                    mrx += pairs[i].ref.x;    mry += pairs[i].ref.y;
+                    mtx += pairs[i].target.x; mty += pairs[i].target.y;
+                }
+                mrx /= numInliers; mry /= numInliers;
+                mtx /= numInliers; mty /= numInliers;
 
-                    sum_x += tx;
-                    sum_y += ty;
-                    sum_xx += tx * tx;
-                    sum_yy += ty * ty;
-                    sum_xy += tx * ty;
-                    sum_rx += rx;
-                    sum_ry += ry;
-                    sum_x_rx += tx * rx;
-                    sum_y_rx += ty * rx;
-                    sum_x_ry += tx * ry;
-                    sum_y_ry += ty * ry;
-                    n += 1.0;
+                // Solve the centered 2x2 normal system for linear part (a, b; c, d)
+                // to avoid ill-conditioning on large sensor coordinates.
+                double Suu = 0.0, Suv = 0.0, Svv = 0.0;
+                double Sup = 0.0, Svp = 0.0, Suq = 0.0, Svq = 0.0;
+                for (size_t i = 0; i < pairs.size(); ++i) {
+                    if (!inliers[i]) continue;
+                    double u = pairs[i].target.x - mtx;
+                    double v = pairs[i].target.y - mty;
+                    double p = pairs[i].ref.x    - mrx;
+                    double q = pairs[i].ref.y    - mry;
+
+                    Suu += u * u;
+                    Suv += u * v;
+                    Svv += v * v;
+                    Sup += u * p;
+                    Svp += v * p;
+                    Suq += u * q;
+                    Svq += v * q;
                 }
 
-                double M00 = sum_xx, M01 = sum_xy, M02 = sum_x;
-                double M10 = sum_xy, M11 = sum_yy, M12 = sum_y;
-                double M20 = sum_x,  M21 = sum_y,  M22 = n;
-
-                double det = M00*(M11*M22 - M12*M21) - M01*(M10*M22 - M12*M20) + M02*(M10*M21 - M11*M20);
+                double det = Suu * Svv - Suv * Suv;
                 if (std::abs(det) < 1e-9) {
                     localUseAffine = false;
                 } else {
                     double invDet = 1.0 / det;
-                    double I00 = (M11*M22 - M12*M21) * invDet;
-                    double I01 = (M02*M21 - M01*M22) * invDet;
-                    double I02 = (M01*M12 - M02*M11) * invDet;
-                    
-                    double I10 = (M12*M20 - M10*M22) * invDet;
-                    double I11 = (M00*M22 - M02*M20) * invDet;
-                    double I12 = (M02*M10 - M00*M12) * invDet;
-                    
-                    double I20 = (M10*M21 - M11*M20) * invDet;
-                    double I21 = (M01*M20 - M00*M21) * invDet;
-                    double I22 = (M00*M11 - M01*M10) * invDet;
+                    double a = ( Svv * Sup - Suv * Svp) * invDet;
+                    double b = (-Suv * Sup + Suu * Svp) * invDet;
+                    double c = ( Svv * Suq - Suv * Svq) * invDet;
+                    double d = (-Suv * Suq + Suu * Svq) * invDet;
 
-                    double a  = I00 * sum_x_rx + I01 * sum_y_rx + I02 * sum_rx;
-                    double b  = I10 * sum_x_rx + I11 * sum_y_rx + I12 * sum_rx;
-                    double tx = I20 * sum_x_rx + I21 * sum_y_rx + I22 * sum_rx;
-
-                    double c  = I00 * sum_x_ry + I01 * sum_y_ry + I02 * sum_ry;
-                    double d  = I10 * sum_x_ry + I11 * sum_y_ry + I12 * sum_ry;
-                    double ty = I20 * sum_x_ry + I21 * sum_y_ry + I22 * sum_ry;
+                    double tx = mrx - (a * mtx + b * mty);
+                    double ty = mry - (c * mtx + d * mty);
 
                     trans = {a, b, tx, c, d, ty};
                     dx = tx;

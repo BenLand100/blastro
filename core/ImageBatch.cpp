@@ -115,12 +115,20 @@ bool ImageBatch::frameMetricValueUnlocked(int index, const std::string& metric, 
     }
     if (metric == "dx") {
         if (!meta.registered) return false;
-        outVal = meta.dx;
+        if (meta.sourceWidth > 0 && meta.sourceHeight > 0) {
+            outVal = MathUtils::centerShift(meta.transform, meta.sourceWidth, meta.sourceHeight).first;
+        } else {
+            outVal = meta.dx;
+        }
         return true;
     }
     if (metric == "dy") {
         if (!meta.registered) return false;
-        outVal = meta.dy;
+        if (meta.sourceWidth > 0 && meta.sourceHeight > 0) {
+            outVal = MathUtils::centerShift(meta.transform, meta.sourceWidth, meta.sourceHeight).second;
+        } else {
+            outVal = meta.dy;
+        }
         return true;
     }
     if (metric == "theta") {

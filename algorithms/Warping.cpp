@@ -21,6 +21,7 @@
 #include <cctype>
 #include <limits>
 #include <algorithm>
+#include <omp.h>
 
 namespace blastro {
 
@@ -85,15 +86,16 @@ GrayscaleImagePtr Warping::warpGrayscale(GrayscaleImagePtr src,
     // Parallelize pixel warping with OpenMP
     #pragma omp parallel for
     for (int y_out = 0; y_out < h_out; ++y_out) {
+        const double y_ref = (y_out + 0.5) / drizzleScale - 0.5;
+        const long outRowOffset = static_cast<long>(y_out) * w_out;
         for (int x_out = 0; x_out < w_out; ++x_out) {
-            double x_ref = x_out / drizzleScale;
-            double y_ref = y_out / drizzleScale;
+            const double x_ref = (x_out + 0.5) / drizzleScale - 0.5;
 
             // Backward mapping (resolving where the reference space lands in the input space)
             double x_img = inv_a * x_ref + inv_b * y_ref + inv_tx;
             double y_img = inv_c * x_ref + inv_d * y_ref + inv_ty;
 
-            long idx_out = y_out * w_out + x_out;
+            long idx_out = outRowOffset + x_out;
 
             if (interpolation == "lanczos3") {
                 int x0 = std::floor(x_img);
@@ -110,10 +112,10 @@ GrayscaleImagePtr Warping::warpGrayscale(GrayscaleImagePtr src,
                     bool has_nan = false;
 
                     for (int j = 0; j < 6; ++j) {
-                        int py = y0 - 2 + j;
+                        const long pyOff = static_cast<long>(y0 - 2 + j) * w_in;
                         for (int i = 0; i < 6; ++i) {
                             int px = x0 - 2 + i;
-                            float val = inData[py * w_in + px];
+                            float val = inData[pyOff + px];
                             if (std::isnan(val)) {
                                 has_nan = true;
                                 break;
@@ -146,10 +148,10 @@ GrayscaleImagePtr Warping::warpGrayscale(GrayscaleImagePtr src,
                     bool has_nan = false;
 
                     for (int j = 0; j < 8; ++j) {
-                        int py = y0 - 3 + j;
+                        const long pyOff = static_cast<long>(y0 - 3 + j) * w_in;
                         for (int i = 0; i < 8; ++i) {
                             int px = x0 - 3 + i;
-                            float val = inData[py * w_in + px];
+                            float val = inData[pyOff + px];
                             if (std::isnan(val)) {
                                 has_nan = true;
                                 break;
@@ -182,10 +184,10 @@ GrayscaleImagePtr Warping::warpGrayscale(GrayscaleImagePtr src,
                     bool has_nan = false;
 
                     for (int j = 0; j < 4; ++j) {
-                        int py = y0 - 1 + j;
+                        const long pyOff = static_cast<long>(y0 - 1 + j) * w_in;
                         for (int i = 0; i < 4; ++i) {
                             int px = x0 - 1 + i;
-                            float val = inData[py * w_in + px];
+                            float val = inData[pyOff + px];
                             if (std::isnan(val)) {
                                 has_nan = true;
                                 break;
@@ -216,10 +218,12 @@ GrayscaleImagePtr Warping::warpGrayscale(GrayscaleImagePtr src,
                     double u = x_img - x0;
                     double v = y_img - y0;
 
-                    float p00 = inData[y0 * w_in + x0];
-                    float p10 = inData[y0 * w_in + x1];
-                    float p01 = inData[y1 * w_in + x0];
-                    float p11 = inData[y1 * w_in + x1];
+                    const long row0 = static_cast<long>(y0) * w_in;
+                    const long row1 = static_cast<long>(y1) * w_in;
+                    float p00 = inData[row0 + x0];
+                    float p10 = inData[row0 + x1];
+                    float p01 = inData[row1 + x0];
+                    float p11 = inData[row1 + x1];
 
                     if (std::isnan(p00) || std::isnan(p10) || std::isnan(p01) || std::isnan(p11)) {
                         outData[idx_out] = std::numeric_limits<float>::quiet_NaN();
@@ -245,11 +249,12 @@ std::pair<GrayscaleImagePtr, GrayscaleImagePtr> Warping::warpDrizzleGrayscale(
     double dropShrink) {
     if (!src) return {nullptr, nullptr};
 
-    int w_in = src->width();
-    int h_in = src->height();
+    const int w_in = src->width();
+    const int h_in = src->height();
 
-    int w_out = std::round(w_in * drizzleScale);
-    int h_out = std::round(h_in * drizzleScale);
+    const int w_out = static_cast<int>(std::round(w_in * drizzleScale));
+    const int h_out = static_cast<int>(std::round(h_in * drizzleScale));
+    const size_t outPixels = static_cast<size_t>(w_out) * static_cast<size_t>(h_out);
 
     auto dataBuffer = std::make_shared<ImageBuffer>(w_out, h_out);
     auto weightBuffer = std::make_shared<ImageBuffer>(w_out, h_out);
@@ -258,81 +263,80 @@ std::pair<GrayscaleImagePtr, GrayscaleImagePtr> Warping::warpDrizzleGrayscale(
     const float* inData = src->buffer()->data();
 
     // Initialize with 0
-    std::fill(outData, outData + w_out * h_out, 0.0f);
-    std::fill(outWeight, outWeight + w_out * h_out, 0.0f);
+    std::fill(outData, outData + outPixels, 0.0f);
+    std::fill(outWeight, outWeight + outPixels, 0.0f);
 
-    double a = transform[0];
-    double b = transform[1];
-    double tx = transform[2];
-    double c = transform[3];
-    double d = transform[4];
-    double ty = transform[5];
+    const double a = transform[0];
+    const double b = transform[1];
+    const double tx = transform[2];
+    const double c = transform[3];
+    const double d = transform[4];
+    const double ty = transform[5];
 
-    // Forward map each input pixel to the output grid
-    #pragma omp parallel for
-    for (int y_in = 0; y_in < h_in; ++y_in) {
+    const double scaleX = std::sqrt(a * a + c * c) * drizzleScale;
+    const double scaleY = std::sqrt(b * b + d * d) * drizzleScale;
+    const double halfDropX = scaleX * dropShrink * 0.5;
+    const double halfDropY = scaleY * dropShrink * 0.5;
+
+    auto splatRow = [&](int y_in, auto&& accumulate) {
+        const long rowOffset = static_cast<long>(y_in) * w_in;
         for (int x_in = 0; x_in < w_in; ++x_in) {
-            float val = inData[y_in * w_in + x_in];
+            const float val = inData[rowOffset + x_in];
             if (std::isnan(val)) continue;
 
-            // Map the center of the input pixel
-            double x_mapped = a * x_in + b * y_in + tx;
-            double y_mapped = c * x_in + d * y_in + ty;
+            // Map pixel center (x_in, y_in) to reference center, shift by +0.5 into
+            // pixel-edge space [0, W] so output pixel px covers [px, px + 1] with
+            // zero half-pixel offset or blur on identity transforms.
+            const double x_mapped = (a * x_in + b * y_in + tx + 0.5) * drizzleScale;
+            const double y_mapped = (c * x_in + d * y_in + ty + 0.5) * drizzleScale;
 
-            // Scale to output grid
-            x_mapped *= drizzleScale;
-            y_mapped *= drizzleScale;
+            const double x_min = x_mapped - halfDropX;
+            const double x_max = x_mapped + halfDropX;
+            const double y_min = y_mapped - halfDropY;
+            const double y_max = y_mapped + halfDropY;
 
-            // Compute the size of the drop in the output space
-            // Assuming affine matrix has roughly uniform scaling, but technically
-            // an input pixel maps to a parallelogram. For simplicity and standard drizzle,
-            // we approximate it as a square drop on the output grid.
-            // A 1x1 input pixel has size `drizzleScale` in the output grid (ignoring scale from alignment transform itself).
-            // Actually, the alignment transform could scale the image.
-            double dropSizeX = drizzleScale * dropShrink;
-            double dropSizeY = drizzleScale * dropShrink;
-            
-            // For a more robust mapping considering the transform scaling:
-            double scaleX = std::sqrt(a*a + c*c) * drizzleScale;
-            double scaleY = std::sqrt(b*b + d*d) * drizzleScale;
-            dropSizeX = scaleX * dropShrink;
-            dropSizeY = scaleY * dropShrink;
+            const int px_min = std::max(0, static_cast<int>(std::floor(x_min)));
+            const int px_max = std::min(w_out - 1, static_cast<int>(std::floor(x_max)));
+            const int py_min = std::max(0, static_cast<int>(std::floor(y_min)));
+            const int py_max = std::min(h_out - 1, static_cast<int>(std::floor(y_max)));
 
-            double halfDropX = dropSizeX * 0.5;
-            double halfDropY = dropSizeY * 0.5;
-
-            double x_min = x_mapped - halfDropX;
-            double x_max = x_mapped + halfDropX;
-            double y_min = y_mapped - halfDropY;
-            double y_max = y_mapped + halfDropY;
-
-            int px_min = std::max(0, static_cast<int>(std::floor(x_min)));
-            int px_max = std::min(w_out - 1, static_cast<int>(std::floor(x_max)));
-            int py_min = std::max(0, static_cast<int>(std::floor(y_min)));
-            int py_max = std::min(h_out - 1, static_cast<int>(std::floor(y_max)));
-
-            // Compute overlaps for each output pixel the drop touches
             for (int py = py_min; py <= py_max; ++py) {
-                double out_y_min = py;
-                double out_y_max = py + 1.0;
-                double overlapY = std::max(0.0, std::min(y_max, out_y_max) - std::max(y_min, out_y_min));
+                const double overlapY = std::max(0.0, std::min(y_max, py + 1.0) - std::max(y_min, static_cast<double>(py)));
                 if (overlapY <= 0.0) continue;
 
+                const long outRowOffset = static_cast<long>(py) * w_out;
                 for (int px = px_min; px <= px_max; ++px) {
-                    double out_x_min = px;
-                    double out_x_max = px + 1.0;
-                    double overlapX = std::max(0.0, std::min(x_max, out_x_max) - std::max(x_min, out_x_min));
-                    
-                    double overlapArea = overlapX * overlapY;
+                    const double overlapX = std::max(0.0, std::min(x_max, px + 1.0) - std::max(x_min, static_cast<double>(px)));
+                    const double overlapArea = overlapX * overlapY;
                     if (overlapArea > 0.0) {
-                        long idx_out = py * w_out + px;
-                        #pragma omp atomic
-                        outData[idx_out] += static_cast<float>(val * overlapArea);
-                        #pragma omp atomic
-                        outWeight[idx_out] += static_cast<float>(overlapArea);
+                        accumulate(outRowOffset + px, static_cast<float>(val * overlapArea), static_cast<float>(overlapArea));
                     }
                 }
             }
+        }
+    };
+
+    // Forward map each input pixel to the output grid.
+    // When already inside an outer OpenMP parallel region (e.g. frame-level parallelism
+    // in AlignAlgorithm), skip nested parallelism and hardware atomics entirely.
+    if (omp_in_parallel()) {
+        auto accSerial = [&](long idx_out, float weightedVal, float area) {
+            outData[idx_out] += weightedVal;
+            outWeight[idx_out] += area;
+        };
+        for (int y_in = 0; y_in < h_in; ++y_in) {
+            splatRow(y_in, accSerial);
+        }
+    } else {
+        auto accAtomic = [&](long idx_out, float weightedVal, float area) {
+            #pragma omp atomic
+            outData[idx_out] += weightedVal;
+            #pragma omp atomic
+            outWeight[idx_out] += area;
+        };
+        #pragma omp parallel for
+        for (int y_in = 0; y_in < h_in; ++y_in) {
+            splatRow(y_in, accAtomic);
         }
     }
 
@@ -473,8 +477,7 @@ Warping::DrizzleRGBResult Warping::warpDrizzleCFA(
     const double halfDropX = scaleX * dropShrink * 0.5;
     const double halfDropY = scaleY * dropShrink * 0.5;
 
-    #pragma omp parallel for
-    for (int y_in = 0; y_in < h_in; ++y_in) {
+    auto splatRow = [&](int y_in, auto&& accumulate) {
         const int yPhase = y_in & 1;
         const long rowOffset = static_cast<long>(y_in) * w_in;
         for (int x_in = 0; x_in < w_in; ++x_in) {
@@ -485,8 +488,11 @@ Warping::DrizzleRGBResult Warping::warpDrizzleCFA(
             float* chData = outData[ch];
             float* chWeight = outWeight[ch];
 
-            const double x_mapped = (a * x_in + b * y_in + tx) * drizzleScale;
-            const double y_mapped = (c * x_in + d * y_in + ty) * drizzleScale;
+            // Map pixel center (x_in, y_in) to reference center, shift by +0.5 into
+            // pixel-edge space [0, W] so output pixel px covers [px, px + 1] with
+            // zero half-pixel offset or blur on identity transforms.
+            const double x_mapped = (a * x_in + b * y_in + tx + 0.5) * drizzleScale;
+            const double y_mapped = (c * x_in + d * y_in + ty + 0.5) * drizzleScale;
 
             const double x_min = x_mapped - halfDropX;
             const double x_max = x_mapped + halfDropX;
@@ -507,14 +513,34 @@ Warping::DrizzleRGBResult Warping::warpDrizzleCFA(
                     const double overlapX = std::max(0.0, std::min(x_max, px + 1.0) - std::max(x_min, static_cast<double>(px)));
                     const double overlapArea = overlapX * overlapY;
                     if (overlapArea > 0.0) {
-                        const long idx_out = outRowOffset + px;
-                        #pragma omp atomic
-                        chData[idx_out] += static_cast<float>(val * overlapArea);
-                        #pragma omp atomic
-                        chWeight[idx_out] += static_cast<float>(overlapArea);
+                        accumulate(chData, chWeight, outRowOffset + px,
+                                   static_cast<float>(val * overlapArea), static_cast<float>(overlapArea));
                     }
                 }
             }
+        }
+    };
+
+    // When already inside an outer OpenMP parallel region (e.g. frame-level parallelism
+    // in AlignAlgorithm), skip nested parallelism and hardware atomics entirely.
+    if (omp_in_parallel()) {
+        auto accSerial = [](float* chData, float* chWeight, long idx_out, float weightedVal, float area) {
+            chData[idx_out] += weightedVal;
+            chWeight[idx_out] += area;
+        };
+        for (int y_in = 0; y_in < h_in; ++y_in) {
+            splatRow(y_in, accSerial);
+        }
+    } else {
+        auto accAtomic = [](float* chData, float* chWeight, long idx_out, float weightedVal, float area) {
+            #pragma omp atomic
+            chData[idx_out] += weightedVal;
+            #pragma omp atomic
+            chWeight[idx_out] += area;
+        };
+        #pragma omp parallel for
+        for (int y_in = 0; y_in < h_in; ++y_in) {
+            splatRow(y_in, accAtomic);
         }
     }
 

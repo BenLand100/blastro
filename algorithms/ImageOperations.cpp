@@ -343,18 +343,19 @@ QRect findLargestBoundingRectangle(const std::vector<FrameTransformInfo>& frames
     int maxArea = 0;
     QRect bestRect(0, 0, 0, 0);
 
+    const double halfShift = 0.5 / drizzleScale - 0.5;
     for (int y = 0; y < targetH; ++y) {
-        double yt = y / drizzleScale;
+        double yt = y / drizzleScale + halfShift;
 
         int rowStart = 0;
         int rowEnd = targetW - 1;
 
         for (const auto& f : invFrames) {
             double Mx = f.inv_a / drizzleScale;
-            double Cx = f.inv_b * yt + f.inv_tx;
+            double Cx = f.inv_a * halfShift + f.inv_b * yt + f.inv_tx;
 
             double My = f.inv_c / drizzleScale;
-            double Cy = f.inv_d * yt + f.inv_ty;
+            double Cy = f.inv_c * halfShift + f.inv_d * yt + f.inv_ty;
 
             // Solve L <= M * X + C <= U without int32 overflow when |M| is small (e.g. tiny residual rotation).
             auto updateRange = [&](double M, double C, double L, double U) {

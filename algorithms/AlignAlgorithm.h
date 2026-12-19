@@ -18,6 +18,7 @@
 
 #pragma once
 #include "Algorithm.h"
+#include "core/ImageBatch.h"
 
 namespace blastro {
 
@@ -30,6 +31,10 @@ public:
     void execute(WorkspaceRegistry& workspace, 
                  const std::map<std::string, std::string>& config, 
                  ProgressCallback progress = nullptr) override;
+
+    // Selects the registered, selected frame whose mapped image center is closest
+    // to the mean mapped image center (invariant to rotation and 180-deg meridian flips).
+    static int findCentermostFrame(const ImageBatchPtr& batch);
 };
 
 } // namespace blastro

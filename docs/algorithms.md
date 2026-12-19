@@ -38,8 +38,9 @@ To process large astronomical frames with thousands of stars quickly, `StarFinde
 
 ## 3. High-Performance Image Alignment & Interpolation
 
-- **Affine Transformation Solving**: RANSAC constellation matching fits a 6-element affine matrix mapping target coordinates to reference coordinates.
-- **Matrix Composition**: Sub-pixel relative alignments multiply target transformation matrices by the inverse of reference transformation matrices ($T_{\text{target}} \times T_{\text{ref}}^{-1}$).
+- **Affine Transformation Solving**: RANSAC constellation matching fits a 6-element affine matrix (via centroid-centered 2x2 normal equations for numerical conditioning) or 2D rigid Procrustes transform mapping target coordinates to reference coordinates.
+- **Matrix Composition & Center-Oriented Metrics**: Sub-pixel relative alignments compose $T_{\text{ref}}^{-1} \times T_{\text{frame}}$ (preserving full 6-DOF affine `ref_transform` across mutual stack alignment). Centermost-frame selection (`AlignAlgorithm::findCentermostFrame`) and reported/filtered `dx`/`dy` metrics (`MathUtils::centerShift`) evaluate the mapped geometric center $(c_x, c_y)$ so rotations and 180° meridian flips remain invariant.
+- **Pixel-Center Coordinate Convention**: `StarFinder`, `ConstellationMatcher`, `Warping::warpGrayscale`, `Warping::warpDrizzle*`, and `ImageOperations::findLargestBoundingRectangle` share a unified pixel-center convention (`(x_out + 0.5) / scale - 0.5` for backward mapping, `(x_ref + 0.5) * scale` for drizzle forward splatting), guaranteeing zero half-pixel offset or blur on identity transforms and symmetric border coverage at `>1x` upscale.
 - **Advanced Interpolators**: Supports Bilinear, Bicubic, Lanczos-3, Lanczos-4, standard Drizzle (mapping source pixel droplets to target grids tracking intensity and coverage weight maps), and **CFA Sparse Drizzle** (`Warping::warpDrizzleCFA`), which forward-maps raw un-debayered Bayer CFA photosites (`RGGB`, `BGGR`, `GBRG`, `GRBG`) directly into their native R, G, and B `(data, weight)` planes in a single OpenMP pass without prior demosaicing.
 - **CFA-Aware Upstream Helpers**:
   - `Warping::extractCFAGreenChannel()` extracts an artifact-free full-resolution Green channel in memory for `StarFindingAlgorithm` and BGE reference-grid placement on raw Bayer frames.

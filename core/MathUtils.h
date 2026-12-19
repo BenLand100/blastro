@@ -27,6 +27,10 @@ namespace MathUtils {
     std::array<double, 6> multiplyAffine(const std::array<double, 6>& A, const std::array<double, 6>& B);
     std::array<double, 6> invertAffine(const std::array<double, 6>& T);
     std::pair<double, double> transformPoint(const std::array<double, 6>& T, double x, double y);
+    // Center-oriented translation: shift of image center (cx, cy) under T.
+    // Invariant to pure rotation and 180-deg meridian flips around the image center.
+    // Falls back to (T[2], T[5]) when width <= 0 or height <= 0.
+    std::pair<double, double> centerShift(const std::array<double, 6>& T, int width, int height);
 
     // Statistics
     double computeMedian(std::vector<double>& values);

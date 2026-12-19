@@ -1201,8 +1201,9 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                     if (meta.registered) {
                         std::array<double, 6> T_final = MathUtils::multiplyAffine(T_combined, meta.transform);
                         meta.transform = T_final;
-                        meta.dx = T_final[2];
-                        meta.dy = T_final[5];
+                        auto [cDx, cDy] = MathUtils::centerShift(T_final, meta.sourceWidth, meta.sourceHeight);
+                        meta.dx = cDx;
+                        meta.dy = cDy;
                         meta.theta = std::atan2(T_final[3] - T_final[1], T_final[0] + T_final[4]);
                         batch->setFrameMetadata(i, meta);
                     }
@@ -1215,59 +1216,30 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
         double globalRefDx = 0.0;
         double globalRefDy = 0.0;
         double globalRefTheta = 0.0;
+        std::array<double, 6> globalRefTransform = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
         std::string alignRefMode = config.count("align_ref_mode") ? config.at("align_ref_mode") : "average_center";
 
         if (alignMutually && !globalRefBatchName.empty()) {
             if (alignRefMode == "average_center") {
                 auto globalBatch = std::get<ImageBatchPtr>(workspace.getElement(globalRefBatchName));
-                int globalCount = globalBatch->count();
-                double sumDx = 0.0;
-                double sumDy = 0.0;
-                int validCount = 0;
-                for (int i = 0; i < globalCount; ++i) {
-                    if (globalBatch->isFrameSelected(i)) {
-                        FrameMetadata meta = globalBatch->frameMetadata(i);
-                        if (meta.registered) {
-                            sumDx += meta.dx;
-                            sumDy += meta.dy;
-                            validCount++;
-                        }
-                    }
-                }
-                if (validCount > 0) {
-                    double avgDx = sumDx / validCount;
-                    double avgDy = sumDy / validCount;
-                    double minDist = std::numeric_limits<double>::max();
-                    int centerFrameIdx = -1;
-                    for (int i = 0; i < globalCount; ++i) {
-                        if (globalBatch->isFrameSelected(i)) {
-                            FrameMetadata meta = globalBatch->frameMetadata(i);
-                            if (meta.registered) {
-                                double dist = (meta.dx - avgDx) * (meta.dx - avgDx) + 
-                                              (meta.dy - avgDy) * (meta.dy - avgDy);
-                                if (dist < minDist) {
-                                    minDist = dist;
-                                    centerFrameIdx = i;
-                                }
-                            }
-                        }
-                    }
-                    if (centerFrameIdx != -1) {
-                        FrameMetadata centerMeta = globalBatch->frameMetadata(centerFrameIdx);
-                        globalRefDx = centerMeta.dx;
-                        globalRefDy = centerMeta.dy;
-                        globalRefTheta = centerMeta.theta;
-                        hasCustomRef = true;
-                        Logger::info("Preprocessing", QString("Global Average Center Mode: Selected frame %1 in batch '%2' as center reference (offsets relative to global ref: dx=%3, dy=%4, theta=%5)")
-                                     .arg(centerFrameIdx)
-                                     .arg(QString::fromStdString(globalRefBatchName))
-                                     .arg(globalRefDx).arg(globalRefDy).arg(globalRefTheta));
-                    }
+                int centerFrameIdx = AlignAlgorithm::findCentermostFrame(globalBatch);
+                if (centerFrameIdx != -1) {
+                    FrameMetadata centerMeta = globalBatch->frameMetadata(centerFrameIdx);
+                    globalRefDx = centerMeta.dx;
+                    globalRefDy = centerMeta.dy;
+                    globalRefTheta = centerMeta.theta;
+                    globalRefTransform = centerMeta.transform;
+                    hasCustomRef = true;
+                    Logger::info("Preprocessing", QString("Global Average Center Mode: Selected frame %1 in batch '%2' as center reference (offsets relative to global ref: dx=%3, dy=%4, theta=%5)")
+                                 .arg(centerFrameIdx)
+                                 .arg(QString::fromStdString(globalRefBatchName))
+                                 .arg(globalRefDx).arg(globalRefDy).arg(globalRefTheta));
                 }
             } else if (alignRefMode == "registration") {
                 globalRefDx = 0.0;
                 globalRefDy = 0.0;
                 globalRefTheta = 0.0;
+                globalRefTransform = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
                 hasCustomRef = true;
             }
         }
@@ -1407,6 +1379,11 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 alignConfig["bayer_pattern"] = bayerPattern;
             }
             if (hasCustomRef) {
+                QStringList tfParts;
+                for (double v : globalRefTransform) {
+                    tfParts << QString::number(v, 'g', 17);
+                }
+                alignConfig["ref_transform"] = tfParts.join(",").toStdString();
                 alignConfig["ref_dx"] = QString::number(globalRefDx, 'g', 17).toStdString();
                 alignConfig["ref_dy"] = QString::number(globalRefDy, 'g', 17).toStdString();
                 alignConfig["ref_theta"] = QString::number(globalRefTheta, 'g', 17).toStdString();
@@ -1434,6 +1411,7 @@ void PreprocessingPipeline::execute(WorkspaceRegistry& workspace,
                 alignFpParams["bayer_pattern"] = bayerPattern;
             }
             if (hasCustomRef) {
+                alignFpParams["ref_transform"] = alignConfig["ref_transform"];
                 alignFpParams["ref_dx"] = alignConfig["ref_dx"];
                 alignFpParams["ref_dy"] = alignConfig["ref_dy"];
                 alignFpParams["ref_theta"] = alignConfig["ref_theta"];

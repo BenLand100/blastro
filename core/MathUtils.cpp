@@ -144,6 +144,17 @@ std::pair<double, double> transformPoint(const std::array<double, 6>& T, double 
     return {nx, ny};
 }
 
+std::pair<double, double> centerShift(const std::array<double, 6>& T, int width, int height) {
+    if (width <= 0 || height <= 0) {
+        return {T[2], T[5]};
+    }
+    const double cx = 0.5 * (width - 1);
+    const double cy = 0.5 * (height - 1);
+    const double mx = T[0] * cx + T[1] * cy + T[2];
+    const double my = T[3] * cx + T[4] * cy + T[5];
+    return {mx - cx, my - cy};
+}
+
 double computeMedian(std::vector<double>& values) {
     if (values.empty()) return 0.0;
     size_t n = values.size();

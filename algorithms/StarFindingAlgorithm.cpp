@@ -151,6 +151,8 @@ void StarFindingAlgorithm::execute(WorkspaceRegistry& workspace,
             meta.fwhm = avgFwhm;
             meta.snr = avgSnr;
             meta.skyBackground = bgMed;
+            meta.sourceWidth = channel->width();
+            meta.sourceHeight = channel->height();
             if (!dateObs.empty()) {
                 meta.dateObs = dateObs;
             }

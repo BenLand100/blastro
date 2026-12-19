@@ -115,14 +115,10 @@ double StatsPlotWidget::getValForFrame(int index) const {
     if (!m_batch || index < 0 || index >= m_batch->count()) {
         return 0.0;
     }
-    FrameMetadata meta = m_batch->frameMetadata(index);
-    if (m_metric == "starCount") return meta.starCount;
-    if (m_metric == "fwhm") return meta.fwhm;
-    if (m_metric == "snr") return meta.snr;
-    if (m_metric == "skyBackground") return meta.skyBackground;
-    if (m_metric == "dx") return meta.dx;
-    if (m_metric == "dy") return meta.dy;
-    if (m_metric == "theta") return meta.theta * 180.0 / M_PI; // Degrees
+    double val = 0.0;
+    if (m_batch->frameMetricValue(index, m_metric, val)) {
+        return val;
+    }
     return 0.0;
 }
 

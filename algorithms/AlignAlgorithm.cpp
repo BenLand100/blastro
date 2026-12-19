@@ -22,9 +22,11 @@
 #include "core/RGBImage.h"
 #include "core/ImageBatch.h"
 #include "core/TempDirectory.h"
+#include "core/MathUtils.h"
 #include "io/FitsIO.h"
 #include <stdexcept>
 #include <iostream>
+#include <sstream>
 #include <atomic>
 #include <cmath>
 #include <omp.h>
@@ -36,33 +38,115 @@
 
 namespace blastro {
 
-static std::array<double, 6> invertAffine(const std::array<double, 6>& T) {
-    double a = T[0], b = T[1], tx = T[2];
-    double c = T[3], d = T[4], ty = T[5];
-    double det = a * d - b * c;
-    if (std::abs(det) < 1e-9) {
-        return {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+static bool parseAffineTransform(const std::string& str, std::array<double, 6>& out) {
+    std::stringstream ss(str);
+    std::string tok;
+    std::array<double, 6> parsed{};
+    int idx = 0;
+    while (std::getline(ss, tok, ',')) {
+        if (idx >= 6) return false;
+        try {
+            parsed[idx++] = std::stod(tok);
+        } catch (...) {
+            return false;
+        }
     }
-    double inv_det = 1.0 / det;
-    double inv_a = d * inv_det;
-    double inv_b = -b * inv_det;
-    double inv_tx = (b * ty - d * tx) * inv_det;
-    double inv_c = -c * inv_det;
-    double inv_d = a * inv_det;
-    double inv_ty = (c * tx - a * ty) * inv_det;
-    return {inv_a, inv_b, inv_tx, inv_c, inv_d, inv_ty};
+    if (idx != 6) return false;
+    out = parsed;
+    return true;
 }
 
-static std::array<double, 6> multiplyAffine(const std::array<double, 6>& A, const std::array<double, 6>& B) {
-    double a  = A[0]*B[0] + A[1]*B[3];
-    double b  = A[0]*B[1] + A[1]*B[4];
-    double tx = A[0]*B[2] + A[1]*B[5] + A[2];
-    
-    double c  = A[3]*B[0] + A[4]*B[3];
-    double d  = A[3]*B[1] + A[4]*B[4];
-    double ty = A[3]*B[2] + A[4]*B[5] + A[5];
-    
-    return {a, b, tx, c, d, ty};
+int AlignAlgorithm::findCentermostFrame(const ImageBatchPtr& batch) {
+    if (!batch) return -1;
+    const int count = batch->count();
+    if (count <= 0) return -1;
+
+    // Resolve default frame dimensions once without loading all frames into RAM.
+    int defaultW = 0;
+    int defaultH = 0;
+    int firstValidIdx = -1;
+    for (int i = 0; i < count; ++i) {
+        if (!batch->isFrameSelected(i)) continue;
+        FrameMetadata meta = batch->frameMetadata(i);
+        if (!meta.registered) continue;
+        if (firstValidIdx < 0) firstValidIdx = i;
+        if (meta.sourceWidth > 0 && meta.sourceHeight > 0) {
+            defaultW = meta.sourceWidth;
+            defaultH = meta.sourceHeight;
+            break;
+        }
+    }
+    if (firstValidIdx < 0) return -1;
+
+    if (defaultW <= 0 || defaultH <= 0) {
+        std::string path = batch->frameFilepath(firstValidIdx);
+        if (!path.empty()) {
+            FitsIO reader;
+            FitsHeaderInfo info;
+            if (reader.readHeaderInfo(path, info) && info.width > 0 && info.height > 0) {
+                defaultW = info.width;
+                defaultH = info.height;
+            }
+        }
+    }
+    if (defaultW <= 0 || defaultH <= 0) {
+        try {
+            ImageVariant img = batch->getImage(firstValidIdx);
+            if (std::holds_alternative<GrayscaleImagePtr>(img)) {
+                auto g = std::get<GrayscaleImagePtr>(img);
+                if (g) { defaultW = g->width(); defaultH = g->height(); }
+            } else if (std::holds_alternative<RGBImagePtr>(img)) {
+                auto rgb = std::get<RGBImagePtr>(img);
+                if (rgb) { defaultW = rgb->width(); defaultH = rgb->height(); }
+            }
+        } catch (...) {
+        }
+    }
+
+    // Project each frame's geometric center (cx, cy) through its affine transform
+    // into the registration coordinate system so rotations and 180-deg meridian
+    // flips (which shift the origin translation (tx, ty) by ~(W, H)) do not skew the mean.
+    std::vector<std::pair<int, std::pair<double, double>>> centers;
+    centers.reserve(count);
+    double sumX = 0.0;
+    double sumY = 0.0;
+
+    for (int i = 0; i < count; ++i) {
+        if (!batch->isFrameSelected(i)) continue;
+        FrameMetadata meta = batch->frameMetadata(i);
+        if (!meta.registered) continue;
+
+        const int w = (meta.sourceWidth > 0) ? meta.sourceWidth : defaultW;
+        const int h = (meta.sourceHeight > 0) ? meta.sourceHeight : defaultH;
+        const double cx = (w > 0) ? (0.5 * (w - 1)) : 0.0;
+        const double cy = (h > 0) ? (0.5 * (h - 1)) : 0.0;
+
+        const auto& T = meta.transform;
+        const double mappedX = T[0] * cx + T[1] * cy + T[2];
+        const double mappedY = T[3] * cx + T[4] * cy + T[5];
+
+        centers.push_back({i, {mappedX, mappedY}});
+        sumX += mappedX;
+        sumY += mappedY;
+    }
+
+    if (centers.empty()) return -1;
+
+    const double avgX = sumX / static_cast<double>(centers.size());
+    const double avgY = sumY / static_cast<double>(centers.size());
+
+    int bestIdx = -1;
+    double minDist2 = std::numeric_limits<double>::max();
+    for (const auto& entry : centers) {
+        const double dx = entry.second.first - avgX;
+        const double dy = entry.second.second - avgY;
+        const double dist2 = dx * dx + dy * dy;
+        if (dist2 < minDist2) {
+            minDist2 = dist2;
+            bestIdx = entry.first;
+        }
+    }
+    return bestIdx;
 }
 
 void AlignAlgorithm::execute(WorkspaceRegistry& workspace, 
@@ -129,7 +213,14 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
     std::array<double, 6> T_ref = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
     bool hasRef = false;
 
-    if (config.count("ref_dx") && config.count("ref_dy") && config.count("ref_theta")) {
+    if (config.count("ref_transform") && parseAffineTransform(config.at("ref_transform"), T_ref)) {
+        refDx = T_ref[2];
+        refDy = T_ref[5];
+        refTheta = std::atan2(T_ref[3] - T_ref[1], T_ref[0] + T_ref[4]);
+        hasRef = true;
+        Logger::info("Align", QString("Using custom affine reference transform (theta=%1 deg)")
+                     .arg(refTheta * 180.0 / M_PI, 0, 'f', 3));
+    } else if (config.count("ref_dx") && config.count("ref_dy") && config.count("ref_theta")) {
         refDx = std::stod(config.at("ref_dx"));
         refDy = std::stod(config.at("ref_dy"));
         refTheta = std::stod(config.at("ref_theta"));
@@ -140,37 +231,7 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
         Logger::info("Align", QString("Using custom reference offsets: dx=%1, dy=%2, theta=%3")
                      .arg(refDx).arg(refDy).arg(refTheta));
     } else if (refMode == "average_center") {
-        double sumDx = 0.0;
-        double sumDy = 0.0;
-        int validCount = 0;
-        for (int i = 0; i < count; ++i) {
-            if (batch->isFrameSelected(i)) {
-                FrameMetadata meta = batch->frameMetadata(i);
-                if (meta.registered) {
-                    sumDx += meta.dx;
-                    sumDy += meta.dy;
-                    validCount++;
-                }
-            }
-        }
-        if (validCount > 0) {
-            double avgDx = sumDx / validCount;
-            double avgDy = sumDy / validCount;
-            double minDist = std::numeric_limits<double>::max();
-            for (int i = 0; i < count; ++i) {
-                if (batch->isFrameSelected(i)) {
-                    FrameMetadata meta = batch->frameMetadata(i);
-                    if (meta.registered) {
-                        double dist = (meta.dx - avgDx) * (meta.dx - avgDx) + 
-                                      (meta.dy - avgDy) * (meta.dy - avgDy);
-                        if (dist < minDist) {
-                            minDist = dist;
-                            centerFrameIdx = i;
-                        }
-                    }
-                }
-            }
-        }
+        centerFrameIdx = findCentermostFrame(batch);
         if (centerFrameIdx != -1) {
             FrameMetadata centerMeta = batch->frameMetadata(centerFrameIdx);
             refDx = centerMeta.dx;
@@ -259,12 +320,11 @@ void AlignAlgorithm::execute(WorkspaceRegistry& workspace,
             std::array<double, 6> targetTransform = meta.transform;
 
             if (hasRef) {
-                std::array<double, 6> invRef = invertAffine(T_ref);
-                targetTransform = multiplyAffine(invRef, meta.transform);
+                std::array<double, 6> invRef = MathUtils::invertAffine(T_ref);
+                targetTransform = MathUtils::multiplyAffine(invRef, meta.transform);
             }
 
-            double targetDx = targetTransform[2];
-            double targetDy = targetTransform[5];
+            auto [targetDx, targetDy] = MathUtils::centerShift(targetTransform, srcWidth, srcHeight);
             double targetTheta = std::atan2(targetTransform[3] - targetTransform[1], targetTransform[0] + targetTransform[4]);
 
             // Perform warping (backward-mapping interpolation, applying drizzle)

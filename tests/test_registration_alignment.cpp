@@ -1007,10 +1007,10 @@ void testCFASparseDrizzleWarping() {
             assert(approxEqual(gPtr[i], 0.4f, 1e-5) && "extractCFAGreenChannel contaminated by R/B");
         }
 
-        // 2. CFA sparse drizzle with pixel-center shift (+0.5, +0.5) and dropShrink=0.7
+        // 2. CFA sparse drizzle with identity transform and dropShrink=0.7
         //    preserves exact channel separation and leaves true zero-weight sparse holes
-        const std::array<double, 6> centerShift = {1.0, 0.0, 0.5, 0.0, 1.0, 0.5};
-        auto res = Warping::warpDrizzleCFA(cfa, centerShift, pat, 1.0, 0.7);
+        const std::array<double, 6> identity = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+        auto res = Warping::warpDrizzleCFA(cfa, identity, pat, 1.0, 0.7);
         assert(res.rData && res.rWeight && res.gData && res.gWeight && res.bData && res.bWeight);
 
         int rHit = 0, gHit = 0, bHit = 0;
@@ -1032,8 +1032,8 @@ void testCFASparseDrizzleWarping() {
     std::string tempDir = TempDirectory::createTempDir("cfa_drizzle_rw");
     std::string fitsPath = tempDir + "/cfa_sparse.fits";
     auto cfa = makeCfaImage("RGGB", 0.8f, 0.4f, 0.2f);
-    const std::array<double, 6> centerShift = {1.0, 0.0, 0.5, 0.0, 1.0, 0.5};
-    auto res = Warping::warpDrizzleCFA(cfa, centerShift, "RGGB", 1.0, 0.7);
+    const std::array<double, 6> identity = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+    auto res = Warping::warpDrizzleCFA(cfa, identity, "RGGB", 1.0, 0.7);
     FitsIO fits;
     assert(fits.writeDrizzleRGBImage(fitsPath, res.rData, res.rWeight, res.gData, res.gWeight, res.bData, res.bWeight));
 
@@ -1134,6 +1134,123 @@ void testWarpingKernelsAndImageOperations() {
     std::cout << "[+] Warping Kernels & Image Operations Test PASSED." << std::endl << std::endl;
 }
 
+void testFindCentermostMeridianFlip() {
+    std::cout << "[*] Testing Find Centermost Frame with 180-deg Meridian Flip..." << std::endl;
+
+    const int W = 6000;
+    const int H = 4000;
+    const double cx = 0.5 * (W - 1);
+    const double cy = 0.5 * (H - 1);
+
+    // 5 frames: 2 pre-flip (theta=0), 3 post-flip (theta=pi).
+    // Frame 2 is truly at the center of the dither cloud (center offset = (0, 0)),
+    // while frame 0 and frame 4 are extreme outliers.
+    // Under the old (dx, dy)-only average, a 180-deg flip has tx ≈ W, ty ≈ H, which
+    // pulled the mean to ~(W/2, H/2) and selected an extreme edge frame instead of frame 2.
+    struct Spec { double ditherX; double ditherY; double theta; };
+    std::vector<Spec> specs = {
+        { -30.0, -25.0, 0.0  }, // 0: pre-flip corner outlier
+        { +28.0, +24.0, 0.0  }, // 1: pre-flip corner outlier (closest to (W/2,H/2) in raw tx/ty!)
+        {   0.0,   0.0, M_PI }, // 2: post-flip, exact geometric center of dither cloud
+        { -25.0, +20.0, M_PI }, // 3: post-flip corner outlier
+        { +27.0, -19.0, M_PI }, // 4: post-flip corner outlier
+    };
+
+    auto batch = std::make_shared<ImageBatch>(
+        static_cast<int>(specs.size()),
+        [](int) -> ImageVariant { return std::make_shared<GrayscaleImage>(8, 8); }
+    );
+
+    for (size_t i = 0; i < specs.size(); ++i) {
+        const double ct = std::cos(specs[i].theta);
+        const double st = std::sin(specs[i].theta);
+        // Transform mapping (cx, cy) -> (cx + ditherX, cy + ditherY) with rotation theta
+        const double tx = (cx + specs[i].ditherX) - (ct * cx - st * cy);
+        const double ty = (cy + specs[i].ditherY) - (st * cx + ct * cy);
+
+        FrameMetadata meta;
+        meta.registered = true;
+        meta.dx = tx;
+        meta.dy = ty;
+        meta.theta = specs[i].theta;
+        meta.transform = { ct, -st, tx, st, ct, ty };
+        meta.sourceWidth = W;
+        meta.sourceHeight = H;
+        batch->setFrameMetadata(static_cast<int>(i), meta);
+    }
+
+    int chosen = AlignAlgorithm::findCentermostFrame(batch);
+    assert(chosen == 2 && "Find Centermost must pick the geometric center frame across a 180-deg meridian flip");
+
+    // Verify center-oriented dx/dy metrics via ImageBatch::frameMetricValue
+    for (size_t i = 0; i < specs.size(); ++i) {
+        double mDx = 0.0, mDy = 0.0;
+        assert(batch->frameMetricValue(static_cast<int>(i), "dx", mDx));
+        assert(batch->frameMetricValue(static_cast<int>(i), "dy", mDy));
+        assert(approxEqual(mDx, specs[i].ditherX, 1e-6) && "Center-oriented dx must match true dither even across 180-deg flip");
+        assert(approxEqual(mDy, specs[i].ditherY, 1e-6) && "Center-oriented dy must match true dither even across 180-deg flip");
+    }
+
+    std::cout << "[+] Find Centermost Frame with 180-deg Meridian Flip Test PASSED." << std::endl << std::endl;
+}
+
+void testDrizzlePixelCenterAndAffineMath() {
+    std::cout << "[*] Testing Drizzle Pixel-Center Alignment & Centered Affine Fit..." << std::endl;
+
+    // 1. Identity 1x drizzle (dropShrink=1.0 and 0.7): impulse at (10, 12) must land
+    //    100% in output pixel (10, 12) with zero half-pixel shift or 2x2 blur.
+    const int W = 24, H = 24;
+    auto impulse = std::make_shared<GrayscaleImage>(W, H);
+    std::fill_n(impulse->buffer()->data(), W * H, 0.0f);
+    impulse->buffer()->setPixel(10, 12, 1.0f);
+    const std::array<double, 6> identity = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+
+    for (double drop : {1.0, 0.7}) {
+        auto [dImg, wImg] = Warping::warpDrizzleGrayscale(impulse, identity, 1.0, drop);
+        assert(wImg->buffer()->pixel(10, 12) > 0.0f);
+        float centerVal = dImg->buffer()->pixel(10, 12) / wImg->buffer()->pixel(10, 12);
+        assert(approxEqual(centerVal, 1.0, 1e-5) && "Identity drizzle shifted or blurred impulse pixel");
+        assert(approxEqual(dImg->buffer()->pixel(9, 12), 0.0, 1e-6) && "Identity drizzle leaked into x-1");
+        assert(approxEqual(dImg->buffer()->pixel(10, 11), 0.0, 1e-6) && "Identity drizzle leaked into y-1");
+    }
+
+    // 2. Identity 2x drizzle (dropShrink=1.0): full boundary coverage from 0 to 2*W-1
+    auto flat = std::make_shared<GrayscaleImage>(W, H);
+    std::fill_n(flat->buffer()->data(), W * H, 0.5f);
+    auto [d2, w2] = Warping::warpDrizzleGrayscale(flat, identity, 2.0, 1.0);
+    assert(approxEqual(w2->buffer()->pixel(0, 0), 1.0, 1e-5) && "2x drizzle lost left/top border weight");
+    assert(approxEqual(w2->buffer()->pixel(2 * W - 1, 2 * H - 1), 1.0, 1e-5) && "2x drizzle lost right/bottom border weight");
+
+    // 3. Identity 1x CFA sparse drizzle: R at (10,12) lands solely at output (10,12)
+    auto cfaRes = Warping::warpDrizzleCFA(impulse, identity, "RGGB", 1.0, 1.0);
+    assert(approxEqual(cfaRes.rWeight->buffer()->pixel(10, 12), 1.0, 1e-5));
+    assert(approxEqual(cfaRes.rData->buffer()->pixel(10, 12), 1.0, 1e-5));
+    assert(approxEqual(cfaRes.rData->buffer()->pixel(9, 12), 0.0, 1e-6));
+
+    // 4. Centered 6-DOF affine fit on large sensor coordinates (6000x4000) with scale & shear
+    std::vector<Star> refStars, tgtStars;
+    const std::array<double, 6> trueAffine = {1.0015, -0.0020, 12.34, 0.0018, 0.9992, -8.76};
+    for (int gy = 0; gy < 5; ++gy) {
+        for (int gx = 0; gx < 5; ++gx) {
+            double tx = 500.0 + gx * 1200.0 + (gy % 2) * 137.0;
+            double ty = 400.0 + gy * 800.0  + (gx % 3) * 91.0;
+            double rx = trueAffine[0] * tx + trueAffine[1] * ty + trueAffine[2];
+            double ry = trueAffine[3] * tx + trueAffine[4] * ty + trueAffine[5];
+            Star rs; rs.x = rx; rs.y = ry; rs.peak = 1.0; rs.snr = 100.0 - gx - gy;
+            Star ts; ts.x = tx; ts.y = ty; ts.peak = 1.0; ts.snr = 100.0 - gx - gy;
+            refStars.push_back(rs);
+            tgtStars.push_back(ts);
+        }
+    }
+    auto affRes = ConstellationMatcher::match(refStars, tgtStars, 7, 2.0, true, 100);
+    assert(affRes.success && "Affine constellation match failed on large-sensor synthetic field");
+    for (int k = 0; k < 6; ++k) {
+        assert(approxEqual(affRes.transform[k], trueAffine[k], 1e-4) && "Centered affine solver failed to recover exact transform");
+    }
+
+    std::cout << "[+] Drizzle Pixel-Center Alignment & Centered Affine Fit Test PASSED." << std::endl << std::endl;
+}
+
 
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
@@ -1150,6 +1267,8 @@ int main(int argc, char** argv) {
     RUN_TEST(testDrizzleReadWrite);
     RUN_TEST(testCFASparseDrizzleWarping);
     RUN_TEST(testWarpingKernelsAndImageOperations);
+    RUN_TEST(testFindCentermostMeridianFlip);
+    RUN_TEST(testDrizzlePixelCenterAndAffineMath);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Registration & Alignment Tests PASSED!" << std::endl;

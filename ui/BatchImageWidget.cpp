@@ -347,8 +347,12 @@ void BatchImageWidget::updateBottomBarReadout() {
     if ((hasReg || hasStars) && m_currentIndex >= 0 && m_currentIndex < m_batch->count()) {
         FrameMetadata meta = m_batch->frameMetadata(m_currentIndex);
         if (meta.registered) {
-            m_dxLabel->setText(QString("dx: %1").arg(meta.dx, 0, 'f', 2));
-            m_dyLabel->setText(QString("dy: %1").arg(meta.dy, 0, 'f', 2));
+            double dispDx = meta.dx;
+            double dispDy = meta.dy;
+            m_batch->frameMetricValue(m_currentIndex, "dx", dispDx);
+            m_batch->frameMetricValue(m_currentIndex, "dy", dispDy);
+            m_dxLabel->setText(QString("dx: %1").arg(dispDx, 0, 'f', 2));
+            m_dyLabel->setText(QString("dy: %1").arg(dispDy, 0, 'f', 2));
             m_thetaLabel->setText(QString("θ: %1°").arg(meta.theta * 180.0 / M_PI, 0, 'f', 3));
         } else {
             m_dxLabel->setText("dx: -");

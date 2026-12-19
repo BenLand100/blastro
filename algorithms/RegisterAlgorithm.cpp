@@ -14,7 +14,9 @@
 #include "core/RGBImage.h"
 #include "core/ImageBatch.h"
 #include "core/Logger.h"
+#include "core/MathUtils.h"
 #include "core/Preferences.h"
+#include "io/FitsIO.h"
 #include "PreprocessingPipeline.h"
 #include <stdexcept>
 #include <iostream>
@@ -118,12 +120,42 @@ void RegisterAlgorithm::execute(WorkspaceRegistry& workspace,
     Logger::info("Register", QString("Reference frame index %1 has %2 stars for matching.")
                  .arg(refFrameIdx).arg(refStarsForMatching.size()));
 
+    // Resolve reference frame dimensions once so dx/dy are reported as center-oriented shifts
+    int defaultW = refMeta.sourceWidth;
+    int defaultH = refMeta.sourceHeight;
+    if (defaultW <= 0 || defaultH <= 0) {
+        std::string refPath = batch->frameFilepath(refFrameIdx);
+        if (!refPath.empty()) {
+            FitsIO reader;
+            FitsHeaderInfo info;
+            if (reader.readHeaderInfo(refPath, info) && info.width > 0 && info.height > 0) {
+                defaultW = info.width;
+                defaultH = info.height;
+            }
+        }
+    }
+    if (defaultW <= 0 || defaultH <= 0) {
+        try {
+            ImageVariant refImg = batch->getImage(refFrameIdx);
+            if (std::holds_alternative<GrayscaleImagePtr>(refImg)) {
+                auto g = std::get<GrayscaleImagePtr>(refImg);
+                if (g) { defaultW = g->width(); defaultH = g->height(); }
+            } else if (std::holds_alternative<RGBImagePtr>(refImg)) {
+                auto rgb = std::get<RGBImagePtr>(refImg);
+                if (rgb) { defaultW = rgb->width(); defaultH = rgb->height(); }
+            }
+        } catch (...) {
+        }
+    }
+
     // Set identity transformation on reference frame
     refMeta.registered = true;
     refMeta.dx = 0.0;
     refMeta.dy = 0.0;
     refMeta.theta = 0.0;
     refMeta.transform = {1.0, 0.0, 0.0, 0.0, 1.0, 0.0};
+    if (refMeta.sourceWidth <= 0 && defaultW > 0) refMeta.sourceWidth = defaultW;
+    if (refMeta.sourceHeight <= 0 && defaultH > 0) refMeta.sourceHeight = defaultH;
     batch->setFrameMetadata(refFrameIdx, refMeta);
 
     // 3. Match other frames
@@ -181,9 +213,15 @@ void RegisterAlgorithm::execute(WorkspaceRegistry& workspace,
 
             auto alignRes = ConstellationMatcher::match(refStarsForMatching, targetStarsForMatching, 7, matchTolerance, useAffine, maxStars);
             if (alignRes.success) {
+                const int w = (meta.sourceWidth > 0) ? meta.sourceWidth : defaultW;
+                const int h = (meta.sourceHeight > 0) ? meta.sourceHeight : defaultH;
+                if (meta.sourceWidth <= 0 && w > 0) meta.sourceWidth = w;
+                if (meta.sourceHeight <= 0 && h > 0) meta.sourceHeight = h;
+                auto [centerDx, centerDy] = MathUtils::centerShift(alignRes.transform, w, h);
+
                 meta.registered = true;
-                meta.dx = alignRes.dx;
-                meta.dy = alignRes.dy;
+                meta.dx = centerDx;
+                meta.dy = centerDy;
                 meta.theta = alignRes.theta;
                 meta.transform = alignRes.transform;
                 batch->setFrameMetadata(i, meta);
@@ -191,7 +229,7 @@ void RegisterAlgorithm::execute(WorkspaceRegistry& workspace,
                 Logger::info("Register", QString("Registered frame %1/%2 (%3) -> dx=%4, dy=%5, theta=%6 (matched %7 stars, RMS=%8, took %9 ms)")
                              .arg(i + 1).arg(count)
                              .arg(QString::fromStdString(batch->frameName(i)))
-                             .arg(alignRes.dx).arg(alignRes.dy).arg(alignRes.theta)
+                             .arg(centerDx).arg(centerDy).arg(alignRes.theta)
                              .arg(alignRes.matchedStars).arg(alignRes.rmsError).arg(frameTimer.elapsed()));
             } else {
                 Logger::warning("Register", QString("Constellation matching failed for frame %1. Frame auto-deselected.")
