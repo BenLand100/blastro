@@ -196,8 +196,8 @@ std::string StageCache::computeFingerprint(const std::string& stageName,
                                            const std::map<std::string, std::string>& params) {
     QCryptographicHash hash(QCryptographicHash::Sha256);
     auto addField = [&](const std::string& s) {
-        hash.addData(QByteArrayView(s.data(), static_cast<qsizetype>(s.size())));
-        hash.addData(QByteArrayView("\n", 1));
+        hash.addData(QByteArray::fromRawData(s.data(), static_cast<qsizetype>(s.size())));
+        hash.addData(QByteArray::fromRawData("\n", 1));
     };
     addField("v=" + std::to_string(kManifestVersion));
     addField("stage=" + stageName);
