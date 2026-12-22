@@ -45,6 +45,7 @@ jobs:
 
   macos:
     name: macOS (Apple Silicon)
+    if: github.event_name != 'push'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
@@ -75,6 +76,7 @@ jobs:
 
   windows:
     name: Windows (MSYS2 UCRT64)
+    if: github.event_name != 'push'
     runs-on: windows-latest
     defaults:
       run:
