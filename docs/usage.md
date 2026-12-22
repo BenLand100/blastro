@@ -70,7 +70,7 @@ Open **Postprocessing -> Stretching** to access three mutually exclusive stretch
 
 Open **Preprocessing -> Background Extraction** or **Postprocessing -> Background Extraction** to model and remove sky gradients (light pollution, vignetting):
 
-1. **Place Control Points**: With the dialog open, use **Ctrl + Left Click** on pure sky background regions (avoid stars, nebulosity, and galaxies). Use **Ctrl + Right Click** near an existing point to remove it. Standard left-click drag still pans the viewport.
+1. **Place Control Points**: With the dialog open, use **Ctrl + Left Click** on pure sky background regions (avoid stars, nebulosity, and galaxies) to add a sample point (ignored if an existing point is closer than the marker size). Use **Ctrl + Right Click** to remove the nearest existing point. Standard left-click drag still pans the viewport.
 2. **Batch Processing**: When the active window is an `ImageBatch`, **Share Control Points Across Batch** is enabled by default so all frames share the same control points (automatically projected via registration transforms when frames are registered) and update live as you browse frames. Clicking **Apply** runs background extraction across every selected frame in the batch, refitting the surface model on each frame before correcting. Uncheck **Share Control Points Across Batch** to place independent per-frame points (or auto-generate a separate grid per frame).
 3. **Execute**: Fits a 2D polynomial or RBF surface to the sample points and applies Subtraction or Division.
 4. **Verify**: Because the viewport auto-stretches previews around the background median, check corner pixel readouts before/after subtraction and re-apply auto-stretch to observe improved target contrast.

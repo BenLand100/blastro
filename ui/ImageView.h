@@ -191,6 +191,7 @@ private:
     };
     ResizeHandle getResizeHandleAt(const QPointF& scenePos) const;
     void updateResizeCursor(ResizeHandle handle);
+    double bgeControlPointSize() const;
 
     QGraphicsScene* m_scene;
     ImageVariant m_currentImage;

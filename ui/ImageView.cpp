@@ -28,6 +28,7 @@
 #include <QTimer>
 #include <cmath>
 #include <algorithm>
+#include <limits>
 #include <vector>
 
 namespace blastro {
@@ -923,33 +924,35 @@ void ImageView::mousePressEvent(QMouseEvent* event) {
         QSize imgSz = currentImageSize();
         if (scenePos.x() >= 0 && scenePos.x() < imgSz.width() && scenePos.y() >= 0 && scenePos.y() < imgSz.height()) {
             auto pts = getBgeControlPoints();
+            auto nearestIt = pts.end();
+            double minDistSq = std::numeric_limits<double>::infinity();
+            for (auto it = pts.begin(); it != pts.end(); ++it) {
+                const double dx = it->first - scenePos.x();
+                const double dy = it->second - scenePos.y();
+                const double distSq = dx * dx + dy * dy;
+                if (distSq < minDistSq) {
+                    minDistSq = distSq;
+                    nearestIt = it;
+                }
+            }
+
             if (event->button() == Qt::LeftButton) {
-                pts.push_back({scenePos.x(), scenePos.y()});
-                setBgeControlPoints(pts);
-                setShowBgeControlPoints(true, true);
-                viewport()->update();
+                const double minSpacing = bgeControlPointSize();
+                if (nearestIt == pts.end() || minDistSq >= minSpacing * minSpacing) {
+                    pts.push_back({scenePos.x(), scenePos.y()});
+                    setBgeControlPoints(pts);
+                    setShowBgeControlPoints(true, true);
+                    viewport()->update();
+                }
                 event->accept();
                 return;
             } else if (event->button() == Qt::RightButton) {
-                double threshold = 12.0;
-                if (transform().m11() > 0.0) {
-                    threshold = 12.0 / transform().m11();
-                }
-                auto nearestIt = pts.end();
-                double minDist = threshold;
-                for (auto it = pts.begin(); it != pts.end(); ++it) {
-                    double dx = it->first - scenePos.x();
-                    double dy = it->second - scenePos.y();
-                    double dist = std::sqrt(dx*dx + dy*dy);
-                    if (dist < minDist) {
-                        minDist = dist;
-                        nearestIt = it;
-                    }
-                }
                 if (nearestIt != pts.end()) {
                     pts.erase(nearestIt);
                     setBgeControlPoints(pts);
-                    setShowBgeControlPoints(true, true);
+                    if (!pts.empty()) {
+                        setShowBgeControlPoints(true, true);
+                    }
                     viewport()->update();
                 }
                 event->accept();
@@ -1706,6 +1709,12 @@ void ImageView::setBgeControlPoints(const std::vector<std::pair<double, double>>
     viewport()->update();
 }
 
+double ImageView::bgeControlPointSize() const {
+    constexpr double kBgePointScreenSize = 8.0;
+    const double scale = transform().m11();
+    return (scale > 0.0) ? (kBgePointScreenSize / scale) : kBgePointScreenSize;
+}
+
 void ImageView::drawForeground(QPainter* painter, const QRectF& rect) {
     Q_UNUSED(rect);
 
@@ -1752,10 +1761,7 @@ void ImageView::drawForeground(QPainter* painter, const QRectF& rect) {
         pen.setCosmetic(true);
         painter->setPen(pen);
         painter->setBrush(QColor(0, 255, 255, 40));
-        double size = 8.0;
-        if (transform().m11() > 0.0) {
-            size = 8.0 / transform().m11();
-        }
+        const double size = bgeControlPointSize();
         for (const auto& pt : bgePts) {
             QRectF sq(pt.first - size/2, pt.second - size/2, size, size);
             painter->drawRect(sq);
