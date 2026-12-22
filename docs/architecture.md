@@ -81,7 +81,7 @@ for (int i = 0; i < numPixels; ++i) {
 
 `blastro_io` routes reads automatically via `ImageReader::createForFile()` and separates native FITS saving from multi-format export (`ImageExportOptions` in `io/ImageWriter.h`):
 
-- **`FitsIO`** (`io/FitsIO.h/.cpp`): Native 32-bit float FITS reader/writer backed by CFITSIO/CCfits with direct raw-pointer transfers, MEF/tile-compressed `.fz` reading, and full header/WCS/`BLASTRO_HISTORY` fidelity.
+- **`FitsIO`** (`io/FitsIO.h/.cpp`): Native 32-bit float FITS reader/writer backed by CFITSIO with direct raw-pointer transfers, MEF/tile-compressed `.fz` reading, and full header/WCS/`BLASTRO_HISTORY` fidelity.
 - **`XisfIO`** (`io/XisfIO.h/.cpp`): PixInsight XISF 1.0 reader (uncompressed, zlib, LZ4, Zstd, byte-shuffling) and 32-bit float XISF exporter.
 - **`TiffIO`** (`io/TiffIO.h/.cpp`): Native `libtiff` reader/writer supporting 8-bit, 16-bit, and 32-bit IEEE float grayscale & RGB TIFFs with LZW/Deflate/None compression and horizontal/floating-point predictors (falls back to `QtImageIO` if built without `libtiff`).
 - **`QtImageIO`** (`io/QtImageIO.h/.cpp`): High-bit-depth Qt image reader/writer (`QImageReader::setAllocationLimit(0)`) with OpenMP `scanLine()` loops, native 16-bit PNG read/write (`Format_Grayscale16` / `Format_RGBX64`), configurable JPEG quality (default 95%) & PNG compression, and optional sRGB ICC profile tagging.

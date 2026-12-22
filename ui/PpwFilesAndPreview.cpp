@@ -54,7 +54,7 @@ namespace blastro {
 
 void PreprocessingWizardDialog::onAddFiles() {
     QStringList files = QFileDialog::getOpenFileNames(this, "Select astronomical image files to preprocess", "",
-                                                      "Astro Images (*.fits *.fit *.fts *.xisf);;FITS Images (*.fits *.fit *.fts);;XISF Images (*.xisf)");
+                                                      "Astro Images (*.fits *.fit *.fts *.fz *.xisf);;FITS Images (*.fits *.fit *.fts *.fz);;XISF Images (*.xisf)");
     if (!files.isEmpty()) {
         addFilesList(files);
     }
@@ -81,7 +81,7 @@ void PreprocessingWizardDialog::onAddDirectories() {
     QStringList dirs = dialog.selectedFiles();
     QStringList filepaths;
     for (const auto& dir : dirs) {
-        QDirIterator it(dir, {"*.fits", "*.fit", "*.fts", "*.xisf", "*.FITS", "*.FIT", "*.FTS", "*.XISF"}, QDir::Files, QDirIterator::Subdirectories);
+        QDirIterator it(dir, {"*.fits", "*.fit", "*.fts", "*.fz", "*.xisf", "*.FITS", "*.FIT", "*.FTS", "*.FZ", "*.XISF"}, QDir::Files, QDirIterator::Subdirectories);
         while (it.hasNext()) {
             filepaths << it.next();
         }
@@ -92,6 +92,7 @@ void PreprocessingWizardDialog::onAddDirectories() {
 }
 
 void PreprocessingWizardDialog::addFilesList(const QStringList& filepaths) {
+    int failedCount = 0;
     for (const auto& path : filepaths) {
         FitsHeaderInfo info;
         if (ImageReader::readHeaderInfoAuto(path.toStdString(), info)) {
@@ -108,7 +109,17 @@ void PreprocessingWizardDialog::addFilesList(const QStringList& filepaths) {
             entry.hasGain = info.hasGain;
             entry.objectName = QString::fromStdString(info.objectName);
             m_stagedFiles.push_back(entry);
+        } else {
+            ++failedCount;
+            if (failedCount <= 5) {
+                Logger::warning("Preprocessing", QString("Failed to read FITS/XISF header for: %1").arg(path));
+            }
         }
+    }
+    if (failedCount > 0) {
+        Logger::warning("Preprocessing", QString("Skipped %1 of %2 file(s) whose headers could not be read.")
+                                             .arg(failedCount)
+                                             .arg(filepaths.size()));
     }
 
     // Find common base path for staged files
@@ -602,7 +613,7 @@ void PreprocessingWizardDialog::addInputFiles(const QStringList& filepaths) {
 void PreprocessingWizardDialog::addInputDirectory(const QString& dirPath) {
     if (dirPath.isEmpty()) return;
     QStringList filepaths;
-    QDirIterator it(dirPath, {"*.fits", "*.fit", "*.fts", "*.xisf", "*.FITS", "*.FIT", "*.FTS", "*.XISF"},
+    QDirIterator it(dirPath, {"*.fits", "*.fit", "*.fts", "*.fz", "*.xisf", "*.FITS", "*.FIT", "*.FTS", "*.FZ", "*.XISF"},
                     QDir::Files, QDirIterator::Subdirectories);
     while (it.hasNext()) {
         filepaths << it.next();

@@ -65,7 +65,7 @@ To process large astronomical frames with thousands of stars quickly, `StarFinde
 - **`ImageMetadata`**: Stores WCS solution flags, RA/Dec centers, pixel scales, rotations, exposure parameters, and raw FITS header keywords.
 - **1:1 Transformations**: Operations such as Debayering, Alignment, Calibration, and Background Subtraction deep-copy `ImageMetadata` from input to output.
 - **Integration Operations**: Stacking copies metadata from the reference frame, updates `EXPTIME` with the total aggregated exposure time, and writes the `STACKCNT` keyword.
-- **Platesolving**: `PlatesolveAlgorithm` executes external solvers (`solve-field` or ASTAP) asynchronously, parsing resulting `.wcs` files via `CCfits` to populate WCS header keys.
+- **Platesolving**: `PlatesolveAlgorithm` executes external solvers (`solve-field` or ASTAP) asynchronously, parsing resulting `.wcs` files via `cfitsio` to populate WCS header keys.
 
 ---
 

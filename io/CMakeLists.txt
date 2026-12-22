@@ -23,7 +23,7 @@ add_library(blastro_io
     XisfIO.cpp
 )
 target_include_directories(blastro_io PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(blastro_io PUBLIC blastro_core Qt6::Gui ${CCFITS_LIBRARY} ${CFITSIO_LIBRARY} OpenMP::OpenMP_CXX)
+target_link_libraries(blastro_io PUBLIC blastro_core Qt6::Gui ${CFITSIO_LIBRARY} OpenMP::OpenMP_CXX)
 
 # Optional libtiff for native 8/16/32-bit float TIFF read/write
 find_package(TIFF QUIET)

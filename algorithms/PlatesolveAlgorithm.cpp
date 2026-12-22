@@ -29,7 +29,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QElapsedTimer>
-#include <CCfits/CCfits>
+#include <fitsio.h>
 #include <cmath>
 #include <atomic>
 #include <omp.h>
@@ -39,69 +39,79 @@
 namespace blastro {
 
 static bool readWcsFile(const std::string& wcsPath, ImageMetadata& metadata) {
-    try {
-        std::unique_ptr<CCfits::FITS> pInfile(new CCfits::FITS(wcsPath, CCfits::Read, false));
-        fitsfile* fptr = pInfile->fitsPointer();
-        int nkeys = 0;
-        int status = 0;
-        fits_get_hdrspace(fptr, &nkeys, nullptr, &status);
-        for (int i = 1; i <= nkeys; ++i) {
-            char keyname[FLEN_KEYWORD] = {0};
-            char value[FLEN_VALUE] = {0};
-            char comment[FLEN_COMMENT] = {0};
-            fits_read_keyn(fptr, i, keyname, value, comment, &status);
-            if (status == 0) {
-                std::string name = keyname;
-                if (name == "SIMPLE" || name == "BITPIX" || name == "NAXIS" || name == "NAXIS1" || name == "NAXIS2" || 
-                    name == "NAXIS3" || name == "EXTEND" || name == "BSCALE" || name == "BZERO" || name == "COMMENT" || name == "HISTORY") {
-                    continue;
-                }
-                std::string valStr = value;
-                if (valStr.size() >= 2 && valStr.front() == '\'' && valStr.back() == '\'') {
-                    valStr = valStr.substr(1, valStr.size() - 2);
-                    while (!valStr.empty() && valStr.back() == ' ') {
-                        valStr.pop_back();
-                    }
-                }
-                metadata.fitsKeywords[name] = valStr;
-            } else {
-                status = 0;
+    fitsfile* fptr = nullptr;
+    int status = 0;
+    if (fits_open_file(&fptr, wcsPath.c_str(), READONLY, &status) != 0) {
+        return false;
+    }
+    struct FitsCloser {
+        fitsfile* f = nullptr;
+        ~FitsCloser() {
+            if (f) {
+                int s = 0;
+                fits_close_file(f, &s);
             }
         }
+    } closer{fptr};
 
-        auto getDouble = [&](const std::string& key, double& outVal) {
-            auto it = metadata.fitsKeywords.find(key);
-            if (it != metadata.fitsKeywords.end()) {
-                try {
-                    outVal = std::stod(it->second);
-                    return true;
-                } catch (...) {}
+    int nkeys = 0;
+    fits_get_hdrspace(fptr, &nkeys, nullptr, &status);
+    for (int i = 1; i <= nkeys; ++i) {
+        char keyname[FLEN_KEYWORD] = {0};
+        char value[FLEN_VALUE] = {0};
+        char comment[FLEN_COMMENT] = {0};
+        fits_read_keyn(fptr, i, keyname, value, comment, &status);
+        if (status == 0) {
+            std::string name = keyname;
+            if (name == "SIMPLE" || name == "BITPIX" || name == "NAXIS" || name == "NAXIS1" || name == "NAXIS2" ||
+                name == "NAXIS3" || name == "EXTEND" || name == "BSCALE" || name == "BZERO" || name == "COMMENT" || name == "HISTORY") {
+                continue;
             }
-            return false;
-        };
-
-        double crval1 = 0.0, crval2 = 0.0;
-        if (getDouble("CRVAL1", crval1) && getDouble("CRVAL2", crval2)) {
-            metadata.wcsSolved = true;
-            metadata.wcsRaCenter = crval1;
-            metadata.wcsDecCenter = crval2;
-
-            double cd11 = 0.0, cd12 = 0.0, cd21 = 0.0, cd22 = 0.0;
-            bool hasCD = getDouble("CD1_1", cd11) && getDouble("CD1_2", cd12) &&
-                         getDouble("CD2_1", cd21) && getDouble("CD2_2", cd22);
-            if (hasCD) {
-                metadata.wcsPixelScale = std::sqrt(cd11 * cd11 + cd21 * cd21) * 3600.0;
-                metadata.wcsRotation = std::atan2(cd12, cd11) * 180.0 / 3.14159265358979323846;
-            } else {
-                double cdelt1 = 0.0;
-                if (getDouble("CDELT1", cdelt1)) {
-                    metadata.wcsPixelScale = std::abs(cdelt1) * 3600.0;
+            std::string valStr = value;
+            if (valStr.size() >= 2 && valStr.front() == '\'' && valStr.back() == '\'') {
+                valStr = valStr.substr(1, valStr.size() - 2);
+                while (!valStr.empty() && valStr.back() == ' ') {
+                    valStr.pop_back();
                 }
-                getDouble("CROTA2", metadata.wcsRotation);
             }
-            return true;
+            metadata.fitsKeywords[name] = valStr;
+        } else {
+            status = 0;
         }
-    } catch (...) {}
+    }
+
+    auto getDouble = [&](const std::string& key, double& outVal) {
+        auto it = metadata.fitsKeywords.find(key);
+        if (it != metadata.fitsKeywords.end()) {
+            try {
+                outVal = std::stod(it->second);
+                return true;
+            } catch (...) {}
+        }
+        return false;
+    };
+
+    double crval1 = 0.0, crval2 = 0.0;
+    if (getDouble("CRVAL1", crval1) && getDouble("CRVAL2", crval2)) {
+        metadata.wcsSolved = true;
+        metadata.wcsRaCenter = crval1;
+        metadata.wcsDecCenter = crval2;
+
+        double cd11 = 0.0, cd12 = 0.0, cd21 = 0.0, cd22 = 0.0;
+        bool hasCD = getDouble("CD1_1", cd11) && getDouble("CD1_2", cd12) &&
+                     getDouble("CD2_1", cd21) && getDouble("CD2_2", cd22);
+        if (hasCD) {
+            metadata.wcsPixelScale = std::sqrt(cd11 * cd11 + cd21 * cd21) * 3600.0;
+            metadata.wcsRotation = std::atan2(cd12, cd11) * 180.0 / 3.14159265358979323846;
+        } else {
+            double cdelt1 = 0.0;
+            if (getDouble("CDELT1", cdelt1)) {
+                metadata.wcsPixelScale = std::abs(cdelt1) * 3600.0;
+            }
+            getDouble("CROTA2", metadata.wcsRotation);
+        }
+        return true;
+    }
     return false;
 }
 

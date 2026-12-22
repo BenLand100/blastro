@@ -27,8 +27,7 @@
 #include <QString>
 #include "core/Preferences.h"
 #include "core/TempDirectory.h"
-#include <CCfits/CCfits>
-#include <valarray>
+#include <fitsio.h>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -157,17 +156,36 @@ inline void createDummyFitsWithHeader(const std::string& filepath,
                                       bool addStars = false,
                                       double gain = 100.0,
                                       float bgOverride = -1.0f) {
-    long numAxes = 2;
-    std::vector<long> naxes = { 512, 512 };
-    std::unique_ptr<CCfits::FITS> pOutfile(new CCfits::FITS("!" + filepath, FLOAT_IMG, numAxes, naxes.data()));
-    CCfits::PHDU& phdu = pOutfile->pHDU();
-    phdu.addKey("IMAGETYP", type, "Image type");
-    phdu.addKey("EXPTIME", exposure, "Exposure time");
-    phdu.addKey("FILTER", filter, "Filter name");
-    phdu.addKey("XBINNING", 1, "Binning X");
-    phdu.addKey("YBINNING", 1, "Binning Y");
+    long naxes[2] = { 512, 512 };
+    fitsfile* fptr = nullptr;
+    int status = 0;
+    std::string writePath = "!" + filepath;
+    if (fits_create_file(&fptr, writePath.c_str(), &status) != 0 ||
+        fits_create_img(fptr, FLOAT_IMG, 2, naxes, &status) != 0) {
+        if (fptr) {
+            int s = 0;
+            fits_close_file(fptr, &s);
+        }
+        throw std::runtime_error("CFITSIO failed to create dummy FITS: " + filepath);
+    }
+    struct FitsGuard {
+        fitsfile* f = nullptr;
+        ~FitsGuard() {
+            if (f) {
+                int s = 0;
+                fits_close_file(f, &s);
+            }
+        }
+    } guard{fptr};
+
+    fits_update_key(fptr, TSTRING, "IMAGETYP", const_cast<char*>(type.c_str()), "Image type", &status);
+    fits_update_key(fptr, TDOUBLE, "EXPTIME", &exposure, "Exposure time", &status);
+    fits_update_key(fptr, TSTRING, "FILTER", const_cast<char*>(filter.c_str()), "Filter name", &status);
+    int bin = 1;
+    fits_update_key(fptr, TINT, "XBINNING", &bin, "Binning X", &status);
+    fits_update_key(fptr, TINT, "YBINNING", &bin, "Binning Y", &status);
     if (gain >= 0.0) {
-        phdu.addKey("GAIN", gain, "Gain");
+        fits_update_key(fptr, TDOUBLE, "GAIN", &gain, "Gain", &status);
     }
 
     float bg = 0.01f;
@@ -177,7 +195,7 @@ inline void createDummyFitsWithHeader(const std::string& filepath,
     else if (type == "FLAT") bg = 0.5f;
     else if (type == "LIGHT") bg = 0.3f;
 
-    std::valarray<float> arrayData(bg, 512 * 512);
+    std::vector<float> arrayData(512 * 512, bg);
 
     if (addStars) {
         struct StarDef { double x, y, peak, fwhm; };
@@ -204,7 +222,9 @@ inline void createDummyFitsWithHeader(const std::string& filepath,
             }
         }
     }
-    phdu.write(1, 512 * 512, arrayData);
+    if (fits_write_img(fptr, TFLOAT, 1, 512 * 512, arrayData.data(), &status) != 0) {
+        throw std::runtime_error("CFITSIO failed to write dummy FITS pixels: " + filepath);
+    }
 }
 
 } // namespace blastro_test

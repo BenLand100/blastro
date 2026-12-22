@@ -26,7 +26,6 @@ function(blastro_add_headless_test target_name source_file)
         Qt6::Core
         Qt6::Gui
         Qt6::Network
-        ${CCFITS_LIBRARY}
         ${CFITSIO_LIBRARY}
         OpenMP::OpenMP_CXX
     )
@@ -46,7 +45,6 @@ target_link_libraries(test_pcl_bridge PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
-    ${CCFITS_LIBRARY}
     ${CFITSIO_LIBRARY}
 )
 add_test(NAME test_pcl_bridge COMMAND test_pcl_bridge)
@@ -60,7 +58,6 @@ target_link_libraries(test_ui_workflows PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
-    ${CCFITS_LIBRARY}
     ${CFITSIO_LIBRARY}
 )
 add_test(NAME test_ui_workflows COMMAND test_ui_workflows $<TARGET_FILE:blastro>)
@@ -75,7 +72,6 @@ target_link_libraries(test_pcc PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Network
-    ${CCFITS_LIBRARY}
     ${CFITSIO_LIBRARY}
     OpenMP::OpenMP_CXX
 )

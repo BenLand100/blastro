@@ -10,7 +10,7 @@
 - **Advanced Image Processing:** Histogram Transform (HT), Generalized Hyperbolic Stretch (GHS), Monotone Cubic Spline Curves, Color Calibration (Automatic, Photometric via Gaia DR3/APASS DR9, Spectrophotometric/SPCC, and Manual), Astrometric Platesolving (`solve-field` / ASTAP), and ExprTk-based PixelMath.
 - **RC-Astro CLI & Legacy PixInsight PCL Support:** Native integration with the `rc-astro` CLI (auto-discovered dynamic UI dialogs for BlurXTerminator, StarXTerminator, and NoiseXTerminator), plus a legacy `PCLBridge` that dynamically loads select PixInsight PCL modules (`.so` / `.dll` / `.dylib`) with ANSI console parsing and a repository package manager (`File -> PCL Repo Packages`).
 - **MDI Workspace, Presets & Workflows:** Work with multiple images and frame batches simultaneously, with session auto-restore, portable project directories, reusable presets, Operation History, and composable JSON workflow automation (`--run-workflow`).
-- **FITS, XISF, TIFF & Standard Image I/O:** Native 32-bit float FITS (via CCfits/cfitsio with WCS, MEF, `.fz`, drizzle planes, and lossless `BLASTRO_HISTORY`), PixInsight XISF (zlib/LZ4/Zstd), native `libtiff` (8/16/32-bit float TIFF), 16-bit PNG, JPEG, and BMP.
+- **FITS, XISF, TIFF & Standard Image I/O:** Native 32-bit float FITS (via cfitsio with WCS, MEF, `.fz`, drizzle planes, and lossless `BLASTRO_HISTORY`), PixInsight XISF (zlib/LZ4/Zstd), native `libtiff` (8/16/32-bit float TIFF), 16-bit PNG, JPEG, and BMP.
 
 ## Getting Started
 
@@ -20,7 +20,7 @@
 - C++17 compiler (GCC, Clang, or MinGW)
 - Qt6 (`Core`, `Gui`, `Widgets`, `Network`)
 - OpenMP
-- CCfits & cfitsio
+- cfitsio
 - *(Optional build libraries)*: `libtiff` (native 8/16/32-bit float TIFF), `liblz4` & `libzstd` (compressed XISF)
 - *(Optional runtime tools)*: `solve-field` or `astap` (platesolving), `rc-astro` (RC-Astro CLI tools)
 

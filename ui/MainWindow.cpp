@@ -763,7 +763,7 @@ void MainWindow::createMenus() {
             "<h3>BLastro v0.5.0</h3>"
             "<p>Astronomical Image Processing Software</p>"
             "<p>Copyright &copy; 2026 Benjamin Land</p>"
-            "<p>Built with C++17, Qt6, CCfits, cfitsio, and OpenMP.</p>"
+            "<p>Built with C++17, Qt6, cfitsio, and OpenMP.</p>"
             "<p>Licensed under GNU General Public License v3.0.</p>"
             "<hr/>"
             "<p><b>FOSS Dataset Acknowledgments:</b><br/>"

@@ -51,10 +51,6 @@ set(CMAKE_AUTOUIC ON)
 find_package(Qt6 COMPONENTS Core Gui Widgets Network REQUIRED)
 find_package(OpenMP REQUIRED)
 
-# Try to find CCfits using find_library/find_path
-find_library(CCFITS_LIBRARY CCfits REQUIRED)
-find_path(CCFITS_INCLUDE_DIR CCfits/CCfits REQUIRED)
-
 # Try to find cfitsio
 find_library(CFITSIO_LIBRARY cfitsio REQUIRED)
 find_path(CFITSIO_INCLUDE_DIR fitsio.h REQUIRED)
@@ -62,7 +58,6 @@ find_path(CFITSIO_INCLUDE_DIR fitsio.h REQUIRED)
 include_directories(
     ${CMAKE_SOURCE_DIR}
     ${CMAKE_SOURCE_DIR}/thirdparty
-    ${CCFITS_INCLUDE_DIR}
     ${CFITSIO_INCLUDE_DIR}
 )
 
@@ -80,7 +75,6 @@ target_link_libraries(blastro PRIVATE
     blastro_algorithms
     blastro_ui
     Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Network
-    ${CCFITS_LIBRARY}
     ${CFITSIO_LIBRARY}
     OpenMP::OpenMP_CXX
 )
