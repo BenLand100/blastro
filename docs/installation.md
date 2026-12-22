@@ -151,6 +151,7 @@ Install [MSYS2](https://www.msys2.org/) and open the **MSYS2 UCRT64** terminal:
 pacman -Syu --needed \
   git \
   mingw-w64-ucrt-x86_64-gcc \
+  mingw-w64-ucrt-x86_64-openmp \
   mingw-w64-ucrt-x86_64-cmake \
   mingw-w64-ucrt-x86_64-ninja \
   mingw-w64-ucrt-x86_64-qt6-base \

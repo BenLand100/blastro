@@ -121,30 +121,30 @@ static bool parseXisfXml(const QByteArray& xmlBytes,
         QXmlStreamReader::TokenType token = xml.readNext();
         if (token == QXmlStreamReader::StartElement) {
             QStringView name = xml.name();
-            if (name == u"xisf") {
+            if (name == QLatin1String("xisf")) {
                 inXisf = true;
-            } else if (inXisf && name == u"Metadata") {
+            } else if (inXisf && name == QLatin1String("Metadata")) {
                 inMetadata = true;
-            } else if (inXisf && name == u"Image") {
+            } else if (inXisf && name == QLatin1String("Image")) {
                 inImage = true;
                 current = XisfImageDesc{};
                 const auto attrs = xml.attributes();
-                current.id = attrs.value(u"id").toString();
-                current.sampleFormat = attrs.value(u"sampleFormat").toString();
+                current.id = attrs.value(QLatin1String("id")).toString();
+                current.sampleFormat = attrs.value(QLatin1String("sampleFormat")).toString();
                 if (current.sampleFormat.isEmpty()) {
                     current.sampleFormat = "Float32";
                 }
-                current.location = attrs.value(u"location").toString();
-                current.compression = attrs.value(u"compression").toString();
-                current.imageType = attrs.value(u"imageType").toString();
+                current.location = attrs.value(QLatin1String("location")).toString();
+                current.compression = attrs.value(QLatin1String("compression")).toString();
+                current.imageType = attrs.value(QLatin1String("imageType")).toString();
 
-                QString byteOrder = attrs.value(u"byteOrder").toString().toLower();
+                QString byteOrder = attrs.value(QLatin1String("byteOrder")).toString().toLower();
                 current.bigEndian = (byteOrder == "big");
 
-                QString storage = attrs.value(u"pixelStorage").toString().toLower();
+                QString storage = attrs.value(QLatin1String("pixelStorage")).toString().toLower();
                 current.planar = (storage != "normal");
 
-                QString geom = attrs.value(u"geometry").toString();
+                QString geom = attrs.value(QLatin1String("geometry")).toString();
                 QStringList parts = geom.split(':', Qt::SkipEmptyParts);
                 if (parts.size() >= 2) {
                     current.width = parts[0].toInt();
@@ -152,7 +152,7 @@ static bool parseXisfXml(const QByteArray& xmlBytes,
                     current.channels = (parts.size() >= 3) ? parts[2].toInt() : 1;
                 }
 
-                QString bounds = attrs.value(u"bounds").toString();
+                QString bounds = attrs.value(QLatin1String("bounds")).toString();
                 if (!bounds.isEmpty()) {
                     QStringList bParts = bounds.split(':', Qt::SkipEmptyParts);
                     if (bParts.size() == 2) {
@@ -166,19 +166,19 @@ static bool parseXisfXml(const QByteArray& xmlBytes,
                         }
                     }
                 }
-            } else if (inImage && name == u"FITSKeyword") {
+            } else if (inImage && name == QLatin1String("FITSKeyword")) {
                 const auto attrs = xml.attributes();
-                std::string kname = attrs.value(u"name").toString().trimmed().toStdString();
+                std::string kname = attrs.value(QLatin1String("name")).toString().trimmed().toStdString();
                 if (!kname.empty() && kname != "COMMENT" && kname != "HISTORY") {
-                    std::string kval = cleanFitsValue(attrs.value(u"value").toString());
+                    std::string kval = cleanFitsValue(attrs.value(QLatin1String("value")).toString());
                     current.fitsKeywords[kname] = kval;
                 }
-            } else if ((inImage || inMetadata) && name == u"Property") {
+            } else if ((inImage || inMetadata) && name == QLatin1String("Property")) {
                 const auto attrs = xml.attributes();
-                std::string pid = attrs.value(u"id").toString().trimmed().toStdString();
+                std::string pid = attrs.value(QLatin1String("id")).toString().trimmed().toStdString();
                 std::string pval;
-                if (attrs.hasAttribute(u"value")) {
-                    pval = attrs.value(u"value").toString().trimmed().toStdString();
+                if (attrs.hasAttribute(QLatin1String("value"))) {
+                    pval = attrs.value(QLatin1String("value")).toString().trimmed().toStdString();
                 } else {
                     pval = xml.readElementText(QXmlStreamReader::SkipChildElements).trimmed().toStdString();
                 }
@@ -189,9 +189,9 @@ static bool parseXisfXml(const QByteArray& xmlBytes,
                         globalProperties[pid] = pval;
                     }
                 }
-            } else if (inImage && name == u"Data") {
+            } else if (inImage && name == QLatin1String("Data")) {
                 if (readEmbeddedData) {
-                    QString encoding = xml.attributes().value(u"encoding").toString().toLower();
+                    QString encoding = xml.attributes().value(QLatin1String("encoding")).toString().toLower();
                     QString text = xml.readElementText(QXmlStreamReader::SkipChildElements);
                     if (encoding.isEmpty() || encoding == "base64") {
                         current.embeddedBase64 = text.toLatin1();
@@ -210,10 +210,10 @@ static bool parseXisfXml(const QByteArray& xmlBytes,
             }
         } else if (token == QXmlStreamReader::EndElement) {
             QStringView name = xml.name();
-            if (name == u"Image" && inImage) {
+            if (name == QLatin1String("Image") && inImage) {
                 images.push_back(std::move(current));
                 inImage = false;
-            } else if (name == u"Metadata") {
+            } else if (name == QLatin1String("Metadata")) {
                 inMetadata = false;
             }
         }
