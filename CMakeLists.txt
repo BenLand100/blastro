@@ -16,7 +16,7 @@
 
 cmake_minimum_required(VERSION 3.16)
 project(BLastro
-    VERSION 0.6.4
+    VERSION 0.6.5
     DESCRIPTION "Astronomical Image Processing Software"
     HOMEPAGE_URL "https://github.com/BenLand100/blastro"
     LANGUAGES CXX
