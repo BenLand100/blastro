@@ -2,7 +2,7 @@
 ; Registers BLastro in Windows "Open With" menus without overriding default file associations.
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.6.2"
+  #define MyAppVersion "dev"
 #endif
 #ifndef SourceDir
   #define SourceDir "dist"

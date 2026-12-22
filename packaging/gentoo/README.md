@@ -2,7 +2,7 @@
 
 This directory provides ready-to-use **EAPI 8** Gentoo ebuilds for BLastro:
 
-- `sci-astronomy/blastro/blastro-0.6.2.ebuild` — tagged release build (`v0.6.2`)
+- `sci-astronomy/blastro/blastro-release.ebuild.example` — template for any tagged release (copy/rename to `blastro-<version>.ebuild`)
 - `sci-astronomy/blastro/blastro-9999.ebuild` — live `git-r3` build tracking `master`
 - `sci-astronomy/blastro/metadata.xml` — package & `USE` flag metadata
 
@@ -22,25 +22,27 @@ This directory provides ready-to-use **EAPI 8** Gentoo ebuilds for BLastro:
    EOF
    ```
 
-2. Copy the `sci-astronomy/blastro` package directory into your local overlay:
+2. Copy the `sci-astronomy/blastro` package directory into your local overlay (and for a tagged release, rename `blastro-release.ebuild.example` to `blastro-<version>.ebuild`):
 
    ```bash
    sudo mkdir -p /var/db/repos/local/sci-astronomy
    sudo cp -r packaging/gentoo/sci-astronomy/blastro /var/db/repos/local/sci-astronomy/
+   sudo mv /var/db/repos/local/sci-astronomy/blastro/blastro-release.ebuild.example \
+           /var/db/repos/local/sci-astronomy/blastro/blastro-<version>.ebuild
    ```
 
-3. Generate the `Manifest` (fetches the release tarball for `0.6.2` and computes checksums):
+3. Generate the `Manifest` (fetches the release tarball for `<version>` and computes checksums):
 
    ```bash
-   sudo ebuild /var/db/repos/local/sci-astronomy/blastro/blastro-0.6.2.ebuild manifest
+   sudo ebuild /var/db/repos/local/sci-astronomy/blastro/blastro-<version>.ebuild manifest
    ```
 
-   *(If you only want the live `9999` ebuild, run `ebuild ...blastro-9999.ebuild manifest` instead.)*
+   *(If you only want the live `9999` ebuild, remove the example file and run `ebuild ...blastro-9999.ebuild manifest` instead.)*
 
 4. Unmask `~amd64` (or `**` for `9999`) and emerge:
 
    ```bash
-   # For the 0.6.2 release:
+   # For a tagged release:
    echo "sci-astronomy/blastro ~amd64" | sudo tee /etc/portage/package.accept_keywords/blastro
    sudo emerge -av sci-astronomy/blastro
 

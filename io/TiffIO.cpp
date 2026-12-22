@@ -32,7 +32,7 @@
 #endif
 
 #ifndef BLASTRO_VERSION
-#define BLASTRO_VERSION "0.6.2"
+#define BLASTRO_VERSION "dev"
 #endif
 
 namespace blastro {

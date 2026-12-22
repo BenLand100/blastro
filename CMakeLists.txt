@@ -16,7 +16,7 @@
 
 cmake_minimum_required(VERSION 3.16)
 project(BLastro
-    VERSION 0.6.2
+    VERSION 0.6.3
     DESCRIPTION "Astronomical Image Processing Software"
     HOMEPAGE_URL "https://github.com/BenLand100/blastro"
     LANGUAGES CXX
@@ -148,10 +148,16 @@ install(TARGETS blastro
 )
 
 if(UNIX AND NOT APPLE)
+    string(TIMESTAMP BLASTRO_BUILD_DATE "%Y-%m-%d" UTC)
+    configure_file(
+        "${CMAKE_SOURCE_DIR}/packaging/linux/io.github.benland100.blastro.metainfo.xml.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/io.github.benland100.blastro.metainfo.xml"
+        @ONLY
+    )
     install(FILES packaging/linux/blastro.desktop
         DESTINATION ${CMAKE_INSTALL_DATADIR}/applications
     )
-    install(FILES packaging/linux/io.github.benland100.blastro.metainfo.xml
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/io.github.benland100.blastro.metainfo.xml"
         DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo
     )
     foreach(_icon_size 16 32 48 64 128 256 512)
