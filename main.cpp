@@ -21,6 +21,8 @@
 #include "core/Preferences.h"
 #include "core/TempDirectory.h"
 #include <QApplication>
+#include <QFileInfo>
+#include <QFileOpenEvent>
 #include <QIcon>
 #include <QTimer>
 #include <QDebug>
@@ -71,7 +73,7 @@ int main(int argc, char* argv[]) {
 #ifdef BLASTRO_VERSION
     app.setApplicationVersion(BLASTRO_VERSION);
 #else
-    app.setApplicationVersion("0.5.0");
+    app.setApplicationVersion("0.6.0");
 #endif
     QIcon appIcon;
     for (int sz : {16, 32, 48, 64, 128, 256, 512}) {
@@ -189,7 +191,37 @@ int main(int argc, char* argv[]) {
         w.show();
     }
 
-    QTimer::singleShot(0, [&w, startupOpts]() {
+    // Handle macOS Finder "Open With" / Dock drop events (QFileOpenEvent)
+    struct FileOpenFilter : public QObject {
+        blastro::MainWindow* mainWindow = nullptr;
+        QStringList pendingFiles;
+        bool ready = false;
+        explicit FileOpenFilter(blastro::MainWindow* mw) : mainWindow(mw) {}
+        bool eventFilter(QObject* obj, QEvent* ev) override {
+            if (ev->type() == QEvent::FileOpen) {
+                auto* foe = static_cast<QFileOpenEvent*>(ev);
+                const QString path = foe->file();
+                if (!path.isEmpty()) {
+                    if (ready && mainWindow) {
+                        mainWindow->loadImageDirectly(path, QFileInfo(path).completeBaseName());
+                    } else {
+                        pendingFiles.append(path);
+                    }
+                }
+                return true;
+            }
+            return QObject::eventFilter(obj, ev);
+        }
+    };
+    FileOpenFilter fileOpenFilter(&w);
+    app.installEventFilter(&fileOpenFilter);
+
+    QTimer::singleShot(0, [&w, &fileOpenFilter, startupOpts]() mutable {
+        if (!fileOpenFilter.pendingFiles.isEmpty()) {
+            startupOpts.imagesToLoad.append(fileOpenFilter.pendingFiles);
+            fileOpenFilter.pendingFiles.clear();
+        }
+        fileOpenFilter.ready = true;
         w.applyStartupOptions(startupOpts);
     });
 

@@ -14,7 +14,13 @@
 
 ## Getting Started
 
-### Prerequisites
+### Quick Install (Prebuilt Releases)
+
+Download the latest release for **Linux** (AppImage, `.deb`, `.tar.gz`), **macOS** (Apple Silicon `.dmg`), or **Windows** (installer `.exe` or portable `.zip`) from [GitHub Releases](https://github.com/BenLand100/blastro/releases).
+
+For distro-specific build commands (Debian/Ubuntu, Fedora, Arch, **Gentoo ebuild**, macOS Homebrew, and Windows MSYS2), see the [Installation & Build Guide](docs/installation.md).
+
+### Prerequisites (Building from Source)
 
 - CMake (3.16+)
 - C++17 compiler (GCC, Clang, or MinGW)
@@ -81,6 +87,7 @@ All detailed user and developer documentation lives in [`docs/`](docs/) using th
 
 | Document | Audience | Summary |
 | :--- | :--- | :--- |
+| [Installation & Build Guide](docs/installation.md) | Users & Packagers | Prebuilt releases (AppImage, `.deb`, macOS `.dmg`, Windows installer/zip), Gentoo ebuild, and platform source build instructions. |
 | [User Guide](docs/usage.md) | Users | Viewport & batch controls, stretching, background extraction, color calibration, PPW, projects, CLI flags, and third-party PCL plugin setup. |
 | [Developer & Agent Guide](AGENTS.md) | Contributors & AI Agents | Repository architecture, module dependency invariants, build/test commands, and contribution checklist. |
 | [Core Architecture](docs/architecture.md) | Developers | `ImageBuffer` memory alignment, OpenMP concurrency rules, and `WorkspaceRegistry` thread safety. |

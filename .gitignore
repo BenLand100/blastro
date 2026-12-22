@@ -31,6 +31,7 @@
 /build*/
 /release/
 /CMakeUserPresets.json
+compile_commands.json
 CMakeFiles/
 CMakeCache.txt
 Makefile

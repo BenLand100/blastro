@@ -166,9 +166,12 @@ MainWindow::MainWindow(QWidget* parent)
         " | |_) | |__| (_| |\\__ \\ |_| | | (_) |\n"
         " |____/|_____\\__,_||___/\\__|_|  \\___/ \n";
     logWindow->appendRawText(welcomeArt, "#00bcd4");
-    logWindow->appendRawText(" Welcome to BLastro - Astronomical Image Processing Platform\n"
-                             " Version 0.5.0\n"
-                             "----------------------------------------------------------------\n", "#a0a0a0");
+    logWindow->appendRawText(
+        QString(" Welcome to BLastro - Astronomical Image Processing Platform\n"
+                " Version %1\n"
+                "----------------------------------------------------------------\n")
+            .arg(QCoreApplication::applicationVersion()),
+        "#a0a0a0");
 
     // Position log window near the bottom right by default
     logSub->move(0, 500);
@@ -760,7 +763,7 @@ void MainWindow::createMenus() {
     QAction* aboutAct = helpMenu->addAction("&About BLastro");
     connect(aboutAct, &QAction::triggered, this, [this]() {
         QMessageBox::about(this, "About BLastro",
-            "<h3>BLastro v0.5.0</h3>"
+            QString("<h3>BLastro v%1</h3>"
             "<p>Astronomical Image Processing Software</p>"
             "<p>Copyright &copy; 2026 Benjamin Land</p>"
             "<p>Built with C++17, Qt6, cfitsio, and OpenMP.</p>"
@@ -772,7 +775,7 @@ void MainWindow::createMenus() {
             "and maintained by the <b>Siril team</b> "
             "(<a href='https://siril.org'>siril.org</a>, GPLv3): "
             "<code>free-astro/siril-spcc-database</code> and the Siril Gaia DR3 HEALPix catalogs "
-            "(derived from ESA Gaia DR3 open data).</p>");
+            "(derived from ESA Gaia DR3 open data).</p>").arg(QCoreApplication::applicationVersion()));
     });
 }
 

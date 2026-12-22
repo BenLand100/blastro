@@ -1,0 +1,264 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  meta:
+    name: Resolve Release Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      is_tag: ${{ steps.ver.outputs.is_tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+            echo "is_tag=true" >> "$GITHUB_OUTPUT"
+          else
+            VERSION="$(sed -n 's/^[[:space:]]*VERSION[[:space:]]\+\([0-9][^[:space:]]*\).*/\1/p' CMakeLists.txt | head -n1)"
+            echo "is_tag=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: ${VERSION}"
+
+  build-linux:
+    name: Package Linux (AppImage, .deb, .tar.gz)
+    needs: meta
+    runs-on: ubuntu-22.04
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ file dpkg-dev curl ca-certificates \
+            qt6-base-dev libgl1-mesa-dev \
+            libcfitsio-dev libtiff-dev liblz4-dev libzstd-dev \
+            libfuse2
+
+      - name: Configure & Build
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DBUILD_TESTING=OFF
+          cmake --build build -j$(nproc)
+
+      - name: Create .deb and .tar.gz via CPack
+        run: |
+          mkdir -p dist
+          (cd build && cpack -G DEB)
+          (cd build && cpack -G TGZ)
+          cp build/*.deb dist/
+          cp build/blastro-*.tar.gz "dist/BLastro-${VERSION}-linux-x86_64.tar.gz"
+
+      - name: Create AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          QMAKE: /usr/lib/qt6/bin/qmake
+        run: |
+          DESTDIR="${PWD}/AppDir" cmake --install build
+          curl -fsSL -o linuxdeploy-x86_64.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -fsSL -o linuxdeploy-plugin-qt-x86_64.AppImage \
+            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-qt-x86_64.AppImage
+          OUTPUT="dist/BLastro-${VERSION}-x86_64.AppImage" \
+            ./linuxdeploy-x86_64.AppImage \
+            --appdir AppDir \
+            --desktop-file AppDir/usr/share/applications/blastro.desktop \
+            --icon-file AppDir/usr/share/icons/hicolor/256x256/apps/blastro.png \
+            --plugin qt \
+            --output appimage
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-artifacts
+          path: dist/*
+
+  build-macos:
+    name: Package macOS (arm64 .dmg)
+    needs: meta
+    runs-on: macos-15
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          brew update
+          brew install cmake ninja qt cfitsio libtiff lz4 zstd libomp
+
+      - name: Generate macOS .icns icon
+        run: |
+          mkdir -p BLastro.iconset
+          cp ui/icons/blastro_icon_16.png  BLastro.iconset/icon_16x16.png
+          cp ui/icons/blastro_icon_32.png  BLastro.iconset/icon_16x16@2x.png
+          cp ui/icons/blastro_icon_32.png  BLastro.iconset/icon_32x32.png
+          cp ui/icons/blastro_icon_64.png  BLastro.iconset/icon_32x32@2x.png
+          cp ui/icons/blastro_icon_128.png BLastro.iconset/icon_128x128.png
+          cp ui/icons/blastro_icon_256.png BLastro.iconset/icon_128x128@2x.png
+          cp ui/icons/blastro_icon_256.png BLastro.iconset/icon_256x256.png
+          cp ui/icons/blastro_icon_512.png BLastro.iconset/icon_256x256@2x.png
+          cp ui/icons/blastro_icon_512.png BLastro.iconset/icon_512x512.png
+          iconutil -c icns BLastro.iconset -o packaging/macos/BLastro.icns
+
+      - name: Configure & Build .app bundle
+        run: |
+          QT_PREFIX="$(brew --prefix qt)"
+          BREW_PREFIX="$(brew --prefix)"
+          OMP_PREFIX="$(brew --prefix libomp)"
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
+            -DBLASTRO_MACOS_BUNDLE=ON \
+            -DCMAKE_PREFIX_PATH="${QT_PREFIX};${BREW_PREFIX}" \
+            -DOpenMP_ROOT="${OMP_PREFIX}"
+          cmake --build build -j$(sysctl -n hw.ncpu)
+
+      - name: Bundle Qt & dylibs and create .dmg
+        run: |
+          mkdir -p stage dist
+          cmake --install build --prefix "${PWD}/stage"
+          QT_PREFIX="$(brew --prefix qt)"
+          "${QT_PREFIX}/bin/macdeployqt" stage/BLastro.app -verbose=1
+          codesign --force --deep --sign - stage/BLastro.app
+          ln -s /Applications stage/Applications
+          hdiutil create \
+            -volname "BLastro ${VERSION}" \
+            -srcfolder stage \
+            -ov -format UDZO \
+            "dist/BLastro-${VERSION}-macos-arm64.dmg"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-artifacts
+          path: dist/*.dmg
+
+  build-windows:
+    name: Package Windows (x86_64 .zip & Installer)
+    needs: meta
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-cfitsio
+            mingw-w64-ucrt-x86_64-libtiff
+            mingw-w64-ucrt-x86_64-lz4
+            mingw-w64-ucrt-x86_64-zstd
+            mingw-w64-ucrt-x86_64-imagemagick
+
+      - name: Generate Windows .ico and build
+        shell: msys2 {0}
+        run: |
+          magick ui/icons/blastro_icon_16.png \
+                 ui/icons/blastro_icon_32.png \
+                 ui/icons/blastro_icon_48.png \
+                 ui/icons/blastro_icon_64.png \
+                 ui/icons/blastro_icon_128.png \
+                 ui/icons/blastro_icon_256.png \
+                 packaging/windows/blastro.ico
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=OFF \
+            -DBLASTRO_WIN32_GUI=ON
+          cmake --build build -j$(nproc)
+
+      - name: Bundle Qt & MSYS2 runtime DLLs
+        shell: msys2 {0}
+        run: |
+          mkdir -p stage dist
+          cp build/blastro.exe stage/
+          cp LICENSE README.md stage/
+          windeployqt6 --release --no-translations --no-compiler-runtime stage/blastro.exe
+
+          # Copy all transitive UCRT64 DLL dependencies (OpenMP, cfitsio, libtiff, lz4, zstd, libstdc++, etc.)
+          copy_deps() {
+            local target="$1"
+            ldd "$target" 2>/dev/null | awk '/\/ucrt64\/bin\// {print $3}' | while read -r dll; do
+              local base
+              base="$(basename "$dll")"
+              if [[ ! -f "stage/$base" ]]; then
+                cp "$dll" "stage/$base"
+                copy_deps "stage/$base"
+              fi
+            done
+          }
+          copy_deps stage/blastro.exe
+          for plugin in stage/*/*.dll; do
+            [[ -f "$plugin" ]] && copy_deps "$plugin"
+          done
+
+      - name: Create portable .zip and Inno Setup installer
+        shell: pwsh
+        run: |
+          Compress-Archive -Path stage\* -DestinationPath "dist\BLastro-${env:VERSION}-windows-x86_64.zip" -Force
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          & $iscc `
+            "/DMyAppVersion=${env:VERSION}" `
+            "/DSourceDir=${PWD}\stage" `
+            "/DOutputDir=${PWD}\dist" `
+            "packaging\windows\blastro.iss"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: dist/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: [meta, build-linux, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-files
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined checksummed artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-${{ needs.meta.outputs.version }}
+          path: release-files/*
+
+      - name: Create GitHub Release
+        if: needs.meta.outputs.is_tag == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-files/*

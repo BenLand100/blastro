@@ -78,6 +78,7 @@ ctest --output-on-failure -j$(nproc)
 
 | Knowledge File | Type | Description |
 | :--- | :--- | :--- |
+| [`docs/installation.md`](docs/installation.md) | `guide` | Prebuilt release installation (Linux AppImage/`.deb`/tarball, macOS `arm64` `.dmg`, Windows installer/zip), Gentoo ebuild, and platform source build instructions. |
 | [`docs/usage.md`](docs/usage.md) | `guide` | End-user guide: viewport/batch controls, stretching, background extraction, color calibration, PPW, projects, CLI flags, and PCL plugin setup. |
 | [`docs/architecture.md`](docs/architecture.md) | `architecture` | Core data structures (`ImageBuffer`), 32-byte memory alignment, OpenMP concurrency rules, and `WorkspaceRegistry` thread safety. |
 | [`docs/ui_guidelines.md`](docs/ui_guidelines.md) | `ui` | MDI subwindow lifecycles, Live LUT & Manual preview recipes, dialog sizing rules, and `AlgorithmDialog` base class helpers. |

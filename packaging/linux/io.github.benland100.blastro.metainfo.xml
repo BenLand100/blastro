@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.benland100.blastro</id>
+  <name>BLastro</name>
+  <summary>Open-source astronomical image processing toolkit</summary>
+  <metadata_license>FSFAP</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <developer id="io.github.benland100">
+    <name>Benjamin Land</name>
+  </developer>
+  <description>
+    <p>
+      BLastro is an open-source astronomical image processing toolkit built with
+      C++17, Qt6, and OpenMP. It supports end-to-end processing of both OSC
+      (One-Shot Color) and Monochrome astrophotography data, from raw calibration
+      frames to final stretched images.
+    </p>
+    <p>
+      Key capabilities include calibration, debayering, background extraction,
+      star finding, constellation-based registration, drizzle alignment and
+      stacking, Histogram/GHS/Curves stretching, photometric and
+      spectrophotometric color calibration, platesolving, and PixelMath.
+    </p>
+  </description>
+  <launchable type="desktop-id">blastro.desktop</launchable>
+  <url type="homepage">https://github.com/BenLand100/blastro</url>
+  <url type="bugtracker">https://github.com/BenLand100/blastro/issues</url>
+  <provides>
+    <binary>blastro</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.6.0" date="2026-12-22">
+      <description>
+        <p>
+          Version 0.6.0 adds cross-platform release packaging (Linux AppImage,
+          Debian/Ubuntu .deb, macOS Apple Silicon .dmg, Windows installer and
+          portable zip, and Gentoo ebuild), non-intrusive Open With file
+          associations, and direct cfitsio FITS I/O.
+        </p>
+      </description>
+    </release>
+  </releases>
+</component>
