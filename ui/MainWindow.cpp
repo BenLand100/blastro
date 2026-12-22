@@ -82,6 +82,8 @@
 #include <QStatusBar>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QJsonDocument>
+#include <QJsonObject>
 
 namespace blastro {
 

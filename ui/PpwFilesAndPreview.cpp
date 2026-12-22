@@ -36,6 +36,7 @@
 #include <QMdiArea>
 #include <QHeaderView>
 #include <QLabel>
+#include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QListView>

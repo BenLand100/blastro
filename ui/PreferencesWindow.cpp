@@ -31,6 +31,7 @@
 #include <QStatusBar>
 #include <QTabWidget>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QScrollArea>
 
