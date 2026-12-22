@@ -44,7 +44,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build g++ file dpkg-dev curl ca-certificates \
-            qt6-base-dev libgl1-mesa-dev \
+            qt6-base-dev qt6-base-dev-tools qmake6 libgl1-mesa-dev \
             libcfitsio-dev libtiff-dev liblz4-dev libzstd-dev \
             libfuse2
 
@@ -67,8 +67,8 @@ jobs:
       - name: Create AppImage
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
-          QMAKE: /usr/lib/qt6/bin/qmake
         run: |
+          export QMAKE="$(command -v qmake6 || echo /usr/lib/qt6/bin/qmake)"
           DESTDIR="${PWD}/AppDir" cmake --install build
           curl -fsSL -o linuxdeploy-x86_64.AppImage \
             https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage

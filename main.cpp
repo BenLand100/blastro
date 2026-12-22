@@ -73,7 +73,7 @@ int main(int argc, char* argv[]) {
 #ifdef BLASTRO_VERSION
     app.setApplicationVersion(BLASTRO_VERSION);
 #else
-    app.setApplicationVersion("0.6.1");
+    app.setApplicationVersion("0.6.2");
 #endif
     QIcon appIcon;
     for (int sz : {16, 32, 48, 64, 128, 256, 512}) {

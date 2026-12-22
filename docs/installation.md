@@ -21,20 +21,20 @@ Prebuilt binaries for tagged releases are published on the [GitHub Releases](htt
 
 - **AppImage (recommended for most distros)**:
   ```bash
-  chmod +x BLastro-0.6.1-x86_64.AppImage
-  ./BLastro-0.6.1-x86_64.AppImage
+  chmod +x BLastro-0.6.2-x86_64.AppImage
+  ./BLastro-0.6.2-x86_64.AppImage
   ```
   *(On Ubuntu 22.04+, install `libfuse2` if AppImages do not launch, or run with `--appimage-extract-and-run`.)*
 - **Debian / Ubuntu (`.deb`)**:
   ```bash
-  sudo apt install ./blastro_0.6.1_amd64.deb
+  sudo apt install ./blastro_0.6.2_amd64.deb
   ```
 - **Portable Tarball (`.tar.gz`)**:
-  Extract `BLastro-0.6.1-linux-x86_64.tar.gz` and run `bin/blastro` (requires system Qt6 and `libcfitsio` runtime libraries).
+  Extract `BLastro-0.6.2-linux-x86_64.tar.gz` and run `bin/blastro` (requires system Qt6 and `libcfitsio` runtime libraries).
 
 ### macOS (Apple Silicon / `arm64`)
 
-1. Download `BLastro-0.6.1-macos-arm64.dmg` and open it.
+1. Download `BLastro-0.6.2-macos-arm64.dmg` and open it.
 2. Drag **BLastro.app** into **Applications**.
 3. **Gatekeeper note (unsigned builds)**: Because GitHub releases are ad-hoc signed rather than notarized with an Apple Developer ID, macOS may report that BLastro cannot be verified on first launch. Clear the quarantine attribute once:
    ```bash
@@ -44,8 +44,8 @@ Prebuilt binaries for tagged releases are published on the [GitHub Releases](htt
 
 ### Windows (`x86_64`)
 
-- **Installer (recommended)**: Run `BLastro-0.6.1-windows-x86_64-setup.exe`. Supports per-user installation without administrator privileges, Start Menu shortcut, optional Desktop icon, and non-intrusive **"Open With"** registration.
-- **Portable ZIP**: Extract `BLastro-0.6.1-windows-x86_64.zip` anywhere and launch `blastro.exe`.
+- **Installer (recommended)**: Run `BLastro-0.6.2-windows-x86_64-setup.exe`. Supports per-user installation without administrator privileges, Start Menu shortcut, optional Desktop icon, and non-intrusive **"Open With"** registration.
+- **Portable ZIP**: Extract `BLastro-0.6.2-windows-x86_64.zip` anywhere and launch `blastro.exe`.
 
 ### File Associations ("Open With")
 
@@ -107,10 +107,10 @@ sudo cmake --install build --prefix /usr/local
 
 ### Gentoo Linux (Example Ebuild)
 
-Ready-to-use **EAPI 8** ebuilds (`blastro-0.6.1.ebuild` and live `blastro-9999.ebuild`) live in [`packaging/gentoo/sci-astronomy/blastro/`](../packaging/gentoo/sci-astronomy/blastro/). See [`packaging/gentoo/README.md`](../packaging/gentoo/README.md) for local overlay setup, or copy the package directory into your local overlay and run:
+Ready-to-use **EAPI 8** ebuilds (`blastro-0.6.2.ebuild` and live `blastro-9999.ebuild`) live in [`packaging/gentoo/sci-astronomy/blastro/`](../packaging/gentoo/sci-astronomy/blastro/). See [`packaging/gentoo/README.md`](../packaging/gentoo/README.md) for local overlay setup, or copy the package directory into your local overlay and run:
 
 ```bash
-sudo ebuild /var/db/repos/local/sci-astronomy/blastro/blastro-0.6.1.ebuild manifest
+sudo ebuild /var/db/repos/local/sci-astronomy/blastro/blastro-0.6.2.ebuild manifest
 echo "sci-astronomy/blastro ~amd64" | sudo tee /etc/portage/package.accept_keywords/blastro
 sudo emerge -av sci-astronomy/blastro
 ```
