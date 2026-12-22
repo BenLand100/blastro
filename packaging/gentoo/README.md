@@ -2,7 +2,7 @@
 
 This directory provides ready-to-use **EAPI 8** Gentoo ebuilds for BLastro:
 
-- `sci-astronomy/blastro/blastro-0.6.0.ebuild` — tagged release build (`v0.6.0`)
+- `sci-astronomy/blastro/blastro-0.6.1.ebuild` — tagged release build (`v0.6.1`)
 - `sci-astronomy/blastro/blastro-9999.ebuild` — live `git-r3` build tracking `master`
 - `sci-astronomy/blastro/metadata.xml` — package & `USE` flag metadata
 
@@ -29,10 +29,10 @@ This directory provides ready-to-use **EAPI 8** Gentoo ebuilds for BLastro:
    sudo cp -r packaging/gentoo/sci-astronomy/blastro /var/db/repos/local/sci-astronomy/
    ```
 
-3. Generate the `Manifest` (fetches the release tarball for `0.6.0` and computes checksums):
+3. Generate the `Manifest` (fetches the release tarball for `0.6.1` and computes checksums):
 
    ```bash
-   sudo ebuild /var/db/repos/local/sci-astronomy/blastro/blastro-0.6.0.ebuild manifest
+   sudo ebuild /var/db/repos/local/sci-astronomy/blastro/blastro-0.6.1.ebuild manifest
    ```
 
    *(If you only want the live `9999` ebuild, run `ebuild ...blastro-9999.ebuild manifest` instead.)*
@@ -40,7 +40,7 @@ This directory provides ready-to-use **EAPI 8** Gentoo ebuilds for BLastro:
 4. Unmask `~amd64` (or `**` for `9999`) and emerge:
 
    ```bash
-   # For the 0.6.0 release:
+   # For the 0.6.1 release:
    echo "sci-astronomy/blastro ~amd64" | sudo tee /etc/portage/package.accept_keywords/blastro
    sudo emerge -av sci-astronomy/blastro
 

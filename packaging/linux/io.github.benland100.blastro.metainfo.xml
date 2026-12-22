@@ -30,10 +30,10 @@
   </provides>
   <content_rating type="oars-1.1" />
   <releases>
-    <release version="0.6.0" date="2026-12-22">
+    <release version="0.6.1" date="2026-12-22">
       <description>
         <p>
-          Version 0.6.0 adds cross-platform release packaging (Linux AppImage,
+          Version 0.6.1 adds cross-platform release packaging (Linux AppImage,
           Debian/Ubuntu .deb, macOS Apple Silicon .dmg, Windows installer and
           portable zip, and Gentoo ebuild), non-intrusive Open With file
           associations, and direct cfitsio FITS I/O.
