@@ -88,67 +88,6 @@ jobs:
           name: linux-artifacts
           path: dist/*
 
-  build-macos:
-    name: Package macOS (arm64 .dmg)
-    needs: meta
-    runs-on: macos-15
-    env:
-      VERSION: ${{ needs.meta.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install dependencies
-        run: |
-          brew update
-          brew install cmake ninja qt cfitsio libtiff lz4 zstd libomp
-
-      - name: Generate macOS .icns icon
-        run: |
-          mkdir -p BLastro.iconset
-          cp ui/icons/blastro_icon_16.png  BLastro.iconset/icon_16x16.png
-          cp ui/icons/blastro_icon_32.png  BLastro.iconset/icon_16x16@2x.png
-          cp ui/icons/blastro_icon_32.png  BLastro.iconset/icon_32x32.png
-          cp ui/icons/blastro_icon_64.png  BLastro.iconset/icon_32x32@2x.png
-          cp ui/icons/blastro_icon_128.png BLastro.iconset/icon_128x128.png
-          cp ui/icons/blastro_icon_256.png BLastro.iconset/icon_128x128@2x.png
-          cp ui/icons/blastro_icon_256.png BLastro.iconset/icon_256x256.png
-          cp ui/icons/blastro_icon_512.png BLastro.iconset/icon_256x256@2x.png
-          cp ui/icons/blastro_icon_512.png BLastro.iconset/icon_512x512.png
-          iconutil -c icns BLastro.iconset -o packaging/macos/BLastro.icns
-
-      - name: Configure & Build .app bundle
-        run: |
-          QT_PREFIX="$(brew --prefix qt)"
-          BREW_PREFIX="$(brew --prefix)"
-          OMP_PREFIX="$(brew --prefix libomp)"
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTING=OFF \
-            -DBLASTRO_MACOS_BUNDLE=ON \
-            -DCMAKE_PREFIX_PATH="${QT_PREFIX};${BREW_PREFIX}" \
-            -DOpenMP_ROOT="${OMP_PREFIX}"
-          cmake --build build -j$(sysctl -n hw.ncpu)
-
-      - name: Bundle Qt & dylibs and create .dmg
-        run: |
-          mkdir -p stage dist
-          cmake --install build --prefix "${PWD}/stage"
-          QT_PREFIX="$(brew --prefix qt)"
-          "${QT_PREFIX}/bin/macdeployqt" stage/BLastro.app -verbose=1
-          codesign --force --deep --sign - stage/BLastro.app
-          ln -s /Applications stage/Applications
-          hdiutil create \
-            -volname "BLastro ${VERSION}" \
-            -srcfolder stage \
-            -ov -format UDZO \
-            "dist/BLastro-${VERSION}-macos-arm64.dmg"
-
-      - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-artifacts
-          path: dist/*.dmg
-
   build-windows:
     name: Package Windows (x86_64 .zip & Installer)
     needs: meta
@@ -235,7 +174,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [meta, build-linux, build-macos, build-windows]
+    needs: [meta, build-linux, build-windows]
     runs-on: ubuntu-latest
     steps:
       - name: Download all release artifacts

@@ -32,16 +32,6 @@ Prebuilt binaries for tagged releases are published on the [GitHub Releases](htt
 - **Portable Tarball (`.tar.gz`)**:
   Extract `BLastro-<version>-linux-x86_64.tar.gz` and run `bin/blastro` (requires system Qt6 and `libcfitsio` runtime libraries).
 
-### macOS (Apple Silicon / `arm64`)
-
-1. Download `BLastro-<version>-macos-arm64.dmg` and open it.
-2. Drag **BLastro.app** into **Applications**.
-3. **Gatekeeper note (unsigned builds)**: Because GitHub releases are ad-hoc signed rather than notarized with an Apple Developer ID, macOS may report that BLastro cannot be verified on first launch. Clear the quarantine attribute once:
-   ```bash
-   xattr -cr /Applications/BLastro.app
-   ```
-   Then launch BLastro normally (or right-click **BLastro.app → Open**).
-
 ### Windows (`x86_64`)
 
 - **Installer (recommended)**: Run `BLastro-<version>-windows-x86_64-setup.exe`. Supports per-user installation without administrator privileges, Start Menu shortcut, optional Desktop icon, and non-intrusive **"Open With"** registration.

@@ -43,37 +43,6 @@ jobs:
       - name: Verify staged install
         run: cmake --install build --prefix /tmp/blastro-stage
 
-  macos:
-    name: macOS (Apple Silicon)
-    if: github.event_name != 'push'
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install dependencies
-        run: |
-          brew update
-          brew install cmake ninja qt cfitsio libtiff lz4 zstd libomp
-
-      - name: Configure
-        run: |
-          QT_PREFIX="$(brew --prefix qt)"
-          BREW_PREFIX="$(brew --prefix)"
-          OMP_PREFIX="$(brew --prefix libomp)"
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_TESTING=ON \
-            -DCMAKE_PREFIX_PATH="${QT_PREFIX};${BREW_PREFIX}" \
-            -DOpenMP_ROOT="${OMP_PREFIX}"
-
-      - name: Build
-        run: cmake --build build -j$(sysctl -n hw.ncpu)
-
-      - name: Test
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: ctest --test-dir build --output-on-failure -j$(sysctl -n hw.ncpu)
-
   windows:
     name: Windows (MSYS2 UCRT64)
     if: github.event_name != 'push'

@@ -16,7 +16,7 @@
 
 ### Quick Install (Prebuilt Releases)
 
-Download the latest release for **Linux** (AppImage, `.deb`, `.tar.gz`), **macOS** (Apple Silicon `.dmg`), or **Windows** (installer `.exe` or portable `.zip`) from [GitHub Releases](https://github.com/BenLand100/blastro/releases).
+Download the latest release for **Linux** (AppImage, `.deb`, `.tar.gz`) or **Windows** (installer `.exe` or portable `.zip`) from [GitHub Releases](https://github.com/BenLand100/blastro/releases).
 
 For distro-specific build commands (Debian/Ubuntu, Fedora, Arch, **Gentoo ebuild**, macOS Homebrew, and Windows MSYS2), see the [Installation & Build Guide](docs/installation.md).
 
