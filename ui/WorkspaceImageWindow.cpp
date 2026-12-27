@@ -20,6 +20,7 @@
 #include "BatchImageWidget.h"
 #include "algorithms/ImageOperations.h"
 #include "core/MaskUtils.h"
+#include "core/Preferences.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -162,6 +163,90 @@ WorkspaceImageWindow::WorkspaceImageWindow(const QString& name, const WorkspaceE
     headerLayout->addWidget(m_stretchBtn);
     headerLayout->addWidget(m_localHistBtn);
     headerLayout->addWidget(m_linkedBtn);
+
+    // Raw OSC / CFA Preview button & popup menu (for grayscale images & batches)
+    m_cfaBtn = new QToolButton(m_headerBar);
+    m_cfaBtn->setText("CFA");
+    m_cfaBtn->setPopupMode(QToolButton::InstantPopup);
+    m_cfaBtn->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_cfaMenu = new QMenu(m_cfaBtn);
+    m_cfaMenu->setStyleSheet(
+        "QMenu { background-color: #2b2b2b; color: #ddd; border: 1px solid #555; font-size: 11px; }"
+        "QMenu::item { padding: 4px 20px 4px 22px; }"
+        "QMenu::item:selected { background-color: #007acc; color: #fff; }"
+        "QMenu::separator { height: 1px; background: #444; margin: 3px 6px; }"
+    );
+
+    QActionGroup* cfaModeGroup = new QActionGroup(m_cfaMenu);
+    cfaModeGroup->setExclusive(true);
+    m_cfaOffAct = m_cfaMenu->addAction("Grayscale (Off)");
+    m_cfaOffAct->setCheckable(true);
+    m_cfaOffAct->setChecked(true);
+    cfaModeGroup->addAction(m_cfaOffAct);
+
+    m_cfaMosaicAct = m_cfaMenu->addAction("RGB per Pixel (CFA Mosaic)");
+    m_cfaMosaicAct->setCheckable(true);
+    cfaModeGroup->addAction(m_cfaMosaicAct);
+
+    m_cfaDebayerAct = m_cfaMenu->addAction("On-the-Fly Debayer (Bilinear)");
+    m_cfaDebayerAct->setCheckable(true);
+    cfaModeGroup->addAction(m_cfaDebayerAct);
+
+    m_cfaMenu->addSeparator();
+
+    QActionGroup* cfaPatGroup = new QActionGroup(m_cfaMenu);
+    cfaPatGroup->setExclusive(true);
+    m_cfaPatAutoAct = m_cfaMenu->addAction("Pattern: Auto (RGGB)");
+    m_cfaPatAutoAct->setCheckable(true);
+    m_cfaPatAutoAct->setChecked(true);
+    cfaPatGroup->addAction(m_cfaPatAutoAct);
+
+    m_cfaPatRggbAct = m_cfaMenu->addAction("Pattern: RGGB");
+    m_cfaPatRggbAct->setCheckable(true);
+    cfaPatGroup->addAction(m_cfaPatRggbAct);
+
+    m_cfaPatBggrAct = m_cfaMenu->addAction("Pattern: BGGR");
+    m_cfaPatBggrAct->setCheckable(true);
+    cfaPatGroup->addAction(m_cfaPatBggrAct);
+
+    m_cfaPatGrbgAct = m_cfaMenu->addAction("Pattern: GRBG");
+    m_cfaPatGrbgAct->setCheckable(true);
+    cfaPatGroup->addAction(m_cfaPatGrbgAct);
+
+    m_cfaPatGbrgAct = m_cfaMenu->addAction("Pattern: GBRG");
+    m_cfaPatGbrgAct->setCheckable(true);
+    cfaPatGroup->addAction(m_cfaPatGbrgAct);
+
+    m_cfaBtn->setMenu(m_cfaMenu);
+    headerLayout->addSpacing(6);
+    headerLayout->addWidget(m_cfaBtn);
+
+    auto applyCfaMode = [this](ImageView::CfaPreviewMode mode) {
+        if (!m_imageView) return;
+        m_imageView->setCfaPreviewMode(mode);
+        if (mode == ImageView::CfaOff && !isNativeRGBElement()) {
+            m_rgbChanBtn->setChecked(true);
+            m_imageView->setChannelMode(ImageView::RGB_ALL);
+            m_linkedBtn->setChecked(true);
+        }
+        updateCfaControls();
+        updateHistogram();
+    };
+    connect(m_cfaOffAct, &QAction::triggered, this, [applyCfaMode]() { applyCfaMode(ImageView::CfaOff); });
+    connect(m_cfaMosaicAct, &QAction::triggered, this, [applyCfaMode]() { applyCfaMode(ImageView::CfaMosaic); });
+    connect(m_cfaDebayerAct, &QAction::triggered, this, [applyCfaMode]() { applyCfaMode(ImageView::CfaDebayer); });
+
+    auto applyCfaPattern = [this](const std::string& pat) {
+        if (!m_imageView) return;
+        m_imageView->setCfaPatternOverride(pat);
+        updateCfaControls();
+        updateHistogram();
+    };
+    connect(m_cfaPatAutoAct, &QAction::triggered, this, [applyCfaPattern]() { applyCfaPattern(""); });
+    connect(m_cfaPatRggbAct, &QAction::triggered, this, [applyCfaPattern]() { applyCfaPattern("RGGB"); });
+    connect(m_cfaPatBggrAct, &QAction::triggered, this, [applyCfaPattern]() { applyCfaPattern("BGGR"); });
+    connect(m_cfaPatGrbgAct, &QAction::triggered, this, [applyCfaPattern]() { applyCfaPattern("GRBG"); });
+    connect(m_cfaPatGbrgAct, &QAction::triggered, this, [applyCfaPattern]() { applyCfaPattern("GBRG"); });
     
     // Setup Link Button toggle
     connect(m_linkedBtn, &QPushButton::toggled, this, [this](bool checked) {
@@ -219,23 +304,7 @@ WorkspaceImageWindow::WorkspaceImageWindow(const QString& name, const WorkspaceE
         emit maskVisibilityToggleRequested(m_name);
     });
 
-    // Channel selection styling and configuration for RGB
-    bool isRGBElement = false;
-    if (std::holds_alternative<RGBImagePtr>(element)) {
-        isRGBElement = true;
-    } else if (std::holds_alternative<ImageBatchPtr>(element)) {
-        auto batch = std::get<ImageBatchPtr>(element);
-        if (batch && batch->count() > 0) {
-            try {
-                if (std::holds_alternative<RGBImagePtr>(batch->getImage(0))) {
-                    isRGBElement = true;
-                }
-            } catch (const std::exception& e) {
-                qWarning() << "[WorkspaceImageWindow] Warning: Failed to query first batch frame format:" << e.what();
-            }
-        }
-    }
-
+    // Channel selection styling and configuration (shown for RGB images or active CFA preview)
     QString chanStyle = 
         "QPushButton { background-color: #2b2b2b; color: #888; border: 1px solid #444; padding: 2px 6px; font-size: 10px; font-weight: bold; min-width: 20px; }"
         "QPushButton:hover { background-color: #3b3b3b; color: #fff; }"
@@ -275,24 +344,11 @@ WorkspaceImageWindow::WorkspaceImageWindow(const QString& name, const WorkspaceE
     m_channelGroup->addButton(m_bChanBtn, 3);
     m_channelGroup->setExclusive(true);
 
-    if (isRGBElement) {
-        headerLayout->addSpacing(8);
-        headerLayout->addWidget(m_rgbChanBtn);
-        headerLayout->addWidget(m_rChanBtn);
-        headerLayout->addWidget(m_gChanBtn);
-        headerLayout->addWidget(m_bChanBtn);
-    } else {
-        m_rgbChanBtn->hide();
-        m_rChanBtn->hide();
-        m_gChanBtn->hide();
-        m_bChanBtn->hide();
-    }
-    
-    if (isRGBElement) {
-        headerLayout->insertWidget(headerLayout->indexOf(m_localHistBtn) + 1, m_linkedBtn);
-    } else {
-        m_linkedBtn->hide();
-    }
+    headerLayout->addSpacing(8);
+    headerLayout->addWidget(m_rgbChanBtn);
+    headerLayout->addWidget(m_rChanBtn);
+    headerLayout->addWidget(m_gChanBtn);
+    headerLayout->addWidget(m_bChanBtn);
 
     connect(m_channelGroup, qOverload<int>(&QButtonGroup::idClicked), this, [this](int id) {
         if (!m_imageView) return;
@@ -320,8 +376,22 @@ WorkspaceImageWindow::WorkspaceImageWindow(const QString& name, const WorkspaceE
     // Bidirectional sync between HistogramWidget and ImageView
     connect(m_histogramWidget, &HtWidget::stretchParamsChanged, this, &WorkspaceImageWindow::onStretchParamsChangedInWidget);
     connect(m_imageView, &ImageView::stretchParamsChanged, this, &WorkspaceImageWindow::onStretchParamsChangedInView);
+    connect(m_imageView, &ImageView::cfaPreviewChanged, this, [this](ImageView::CfaPreviewMode, const QString&) {
+        updateCfaControls();
+    });
 
-    // Initialize histogram
+    // Apply default raw OSC CFA preview preference if this grayscale image/batch has BAYERPAT metadata
+    if (!isNativeRGBElement() && m_imageView && m_imageView->hasBayerMetadata()) {
+        const std::string defCfa = Preferences::instance().getDefaultCfaPreviewMode();
+        if (defCfa == "mosaic") {
+            m_imageView->setCfaPreviewMode(ImageView::CfaMosaic);
+        } else if (defCfa == "debayer") {
+            m_imageView->setCfaPreviewMode(ImageView::CfaDebayer);
+        }
+    }
+
+    // Initialize controls and histogram
+    updateCfaControls();
     updateHistogram();
     updateNameLabelText();
 }
@@ -487,8 +557,109 @@ void WorkspaceImageWindow::onStretchParamsChangedInView(const std::array<double,
 
 void WorkspaceImageWindow::onFrameChanged(int index) {
     m_currentFrame = index;
+    updateCfaControls();
     updateHistogram();
     emit frameChanged(index);
+}
+
+bool WorkspaceImageWindow::isNativeRGBElement() const {
+    if (std::holds_alternative<RGBImagePtr>(m_element)) {
+        return true;
+    }
+    if (std::holds_alternative<ImageBatchPtr>(m_element)) {
+        auto batch = std::get<ImageBatchPtr>(m_element);
+        if (batch && batch->count() > 0) {
+            try {
+                ImageVariant cur = currentImage();
+                if (std::holds_alternative<RGBImagePtr>(cur)) return true;
+                if (std::holds_alternative<GrayscaleImagePtr>(cur)) return false;
+                return std::holds_alternative<RGBImagePtr>(batch->getImage(0));
+            } catch (const std::exception&) {
+                return false;
+            }
+        }
+    }
+    return false;
+}
+
+void WorkspaceImageWindow::updateCfaControls() {
+    const bool nativeRGB = isNativeRGBElement();
+    const bool cfaActive = (!nativeRGB && m_imageView && m_imageView->isCfaPreviewActive());
+    const bool showRgbControls = nativeRGB || cfaActive;
+
+    m_linkedBtn->setVisible(showRgbControls);
+    m_rgbChanBtn->setVisible(showRgbControls);
+    m_rChanBtn->setVisible(showRgbControls);
+    m_gChanBtn->setVisible(showRgbControls);
+    m_bChanBtn->setVisible(showRgbControls);
+
+    if (!m_cfaBtn) return;
+    m_cfaBtn->setVisible(!nativeRGB);
+    if (nativeRGB || !m_imageView) return;
+
+    const ImageView::CfaPreviewMode mode = m_imageView->cfaPreviewMode();
+    const std::string patOverride = m_imageView->cfaPatternOverride();
+    const std::string resolvedPat = m_imageView->resolvedCfaPattern();
+    const bool hasMeta = m_imageView->hasBayerMetadata();
+
+    // Update menu checkmarks & Auto label
+    if (m_cfaOffAct)     m_cfaOffAct->setChecked(mode == ImageView::CfaOff);
+    if (m_cfaMosaicAct)  m_cfaMosaicAct->setChecked(mode == ImageView::CfaMosaic);
+    if (m_cfaDebayerAct) m_cfaDebayerAct->setChecked(mode == ImageView::CfaDebayer);
+
+    if (m_cfaPatAutoAct) {
+        QString autoLabel = hasMeta
+            ? QString("Pattern: Auto (%1)").arg(QString::fromStdString(resolvedPat))
+            : QString("Pattern: Auto (RGGB default)");
+        if (!patOverride.empty() && hasMeta) {
+            // Re-query metadata pattern for Auto label display
+            ImageVariant cur = m_imageView->currentImage();
+            if (std::holds_alternative<GrayscaleImagePtr>(cur)) {
+                auto g = std::get<GrayscaleImagePtr>(cur);
+                if (g) {
+                    auto it = g->metadata().fitsKeywords.find("BAYERPAT");
+                    if (it != g->metadata().fitsKeywords.end()) {
+                        autoLabel = QString("Pattern: Auto (%1)").arg(QString::fromStdString(it->second).trimmed().remove('\''));
+                    }
+                }
+            }
+        }
+        m_cfaPatAutoAct->setText(autoLabel);
+        m_cfaPatAutoAct->setChecked(patOverride.empty());
+    }
+    if (m_cfaPatRggbAct) m_cfaPatRggbAct->setChecked(patOverride == "RGGB");
+    if (m_cfaPatBggrAct) m_cfaPatBggrAct->setChecked(patOverride == "BGGR");
+    if (m_cfaPatGrbgAct) m_cfaPatGrbgAct->setChecked(patOverride == "GRBG");
+    if (m_cfaPatGbrgAct) m_cfaPatGbrgAct->setChecked(patOverride == "GBRG");
+
+    // Update button label, tooltip, and active styling
+    QString patSrc = patOverride.empty() ? (hasMeta ? "Auto" : "Default") : "Manual";
+    if (mode == ImageView::CfaMosaic) {
+        m_cfaBtn->setText("CFA: Pixel");
+        m_cfaBtn->setToolTip(QString("Raw OSC Preview: RGB per Pixel (%1, %2)")
+                                 .arg(QString::fromStdString(resolvedPat), patSrc));
+        m_cfaBtn->setStyleSheet(
+            "QToolButton { background-color: #007acc; color: #fff; border: 1px solid #007acc; border-radius: 3px; padding: 3px 8px; font-size: 10px; font-weight: bold; }"
+            "QToolButton:hover { background-color: #008be5; }"
+            "QToolButton::menu-indicator { image: none; }");
+    } else if (mode == ImageView::CfaDebayer) {
+        m_cfaBtn->setText("CFA: Debayer");
+        m_cfaBtn->setToolTip(QString("Raw OSC Preview: On-the-Fly Bilinear Debayer (%1, %2)")
+                                 .arg(QString::fromStdString(resolvedPat), patSrc));
+        m_cfaBtn->setStyleSheet(
+            "QToolButton { background-color: #007acc; color: #fff; border: 1px solid #007acc; border-radius: 3px; padding: 3px 8px; font-size: 10px; font-weight: bold; }"
+            "QToolButton:hover { background-color: #008be5; }"
+            "QToolButton::menu-indicator { image: none; }");
+    } else {
+        m_cfaBtn->setText(hasMeta ? QString("CFA (%1)").arg(QString::fromStdString(resolvedPat)) : "CFA");
+        m_cfaBtn->setToolTip(hasMeta
+            ? QString("Raw OSC Preview: Off (detected BAYERPAT=%1). Click to preview as RGB per pixel or on-the-fly debayer.").arg(QString::fromStdString(resolvedPat))
+            : "Raw OSC Preview: Off. Click to preview raw Bayer data as RGB per pixel or on-the-fly debayer.");
+        m_cfaBtn->setStyleSheet(
+            "QToolButton { background-color: #2b2b2b; color: #aaa; border: 1px solid #555; border-radius: 3px; padding: 3px 8px; font-size: 10px; font-weight: bold; }"
+            "QToolButton:hover { background-color: #3b3b3b; color: #fff; }"
+            "QToolButton::menu-indicator { image: none; }");
+    }
 }
 
 void WorkspaceImageWindow::updateHistogram() {
@@ -780,6 +951,7 @@ void WorkspaceImageWindow::setElement(const WorkspaceElement& element, bool pres
         } else if (std::holds_alternative<RGBImagePtr>(element)) {
             iv->setImage(std::get<RGBImagePtr>(element), false, preserveZoom);
         }
+        updateCfaControls();
         notifyImageUpdated();
     } else if (auto bw = qobject_cast<BatchImageWidget*>(m_viewportWidget)) {
         if (std::holds_alternative<ImageBatchPtr>(element)) {
@@ -792,9 +964,11 @@ void WorkspaceImageWindow::setElement(const WorkspaceElement& element, bool pres
                 m_imageView->setDisplayMode(m_imageView->displayMode());
             }
         }
+        updateCfaControls();
         updateHistogram();
         emit imageUpdated();
     } else {
+        updateCfaControls();
         notifyImageUpdated();
     }
 }
@@ -991,7 +1165,13 @@ void WorkspaceImageWindow::restoreWindowState(const QJsonObject& obj) {
     if (m_imageView && obj.contains("view")) {
         m_imageView->restoreViewState(obj["view"].toObject());
         m_linkedBtn->setChecked(m_imageView->channelsLinked());
+        int chanId = static_cast<int>(m_imageView->channelMode());
+        if (auto* btn = m_channelGroup->button(chanId)) {
+            btn->setChecked(true);
+        }
+        updateCfaControls();
         onStretchParamsChangedInView(m_imageView->blackpoints(), m_imageView->whitepoints(), m_imageView->midpoints());
+        updateHistogram();
     }
     // Restore operation history (if present and not already loaded from FITS)
     if (obj.contains("operation_history") && obj["operation_history"].isObject()) {

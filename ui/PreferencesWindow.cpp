@@ -238,6 +238,14 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     m_interpolateZoomChk->setToolTip(
         "When unchecked (default), zooming past 1:1 displays crisp nearest-neighbor pixels.");
     sysForm->addRow("Zoom Interpolation:", m_interpolateZoomChk);
+
+    m_defaultCfaPreviewCombo = new QComboBox(this);
+    m_defaultCfaPreviewCombo->addItem("Off (Grayscale)", "off");
+    m_defaultCfaPreviewCombo->addItem("RGB per Pixel (CFA Mosaic)", "mosaic");
+    m_defaultCfaPreviewCombo->addItem("On-the-Fly Debayer (Bilinear)", "debayer");
+    m_defaultCfaPreviewCombo->setToolTip(
+        "Default viewport preview mode when opening raw grayscale OSC images or batches with a BAYERPAT FITS keyword.");
+    sysForm->addRow("Default Raw OSC Preview:", m_defaultCfaPreviewCombo);
     
     generalLayout->addWidget(sysGroup);
     generalLayout->addStretch(1);
@@ -458,6 +466,8 @@ PreferencesWindow::PreferencesWindow(QWidget* parent)
     m_ramSpin->setValue(prefs.getMaxRamUsage());
     m_histLineWidthSpin->setValue(prefs.getHistogramLineWidth());
     m_interpolateZoomChk->setChecked(prefs.getInterpolateZoomedPixels());
+    int cfaIdx = m_defaultCfaPreviewCombo->findData(QString::fromStdString(prefs.getDefaultCfaPreviewMode()));
+    m_defaultCfaPreviewCombo->setCurrentIndex(cfaIdx >= 0 ? cfaIdx : 0);
 
     m_apassPrimaryEdit->setText(QString::fromStdString(prefs.getApassPrimaryUrl()));
     m_apassBackupEdit->setText(QString::fromStdString(prefs.getApassBackupUrl()));
@@ -663,6 +673,7 @@ void PreferencesWindow::onSaveClicked() {
     prefs.setMaxRamUsage(m_ramSpin->value());
     prefs.setHistogramLineWidth(m_histLineWidthSpin->value());
     prefs.setInterpolateZoomedPixels(m_interpolateZoomChk->isChecked());
+    prefs.setDefaultCfaPreviewMode(m_defaultCfaPreviewCombo->currentData().toString().toStdString());
 
     prefs.setApassPrimaryUrl(m_apassPrimaryEdit->text().trimmed().toStdString());
     prefs.setApassBackupUrl(m_apassBackupEdit->text().trimmed().toStdString());

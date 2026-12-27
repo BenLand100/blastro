@@ -100,6 +100,7 @@ All algorithm dialogs follow these sizing rules:
 
 - **Local Histogram (CLAHE) Rendering**: `ImageView::ensureLocalHistComputed()` computes the pre-stretched (`1e-6` MTF clamp) tile-normalized CLAHE buffers synchronously for both `drawBackground()` and offscreen/workflow `renderLocalHistImage(level)` exports, preventing empty-buffer fallbacks when no paint event has fired.
 - **Zoomed-In Pixel Rendering**: When zoomed past 1:1 (`dx < 1.0 && dy < 1.0`), `ImageView::drawBackground()` defaults to crisp nearest-neighbor pixel sampling. Optional bilinear interpolation can be enabled via **Preferences → General Settings → Zoom Interpolation** (`Preferences::getInterpolateZoomedPixels()`, stored under `ui/interpolate_zoomed_pixels`).
+- **Raw OSC / CFA Viewport Preview**: `ImageView` supports two display-only CFA preview modes (`CfaMosaic` for RGB-per-pixel photosite coloring and `CfaDebayer` for zero-allocation on-the-fly bilinear debayering) with `BAYERPAT` auto-detection and manual pattern override (`RGGB`/`BGGR`/`GRBG`/`GBRG`). Exposed via the **CFA** popup menu in `WorkspaceImageWindow` (for grayscale images and batches), dynamically showing the RGB channel-link and `RGB`/`R`/`G`/`B` isolation buttons when active, and optionally defaulted for `BAYERPAT` files via **Preferences → General Settings → Default Raw OSC Preview** (`ui/default_cfa_preview_mode`).
 
 ---
 

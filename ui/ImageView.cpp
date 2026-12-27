@@ -20,6 +20,7 @@
 #include "core/Preferences.h"
 #include "core/MaskUtils.h"
 #include "algorithms/StretchingAlgorithm.h"
+#include "algorithms/Warping.h"
 #include <QScrollBar>
 #include <QMouseEvent>
 #include <QKeyEvent>
@@ -32,6 +33,72 @@
 #include <vector>
 
 namespace blastro {
+
+namespace {
+
+inline void fillBayerMap(const std::string& pattern, int bayerMap[2][2]) {
+    // 0 = R, 1 = G, 2 = B
+    if (pattern == "BGGR") {
+        bayerMap[0][0] = 2; bayerMap[0][1] = 1;
+        bayerMap[1][0] = 1; bayerMap[1][1] = 0;
+    } else if (pattern == "GBRG") {
+        bayerMap[0][0] = 1; bayerMap[0][1] = 2;
+        bayerMap[1][0] = 0; bayerMap[1][1] = 1;
+    } else if (pattern == "GRBG") {
+        bayerMap[0][0] = 1; bayerMap[0][1] = 0;
+        bayerMap[1][0] = 2; bayerMap[1][1] = 1;
+    } else { // RGGB
+        bayerMap[0][0] = 0; bayerMap[0][1] = 1;
+        bayerMap[1][0] = 1; bayerMap[1][1] = 2;
+    }
+}
+
+inline void sampleBilinearCFA(const float* buf, int w, int h, int x, int y,
+                              const int bayerMap[2][2], float& r, float& g, float& b) {
+    const int xm = (x > 0) ? (x - 1) : 0;
+    const int xp = (x + 1 < w) ? (x + 1) : (w - 1);
+    const int ym = (y > 0) ? (y - 1) : 0;
+    const int yp = (y + 1 < h) ? (y + 1) : (h - 1);
+
+    const int rowY  = y * w;
+    const int rowYm = ym * w;
+    const int rowYp = yp * w;
+
+    const int c = bayerMap[y & 1][x & 1];
+    if (c == 0) {
+        r = buf[rowY + x];
+        g = 0.25f * (buf[rowYm + x] + buf[rowYp + x] + buf[rowY + xm] + buf[rowY + xp]);
+        b = 0.25f * (buf[rowYm + xm] + buf[rowYm + xp] + buf[rowYp + xm] + buf[rowYp + xp]);
+    } else if (c == 2) {
+        b = buf[rowY + x];
+        g = 0.25f * (buf[rowYm + x] + buf[rowYp + x] + buf[rowY + xm] + buf[rowY + xp]);
+        r = 0.25f * (buf[rowYm + xm] + buf[rowYm + xp] + buf[rowYp + xm] + buf[rowYp + xp]);
+    } else {
+        g = buf[rowY + x];
+        const float hAvg = 0.5f * (buf[rowY + xm] + buf[rowY + xp]);
+        const float vAvg = 0.5f * (buf[rowYm + x] + buf[rowYp + x]);
+        if (bayerMap[y & 1][(x ^ 1) & 1] == 0) {
+            r = hAvg;
+            b = vAvg;
+        } else {
+            b = hAvg;
+            r = vAvg;
+        }
+    }
+}
+
+inline bool isValidBayerKeyword(const std::string& raw) {
+    std::string cleaned;
+    cleaned.reserve(raw.size());
+    for (char ch : raw) {
+        if (!std::isspace(static_cast<unsigned char>(ch)) && ch != '\'' && ch != '"') {
+            cleaned.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(ch))));
+        }
+    }
+    return cleaned == "RGGB" || cleaned == "BGGR" || cleaned == "GBRG" || cleaned == "GRBG";
+}
+
+} // namespace
 
 ImageView::ImageView(QWidget* parent)
     : QGraphicsView(parent),
@@ -150,7 +217,9 @@ void ImageView::setLocalHistLevel(int level) {
 ImageVariant ImageView::renderLocalHistImage(int level) {
     DisplayMode prevMode = m_displayMode;
     int prevLevel = m_localHistLevel;
+    CfaPreviewMode prevCfa = m_cfaPreviewMode;
 
+    m_cfaPreviewMode = CfaOff;
     m_localHistLevel = std::max(0, std::min(2, level));
     clearCLAHE();
     m_displayMode = LocalHist;
@@ -182,6 +251,7 @@ ImageVariant ImageView::renderLocalHistImage(int level) {
         }
     }
 
+    m_cfaPreviewMode = prevCfa;
     m_localHistLevel = prevLevel;
     clearCLAHE();
     setDisplayMode(prevMode, false);
@@ -193,6 +263,65 @@ void ImageView::setChannelMode(ChannelMode mode) {
         m_channelMode = mode;
         updateView();
     }
+}
+
+bool ImageView::hasBayerMetadata() const {
+    ImageVariant actImg = activeImage();
+    if (!std::holds_alternative<GrayscaleImagePtr>(actImg)) return false;
+    auto img = std::get<GrayscaleImagePtr>(actImg);
+    if (!img) return false;
+    auto it = img->metadata().fitsKeywords.find("BAYERPAT");
+    if (it == img->metadata().fitsKeywords.end()) return false;
+    return isValidBayerKeyword(it->second);
+}
+
+std::string ImageView::resolvedCfaPattern() const {
+    if (!m_cfaPatternOverride.empty()) {
+        return Warping::normalizeBayerPattern(m_cfaPatternOverride);
+    }
+    ImageVariant actImg = activeImage();
+    if (std::holds_alternative<GrayscaleImagePtr>(actImg)) {
+        auto img = std::get<GrayscaleImagePtr>(actImg);
+        if (img) {
+            auto it = img->metadata().fitsKeywords.find("BAYERPAT");
+            if (it != img->metadata().fitsKeywords.end() && isValidBayerKeyword(it->second)) {
+                return Warping::normalizeBayerPattern(it->second);
+            }
+        }
+    }
+    return "RGGB";
+}
+
+bool ImageView::isCfaPreviewActive() const {
+    return m_cfaPreviewMode != CfaOff && std::holds_alternative<GrayscaleImagePtr>(activeImage());
+}
+
+void ImageView::setCfaPreviewMode(CfaPreviewMode mode) {
+    if (m_cfaPreviewMode == mode) return;
+    m_cfaPreviewMode = mode;
+    if (m_cfaPreviewMode == CfaOff && std::holds_alternative<GrayscaleImagePtr>(activeImage())) {
+        m_channelMode = RGB_ALL;
+    }
+    clearCLAHE();
+    if (m_displayMode == Autostretch) {
+        runAutostretch();
+    } else {
+        updateView();
+    }
+    emit cfaPreviewChanged(m_cfaPreviewMode, QString::fromStdString(resolvedCfaPattern()));
+}
+
+void ImageView::setCfaPatternOverride(const std::string& pattern) {
+    std::string normalized = pattern.empty() ? std::string() : Warping::normalizeBayerPattern(pattern);
+    if (m_cfaPatternOverride == normalized) return;
+    m_cfaPatternOverride = normalized;
+    clearCLAHE();
+    if (m_displayMode == Autostretch && isCfaPreviewActive()) {
+        runAutostretch();
+    } else {
+        updateView();
+    }
+    emit cfaPreviewChanged(m_cfaPreviewMode, QString::fromStdString(resolvedCfaPattern()));
 }
 
 void ImageView::clearCLAHE() {
@@ -279,7 +408,7 @@ static void runFastCLAHE(const float* src, float* dst, int width, int height, in
         int tx = std::max(0, std::min(gridX - 1, static_cast<int>(std::floor(fx))));
         tx0_arr[x] = tx;
         tx1_arr[x] = std::min(gridX - 1, tx + 1);
-        tx_weight_arr[x] = fx - tx;
+        tx_weight_arr[x] = std::max(0.0f, std::min(1.0f, fx - tx));
     }
 
     // Precompute tile sizes
@@ -299,7 +428,7 @@ static void runFastCLAHE(const float* src, float* dst, int width, int height, in
     for (int y = 0; y < height; ++y) {
         float fy = static_cast<float>(y) / tileSizeY - 0.5f;
         int ty = std::max(0, std::min(gridY - 1, static_cast<int>(std::floor(fy))));
-        float ty_weight = fy - ty;
+        float ty_weight = std::max(0.0f, std::min(1.0f, fy - ty));
         int ty0 = ty;
         int ty1 = std::min(gridY - 1, ty + 1);
 
@@ -356,18 +485,114 @@ void ImageView::ensureLocalHistComputed() {
 
     if (std::holds_alternative<GrayscaleImagePtr>(actImg)) {
         auto img = std::get<GrayscaleImagePtr>(actImg);
-        if (!img || !img->buffer() || !m_claheGray.empty()) return;
+        if (!img || !img->buffer()) return;
 
         int imgW = img->width();
         int imgH = img->height();
         int totalPixels = imgW * imgH;
+        const float* rawData = img->buffer()->data();
+
+        if (isCfaPreviewActive()) {
+            if (!m_claheR.empty()) return;
+            int bayerMap[2][2];
+            fillBayerMap(resolvedCfaPattern(), bayerMap);
+
+            std::vector<float> debR(totalPixels);
+            std::vector<float> debG(totalPixels);
+            std::vector<float> debB(totalPixels);
+            #pragma omp parallel for schedule(static)
+            for (int y = 0; y < imgH; ++y) {
+                for (int x = 0; x < imgW; ++x) {
+                    const int idx = y * imgW + x;
+                    sampleBilinearCFA(rawData, imgW, imgH, x, y, bayerMap, debR[idx], debG[idx], debB[idx]);
+                }
+            }
+
+            m_claheR.resize(totalPixels);
+            m_claheG.resize(totalPixels);
+            m_claheB.resize(totalPixels);
+            std::vector<float> stretched(totalPixels);
+            int sampleStep = std::max(1, totalPixels / 20000);
+
+            float bR, wR, mR, bG, wG, mG, bB, wB, mB;
+            if (m_channelsLinked) {
+                std::vector<float> samples;
+                samples.reserve(totalPixels / sampleStep + 1);
+                for (int i = 0; i < totalPixels; i += sampleStep) {
+                    float val = (debR[i] + debG[i] + debB[i]) / 3.0f;
+                    if (std::isfinite(val)) samples.push_back(val);
+                }
+                float B, W, M;
+                computePreStretchParams(samples, B, W, M);
+                bR = bG = bB = B;
+                wR = wG = wB = W;
+                mR = mG = mB = M;
+            } else {
+                auto sampleChannel = [&](const std::vector<float>& data, float& B, float& W, float& M) {
+                    std::vector<float> samples;
+                    samples.reserve(totalPixels / sampleStep + 1);
+                    for (int i = 0; i < totalPixels; i += sampleStep) {
+                        if (std::isfinite(data[i])) samples.push_back(data[i]);
+                    }
+                    computePreStretchParams(samples, B, W, M);
+                };
+                sampleChannel(debR, bR, wR, mR);
+                sampleChannel(debG, bG, wG, mG);
+                sampleChannel(debB, bB, wB, mB);
+            }
+
+            if (m_channelsLinked) {
+                std::vector<float> strR(totalPixels), strG(totalPixels), strB(totalPixels);
+                std::vector<float> lumIn(totalPixels), lumOut(totalPixels);
+                #pragma omp parallel for
+                for (int i = 0; i < totalPixels; ++i) {
+                    float r = applyMTF(debR[i], bR, wR, mR);
+                    float g = applyMTF(debG[i], bG, wG, mG);
+                    float b = applyMTF(debB[i], bB, wB, mB);
+                    strR[i] = r; strG[i] = g; strB[i] = b;
+                    lumIn[i] = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+                }
+                runFastCLAHE(lumIn.data(), lumOut.data(), imgW, imgH, 8, 8, clip);
+                #pragma omp parallel for
+                for (int i = 0; i < totalPixels; ++i) {
+                    if (lumIn[i] > 1e-6f) {
+                        float gain = lumOut[i] / lumIn[i];
+                        m_claheR[i] = std::max(0.0f, std::min(1.0f, strR[i] * gain));
+                        m_claheG[i] = std::max(0.0f, std::min(1.0f, strG[i] * gain));
+                        m_claheB[i] = std::max(0.0f, std::min(1.0f, strB[i] * gain));
+                    } else {
+                        m_claheR[i] = m_claheG[i] = m_claheB[i] = lumOut[i];
+                    }
+                }
+            } else {
+                #pragma omp parallel for
+                for (int i = 0; i < totalPixels; ++i) {
+                    stretched[i] = applyMTF(debR[i], bR, wR, mR);
+                }
+                runFastCLAHE(stretched.data(), m_claheR.data(), imgW, imgH, 8, 8, clip);
+
+                #pragma omp parallel for
+                for (int i = 0; i < totalPixels; ++i) {
+                    stretched[i] = applyMTF(debG[i], bG, wG, mG);
+                }
+                runFastCLAHE(stretched.data(), m_claheG.data(), imgW, imgH, 8, 8, clip);
+
+                #pragma omp parallel for
+                for (int i = 0; i < totalPixels; ++i) {
+                    stretched[i] = applyMTF(debB[i], bB, wB, mB);
+                }
+                runFastCLAHE(stretched.data(), m_claheB.data(), imgW, imgH, 8, 8, clip);
+            }
+            return;
+        }
+
+        if (!m_claheGray.empty()) return;
         m_claheGray.resize(totalPixels);
         std::vector<float> stretched(totalPixels);
 
         int sampleStep = std::max(1, totalPixels / 20000);
         std::vector<float> samples;
         samples.reserve(totalPixels / sampleStep + 1);
-        const float* rawData = img->buffer()->data();
         for (int i = 0; i < totalPixels; i += sampleStep) {
             float val = rawData[i];
             if (std::isfinite(val)) samples.push_back(val);
@@ -424,23 +649,48 @@ void ImageView::ensureLocalHistComputed() {
             sampleChannel(origB, bB, wB, mB);
         }
 
-        #pragma omp parallel for
-        for (int i = 0; i < totalPixels; ++i) {
-            stretched[i] = applyMTF(origR[i], bR, wR, mR);
-        }
-        runFastCLAHE(stretched.data(), m_claheR.data(), imgW, imgH, 8, 8, clip);
+        if (m_channelsLinked) {
+            std::vector<float> strR(totalPixels), strG(totalPixels), strB(totalPixels);
+            std::vector<float> lumIn(totalPixels), lumOut(totalPixels);
+            #pragma omp parallel for
+            for (int i = 0; i < totalPixels; ++i) {
+                float r = applyMTF(origR[i], bR, wR, mR);
+                float g = applyMTF(origG[i], bG, wG, mG);
+                float b = applyMTF(origB[i], bB, wB, mB);
+                strR[i] = r; strG[i] = g; strB[i] = b;
+                lumIn[i] = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            }
+            runFastCLAHE(lumIn.data(), lumOut.data(), imgW, imgH, 8, 8, clip);
+            #pragma omp parallel for
+            for (int i = 0; i < totalPixels; ++i) {
+                if (lumIn[i] > 1e-6f) {
+                    float gain = lumOut[i] / lumIn[i];
+                    m_claheR[i] = std::max(0.0f, std::min(1.0f, strR[i] * gain));
+                    m_claheG[i] = std::max(0.0f, std::min(1.0f, strG[i] * gain));
+                    m_claheB[i] = std::max(0.0f, std::min(1.0f, strB[i] * gain));
+                } else {
+                    m_claheR[i] = m_claheG[i] = m_claheB[i] = lumOut[i];
+                }
+            }
+        } else {
+            #pragma omp parallel for
+            for (int i = 0; i < totalPixels; ++i) {
+                stretched[i] = applyMTF(origR[i], bR, wR, mR);
+            }
+            runFastCLAHE(stretched.data(), m_claheR.data(), imgW, imgH, 8, 8, clip);
 
-        #pragma omp parallel for
-        for (int i = 0; i < totalPixels; ++i) {
-            stretched[i] = applyMTF(origG[i], bG, wG, mG);
-        }
-        runFastCLAHE(stretched.data(), m_claheG.data(), imgW, imgH, 8, 8, clip);
+            #pragma omp parallel for
+            for (int i = 0; i < totalPixels; ++i) {
+                stretched[i] = applyMTF(origG[i], bG, wG, mG);
+            }
+            runFastCLAHE(stretched.data(), m_claheG.data(), imgW, imgH, 8, 8, clip);
 
-        #pragma omp parallel for
-        for (int i = 0; i < totalPixels; ++i) {
-            stretched[i] = applyMTF(origB[i], bB, wB, mB);
+            #pragma omp parallel for
+            for (int i = 0; i < totalPixels; ++i) {
+                stretched[i] = applyMTF(origB[i], bB, wB, mB);
+            }
+            runFastCLAHE(stretched.data(), m_claheB.data(), imgW, imgH, 8, 8, clip);
         }
-        runFastCLAHE(stretched.data(), m_claheB.data(), imgW, imgH, 8, 8, clip);
     }
 }
 
@@ -488,7 +738,10 @@ void ImageView::setStretchParams(const std::array<double, 3>& b, const std::arra
 void ImageView::setChannelsLinked(bool linked) {
     if (m_channelsLinked != linked) {
         m_channelsLinked = linked;
-        if (linked) {
+        if (m_displayMode == LocalHist) {
+            clearCLAHE();
+            updateView();
+        } else if (linked) {
             // Re-sync all to channel 0
             m_blackpoint.fill(m_blackpoint[0]);
             m_whitepoint.fill(m_whitepoint[0]);
@@ -642,7 +895,9 @@ void ImageView::runAutostretch() {
         outMedian = med;
     };
 
-    if (m_channelsLinked || std::holds_alternative<GrayscaleImagePtr>(actImg)) {
+    const bool cfaActive = isCfaPreviewActive();
+
+    if (m_channelsLinked || (std::holds_alternative<GrayscaleImagePtr>(actImg) && !cfaActive)) {
         std::vector<float> samples;
         samples.reserve(totalPixels / sampleStep + 1);
 
@@ -672,6 +927,41 @@ void ImageView::runAutostretch() {
         m_blackpoint.fill(bp);
         m_whitepoint.fill(wp);
         m_midpoint.fill(mp);
+    } else if (cfaActive) {
+        std::vector<float> rSamples, gSamples, bSamples;
+        const float* src = std::get<GrayscaleImagePtr>(actImg)->buffer()->data();
+        int bayerMap[2][2];
+        fillBayerMap(resolvedCfaPattern(), bayerMap);
+
+        // Step over 2x2 Bayer blocks to guarantee balanced R/G/B sampling with no parity aliasing
+        const int blocksX = std::max(1, width / 2);
+        const int blocksY = std::max(1, height / 2);
+        const int totalBlocks = blocksX * blocksY;
+        const int blockStep = std::max(1, totalBlocks / 20000);
+        rSamples.reserve(totalBlocks / blockStep + 1);
+        gSamples.reserve((totalBlocks / blockStep + 1) * 2);
+        bSamples.reserve(totalBlocks / blockStep + 1);
+
+        for (int bi = 0; bi < totalBlocks; bi += blockStep) {
+            const int bx = (bi % blocksX) * 2;
+            const int by = (bi / blocksX) * 2;
+            for (int dy = 0; dy < 2 && (by + dy) < height; ++dy) {
+                const int rowOff = (by + dy) * width;
+                for (int dx = 0; dx < 2 && (bx + dx) < width; ++dx) {
+                    float val = applyLivePreviewToGrayscale(src[rowOff + bx + dx]);
+                    if (std::isnan(val)) continue;
+                    const int c = bayerMap[dy][dx];
+                    if (c == 0) rSamples.push_back(val);
+                    else if (c == 1) gSamples.push_back(val);
+                    else bSamples.push_back(val);
+                }
+            }
+        }
+
+        double medR = 0.5, medG = 0.5, medB = 0.5;
+        computeStretch(rSamples, m_blackpoint[0], m_whitepoint[0], m_midpoint[0], medR);
+        computeStretch(gSamples, m_blackpoint[1], m_whitepoint[1], m_midpoint[1], medG);
+        computeStretch(bSamples, m_blackpoint[2], m_whitepoint[2], m_midpoint[2], medB);
     } else {
         std::vector<float> rSamples, gSamples, bSamples;
         rSamples.reserve(totalPixels / sampleStep + 1);
@@ -712,12 +1002,17 @@ std::vector<std::vector<int>> ImageView::getHistogram(int bins) const {
     int width = 0, height = 0;
     ImageVariant actImg = activeImage();
 
+    const bool cfaActive = isCfaPreviewActive();
     if (std::holds_alternative<GrayscaleImagePtr>(actImg)) {
         auto img = std::get<GrayscaleImagePtr>(actImg);
         if (!img) return hists;
         width = img->width();
         height = img->height();
-        hists.push_back(std::vector<int>(bins, 0));
+        if (cfaActive) {
+            hists.assign(4, std::vector<int>(bins, 0)); // L, R, G, B
+        } else {
+            hists.push_back(std::vector<int>(bins, 0));
+        }
     } else if (std::holds_alternative<RGBImagePtr>(actImg)) {
         auto img = std::get<RGBImagePtr>(actImg);
         if (!img) return hists;
@@ -733,11 +1028,51 @@ std::vector<std::vector<int>> ImageView::getHistogram(int bins) const {
 
     if (std::holds_alternative<GrayscaleImagePtr>(actImg)) {
         const float* src = std::get<GrayscaleImagePtr>(actImg)->buffer()->data();
-        for (int i = 0; i < totalPixels; i += sampleStep) {
-            float val = applyLivePreviewToGrayscale(src[i]);
-            if (!std::isnan(val)) {
-                int bin = std::max(0, std::min(bins - 1, static_cast<int>(val * (bins - 1))));
-                hists[0][bin]++;
+        if (cfaActive) {
+            int bayerMap[2][2];
+            fillBayerMap(resolvedCfaPattern(), bayerMap);
+            const int blocksX = std::max(1, width / 2);
+            const int blocksY = std::max(1, height / 2);
+            const int totalBlocks = blocksX * blocksY;
+            const int blockStep = std::max(1, totalBlocks / 50000);
+
+            for (int bi = 0; bi < totalBlocks; bi += blockStep) {
+                const int bx = (bi % blocksX) * 2;
+                const int by = (bi / blocksX) * 2;
+                float rSum = 0.0f, gSum = 0.0f, bSum = 0.0f;
+                int rCnt = 0, gCnt = 0, bCnt = 0;
+                for (int dy = 0; dy < 2 && (by + dy) < height; ++dy) {
+                    const int rowOff = (by + dy) * width;
+                    for (int dx = 0; dx < 2 && (bx + dx) < width; ++dx) {
+                        float val = applyLivePreviewToGrayscale(src[rowOff + bx + dx]);
+                        if (std::isnan(val)) continue;
+                        const int c = bayerMap[dy][dx];
+                        if (c == 0) { rSum += val; ++rCnt; }
+                        else if (c == 1) { gSum += val; ++gCnt; }
+                        else { bSum += val; ++bCnt; }
+                    }
+                }
+                if (rCnt > 0 && gCnt > 0 && bCnt > 0) {
+                    float r = rSum / rCnt;
+                    float g = gSum / gCnt;
+                    float b = bSum / bCnt;
+                    int binR = std::max(0, std::min(bins - 1, static_cast<int>(r * (bins - 1))));
+                    int binG = std::max(0, std::min(bins - 1, static_cast<int>(g * (bins - 1))));
+                    int binB = std::max(0, std::min(bins - 1, static_cast<int>(b * (bins - 1))));
+                    int binL = std::max(0, std::min(bins - 1, static_cast<int>(((r + g + b) / 3.0f) * (bins - 1))));
+                    hists[0][binL]++;
+                    hists[1][binR]++;
+                    hists[2][binG]++;
+                    hists[3][binB]++;
+                }
+            }
+        } else {
+            for (int i = 0; i < totalPixels; i += sampleStep) {
+                float val = applyLivePreviewToGrayscale(src[i]);
+                if (!std::isnan(val)) {
+                    int bin = std::max(0, std::min(bins - 1, static_cast<int>(val * (bins - 1))));
+                    hists[0][bin]++;
+                }
             }
         }
     } else {
@@ -814,6 +1149,8 @@ QJsonObject ImageView::serializeViewState() const {
     // Display mode
     obj["display_mode"] = static_cast<int>(m_displayMode);
     obj["channel_mode"] = static_cast<int>(m_channelMode);
+    obj["cfa_preview_mode"] = static_cast<int>(m_cfaPreviewMode);
+    obj["cfa_pattern_override"] = QString::fromStdString(m_cfaPatternOverride);
     QJsonArray bpArr, wpArr, mpArr;
     for(int i = 0; i < 3; ++i) {
         bpArr.append(m_blackpoint[i]);
@@ -841,6 +1178,10 @@ QJsonObject ImageView::serializeViewState() const {
 }
 
 void ImageView::restoreViewState(const QJsonObject& obj) {
+    if (obj.contains("cfa_pattern_override"))
+        setCfaPatternOverride(obj["cfa_pattern_override"].toString().toStdString());
+    if (obj.contains("cfa_preview_mode"))
+        setCfaPreviewMode(static_cast<CfaPreviewMode>(std::clamp(obj["cfa_preview_mode"].toInt(), 0, 2)));
     if (obj.contains("display_mode"))
         setDisplayMode(static_cast<DisplayMode>(obj["display_mode"].toInt()));
     if (obj.contains("channel_mode"))
@@ -1153,12 +1494,26 @@ void ImageView::mouseMoveEvent(QMouseEvent* event) {
         if (sx >= 0 && sx < imgW && sy >= 0 && sy < imgH) {
             int idx = sy * imgW + sx;
             std::vector<float> values;
+            bool reportRGB = isRGB;
             if (isRGB) {
                 values = {bufR[idx], bufG[idx], bufB[idx]};
+            } else if (isCfaPreviewActive()) {
+                int bayerMap[2][2];
+                fillBayerMap(resolvedCfaPattern(), bayerMap);
+                reportRGB = true;
+                if (m_cfaPreviewMode == CfaDebayer) {
+                    float r = 0.0f, g = 0.0f, b = 0.0f;
+                    sampleBilinearCFA(bufGray, imgW, imgH, sx, sy, bayerMap, r, g, b);
+                    values = {r, g, b};
+                } else {
+                    const int c = bayerMap[sy & 1][sx & 1];
+                    const float v = bufGray[idx];
+                    values = { (c == 0) ? v : 0.0f, (c == 1) ? v : 0.0f, (c == 2) ? v : 0.0f };
+                }
             } else {
                 values = {bufGray[idx]};
             }
-            emit mousePosChanged(sx, sy, isRGB, values);
+            emit mousePosChanged(sx, sy, reportRGB, values);
         } else {
             emit mousePosChanged(-1, -1, false, {});
         }
@@ -1293,6 +1648,10 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
     const float* bufG = nullptr;
     const float* bufB = nullptr;
     bool isRGB = false;
+    bool cfaOnTheFly = false;
+    bool cfaMosaicMode = false;
+    int grayLutChan = 0;
+    int bayerMap[2][2] = {{0, 1}, {1, 2}};
 
     ImageVariant actImg = activeImage();
     if (std::holds_alternative<GrayscaleImagePtr>(actImg)) {
@@ -1300,7 +1659,40 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
         if (img && img->buffer()) {
             imgW = img->width();
             imgH = img->height();
-            if (m_displayMode == LocalHist) {
+            if (isCfaPreviewActive()) {
+                fillBayerMap(resolvedCfaPattern(), bayerMap);
+                cfaMosaicMode = (m_cfaPreviewMode == CfaMosaic);
+                if (m_channelMode == RED_ONLY) grayLutChan = 0;
+                else if (m_channelMode == GREEN_ONLY) grayLutChan = 1;
+                else if (m_channelMode == BLUE_ONLY) grayLutChan = 2;
+
+                if (m_displayMode == LocalHist) {
+                    ensureLocalHistComputed();
+                    bufR = m_claheR.data();
+                    bufG = m_claheG.data();
+                    bufB = m_claheB.data();
+                    if (!cfaMosaicMode) {
+                        if (m_channelMode == RED_ONLY) {
+                            bufGray = bufR;
+                            isRGB = false;
+                        } else if (m_channelMode == GREEN_ONLY) {
+                            bufGray = bufG;
+                            isRGB = false;
+                        } else if (m_channelMode == BLUE_ONLY) {
+                            bufGray = bufB;
+                            isRGB = false;
+                        } else {
+                            isRGB = true;
+                        }
+                    } else {
+                        isRGB = (m_channelMode == RGB_ALL);
+                    }
+                } else {
+                    bufGray = img->buffer()->data();
+                    cfaOnTheFly = true;
+                    isRGB = (m_channelMode == RGB_ALL);
+                }
+            } else if (m_displayMode == LocalHist) {
                 ensureLocalHistComputed();
                 bufGray = m_claheGray.data();
             } else {
@@ -1331,12 +1723,15 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
             // Channel selection redirection
             if (m_channelMode == RED_ONLY) {
                 bufGray = bufR;
+                grayLutChan = 0;
                 isRGB = false;
             } else if (m_channelMode == GREEN_ONLY) {
                 bufGray = bufG;
+                grayLutChan = 1;
                 isRGB = false;
             } else if (m_channelMode == BLUE_ONLY) {
                 bufGray = bufB;
+                grayLutChan = 2;
                 isRGB = false;
             } else {
                 isRGB = true;
@@ -1400,7 +1795,120 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
 
             if (isx >= 0 && isx < imgW && isy >= 0 && isy < imgH) {
                 float r = 0.0f, g = 0.0f, b = 0.0f, val = 0.0f;
-                if (stepX > 1 || stepY > 1) {
+                bool pixelRendered = false;
+
+                if (cfaOnTheFly) {
+                    if (stepX > 1 || stepY > 1) {
+                        int xMax = std::min(imgW, isx + stepX);
+                        int yMax = std::min(imgH, isy + stepY);
+                        float sumR = 0.0f, sumG = 0.0f, sumB = 0.0f;
+                        int cntR = 0, cntG = 0, cntB = 0;
+                        for (int py = isy; py < yMax; ++py) {
+                            int rOff = py * imgW;
+                            const int* rowMap = bayerMap[py & 1];
+                            for (int px = isx; px < xMax; ++px) {
+                                const float pv = bufGray[rOff + px];
+                                const int c = rowMap[px & 1];
+                                if (c == 0) { sumR += pv; ++cntR; }
+                                else if (c == 1) { sumG += pv; ++cntG; }
+                                else { sumB += pv; ++cntB; }
+                            }
+                        }
+                        r = (cntR > 0) ? (sumR / cntR) : 0.0f;
+                        g = (cntG > 0) ? (sumG / cntG) : 0.0f;
+                        b = (cntB > 0) ? (sumB / cntB) : 0.0f;
+                        if (!isRGB) {
+                            val = (grayLutChan == 0) ? r : ((grayLutChan == 1) ? g : b);
+                        }
+                    } else if (cfaMosaicMode) {
+                        const int c = bayerMap[isy & 1][isx & 1];
+                        const float rawVal = bufGray[isy * imgW + isx];
+                        const bool hasPreview = hasLivePreview();
+                        float pval = rawVal;
+                        if (hasPreview) {
+                            int idxLut = qBound(0, static_cast<int>(pval * 65535.0f), 65535);
+                            pval = m_livePreviewLut[0][idxLut] / 255.0f;
+                            if (liveMaskBuf) {
+                                const float wEff = MaskUtils::effectiveWeight(liveMaskBuf[isy * imgW + isx], liveMaskInv);
+                                pval = rawVal * (1.0f - wEff) + pval * wEff;
+                            }
+                        }
+                        unsigned char outByte;
+                        if (m_displayMode != Normal) {
+                            int idxLut = qBound(0, static_cast<int>(pval * 65535.0f), 65535);
+                            outByte = m_lut[c][idxLut];
+                        } else {
+                            outByte = static_cast<unsigned char>(qBound(0.0f, pval * 255.0f, 255.0f));
+                        }
+                        if (isRGB) {
+                            line[vx] = qRgb(c == 0 ? outByte : 0, c == 1 ? outByte : 0, c == 2 ? outByte : 0);
+                        } else {
+                            unsigned char gOut = (c == grayLutChan) ? outByte : 0;
+                            line[vx] = qRgb(gOut, gOut, gOut);
+                        }
+                        pixelRendered = true;
+                    } else if (interpolateZoom && dx < 1.0 && dy < 1.0 && isx + 1 < imgW && isy + 1 < imgH) {
+                        float r00, g00, b00, r10, g10, b10, r01, g01, b01, r11, g11, b11;
+                        sampleBilinearCFA(bufGray, imgW, imgH, isx,     isy,     bayerMap, r00, g00, b00);
+                        sampleBilinearCFA(bufGray, imgW, imgH, isx + 1, isy,     bayerMap, r10, g10, b10);
+                        sampleBilinearCFA(bufGray, imgW, imgH, isx,     isy + 1, bayerMap, r01, g01, b01);
+                        sampleBilinearCFA(bufGray, imgW, imgH, isx + 1, isy + 1, bayerMap, r11, g11, b11);
+                        float fx = static_cast<float>(sx - isx);
+                        float fy = static_cast<float>(sy - isy);
+                        float w00 = (1.0f - fx) * (1.0f - fy);
+                        float w10 = fx * (1.0f - fy);
+                        float w01 = (1.0f - fx) * fy;
+                        float w11 = fx * fy;
+                        r = r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11;
+                        g = g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11;
+                        b = b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11;
+                        if (!isRGB) {
+                            val = (grayLutChan == 0) ? r : ((grayLutChan == 1) ? g : b);
+                        }
+                    } else {
+                        sampleBilinearCFA(bufGray, imgW, imgH, isx, isy, bayerMap, r, g, b);
+                        if (!isRGB) {
+                            val = (grayLutChan == 0) ? r : ((grayLutChan == 1) ? g : b);
+                        }
+                    }
+                } else if (cfaMosaicMode && m_displayMode == LocalHist) {
+                    if (stepX > 1 || stepY > 1) {
+                        int xMax = std::min(imgW, isx + stepX);
+                        int yMax = std::min(imgH, isy + stepY);
+                        float sumR = 0.0f, sumG = 0.0f, sumB = 0.0f;
+                        int cnt = 0;
+                        for (int py = isy; py < yMax; ++py) {
+                            int rOff = py * imgW;
+                            for (int px = isx; px < xMax; ++px) {
+                                int pIdx = rOff + px;
+                                sumR += bufR[pIdx];
+                                sumG += bufG[pIdx];
+                                sumB += bufB[pIdx];
+                                ++cnt;
+                            }
+                        }
+                        if (cnt > 0) {
+                            r = sumR / cnt;
+                            g = sumG / cnt;
+                            b = sumB / cnt;
+                            if (!isRGB) {
+                                val = (grayLutChan == 0) ? r : ((grayLutChan == 1) ? g : b);
+                            }
+                        }
+                    } else {
+                        const int c = bayerMap[isy & 1][isx & 1];
+                        const int idx = isy * imgW + isx;
+                        const float cv = (c == 0) ? bufR[idx] : ((c == 1) ? bufG[idx] : bufB[idx]);
+                        const unsigned char outByte = static_cast<unsigned char>(qBound(0.0f, cv * 255.0f, 255.0f));
+                        if (isRGB) {
+                            line[vx] = qRgb(c == 0 ? outByte : 0, c == 1 ? outByte : 0, c == 2 ? outByte : 0);
+                        } else {
+                            unsigned char gOut = (c == grayLutChan) ? outByte : 0;
+                            line[vx] = qRgb(gOut, gOut, gOut);
+                        }
+                        pixelRendered = true;
+                    }
+                } else if (stepX > 1 || stepY > 1) {
                     int xMax = std::min(imgW, isx + stepX);
                     int yMax = std::min(imgH, isy + stepY);
                     float sumR = 0.0f, sumG = 0.0f, sumB = 0.0f, sumV = 0.0f;
@@ -1464,7 +1972,7 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
                     }
                 }
 
-                if (isRGB) {
+                if (!pixelRendered && isRGB) {
                     bool hasPreview = hasLivePreview();
                     if (m_displayMode == LocalHist) {
                         int rVal = qBound(0, static_cast<int>(r * 255.0f), 255);
@@ -1527,7 +2035,7 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
                         int bVal = qBound(0, static_cast<int>(b * 255.0f), 255);
                         line[vx] = qRgb(rVal, gVal, bVal);
                     }
-                } else {
+                } else if (!pixelRendered) {
                     bool hasPreview = hasLivePreview();
 
                     if (m_displayMode == LocalHist) {
@@ -1547,7 +2055,7 @@ void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {
                         unsigned char grayOut;
                         if (m_displayMode != Normal) {
                             int idxLut = qBound(0, static_cast<int>(pval * 65535.0f), 65535);
-                            grayOut = m_lut[0][idxLut];
+                            grayOut = m_lut[grayLutChan][idxLut];
                         } else {
                             grayOut = static_cast<unsigned char>(qBound(0.0f, pval * 255.0f, 255.0f));
                         }
@@ -1698,6 +2206,7 @@ void ImageView::setBgeControlPoints(const std::vector<std::pair<double, double>>
             if (img->b() && img->b()->buffer()) img->b()->buffer()->setBgeControlPoints(pts);
         }
     }
+    m_bgeControlPointWeights.clear();
     if (pts.empty()) {
         m_showBgeControlPoints = false;
         m_bgeControlPointsManuallyToggled = false;
@@ -1707,6 +2216,18 @@ void ImageView::setBgeControlPoints(const std::vector<std::pair<double, double>>
         emit bgeControlPointsChanged();
     }
     viewport()->update();
+}
+
+void ImageView::setBgeControlPointWeights(const std::vector<double>& weights) {
+    m_bgeControlPointWeights = weights;
+    viewport()->update();
+}
+
+void ImageView::clearBgeControlPointWeights() {
+    if (!m_bgeControlPointWeights.empty()) {
+        m_bgeControlPointWeights.clear();
+        viewport()->update();
+    }
 }
 
 double ImageView::bgeControlPointSize() const {
@@ -1752,21 +2273,55 @@ void ImageView::drawForeground(QPainter* painter, const QRectF& rect) {
         painter->restore();
     }
     
-    // Draw BGE Control Points
+    // Draw BGE Control Points (color-coded by last fit weight when available:
+    // cyan = full weight, amber = IRLS downweighted, red with X = unused / effectively rejected)
     auto bgePts = getBgeControlPoints();
     if (m_showBgeControlPoints && !bgePts.empty()) {
         painter->save();
-        QPen pen(QColor("#00ffff"));
-        pen.setWidth(1);
-        pen.setCosmetic(true);
-        painter->setPen(pen);
-        painter->setBrush(QColor(0, 255, 255, 40));
         const double size = bgeControlPointSize();
-        for (const auto& pt : bgePts) {
-            QRectF sq(pt.first - size/2, pt.second - size/2, size, size);
-            painter->drawRect(sq);
-            painter->drawLine(QPointF(pt.first - size/4, pt.second), QPointF(pt.first + size/4, pt.second));
-            painter->drawLine(QPointF(pt.first, pt.second - size/4), QPointF(pt.first, pt.second + size/4));
+        const bool hasWeights = (m_bgeControlPointWeights.size() == bgePts.size());
+
+        QPen cyanPen(QColor("#00ffff"));
+        cyanPen.setWidth(1);
+        cyanPen.setCosmetic(true);
+        QBrush cyanBrush(QColor(0, 255, 255, 40));
+
+        QPen amberPen(QColor("#ffaa00"));
+        amberPen.setWidth(1);
+        amberPen.setCosmetic(true);
+        QBrush amberBrush(QColor(255, 170, 0, 50));
+
+        QPen redPen(QColor("#ff4444"));
+        redPen.setWidth(1);
+        redPen.setCosmetic(true);
+        QBrush redBrush(QColor(255, 68, 68, 55));
+
+        for (size_t i = 0; i < bgePts.size(); ++i) {
+            const auto& pt = bgePts[i];
+            const double w = hasWeights ? m_bgeControlPointWeights[i] : 1.0;
+            QRectF sq(pt.first - size / 2.0, pt.second - size / 2.0, size, size);
+
+            if (w < 0.15) {
+                painter->setPen(redPen);
+                painter->setBrush(redBrush);
+                painter->drawRect(sq);
+                painter->drawLine(QPointF(pt.first - size / 3.0, pt.second - size / 3.0),
+                                  QPointF(pt.first + size / 3.0, pt.second + size / 3.0));
+                painter->drawLine(QPointF(pt.first - size / 3.0, pt.second + size / 3.0),
+                                  QPointF(pt.first + size / 3.0, pt.second - size / 3.0));
+            } else if (w < 0.85) {
+                painter->setPen(amberPen);
+                painter->setBrush(amberBrush);
+                painter->drawRect(sq);
+                painter->drawLine(QPointF(pt.first - size / 4.0, pt.second), QPointF(pt.first + size / 4.0, pt.second));
+                painter->drawLine(QPointF(pt.first, pt.second - size / 4.0), QPointF(pt.first, pt.second + size / 4.0));
+            } else {
+                painter->setPen(cyanPen);
+                painter->setBrush(cyanBrush);
+                painter->drawRect(sq);
+                painter->drawLine(QPointF(pt.first - size / 4.0, pt.second), QPointF(pt.first + size / 4.0, pt.second));
+                painter->drawLine(QPointF(pt.first, pt.second - size / 4.0), QPointF(pt.first, pt.second + size / 4.0));
+            }
         }
         painter->restore();
     }

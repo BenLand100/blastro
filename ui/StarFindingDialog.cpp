@@ -64,6 +64,14 @@ StarFindingDialog::StarFindingDialog(WorkspaceRegistry& workspace, QWidget* pare
     m_minFwhmSpin->setValue(1.5);
     formLayout->addRow("Min Star FWHM:", m_minFwhmSpin);
 
+    // 5. Max Eccentricity
+    m_maxEccSpin = new QDoubleSpinBox(this);
+    m_maxEccSpin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_maxEccSpin->setRange(0.1, 1.0);
+    m_maxEccSpin->setSingleStep(0.05);
+    m_maxEccSpin->setValue(0.9);
+    formLayout->addRow("Max Star Eccentricity:", m_maxEccSpin);
+
     mainLayout->addLayout(formLayout);
     mainLayout->addStretch(1);
 
@@ -108,12 +116,6 @@ void StarFindingDialog::onPrefsClicked() {
     maxRefinedSpin->setValue(m_maxRefinedStars);
     form->addRow("Max Stars to Refine:", maxRefinedSpin);
 
-    QDoubleSpinBox* maxEccSpin = new QDoubleSpinBox(&dlg);
-    maxEccSpin->setRange(0.1, 1.0);
-    maxEccSpin->setSingleStep(0.05);
-    maxEccSpin->setValue(m_maxEccentricity);
-    form->addRow("Max Star Eccentricity:", maxEccSpin);
-
     QSpinBox* threadSpin = new QSpinBox(&dlg);
     threadSpin->setRange(1, 64);
     threadSpin->setValue(m_threads > 0 ? m_threads : Preferences::instance().getThreadCount());
@@ -133,7 +135,6 @@ void StarFindingDialog::onPrefsClicked() {
     if (dlg.exec() == QDialog::Accepted) {
         m_maxStars = maxStarsSpin->value();
         m_maxRefinedStars = maxRefinedSpin->value();
-        m_maxEccentricity = maxEccSpin->value();
         m_threads = threadSpin->value();
     }
 }
@@ -154,7 +155,7 @@ std::map<std::string, std::string> StarFindingDialog::getConfig() const {
     config["min_fwhm"] = std::to_string(m_minFwhmSpin->value());
     config["max_stars"] = std::to_string(m_maxStars);
     config["max_refined_stars"] = std::to_string(m_maxRefinedStars);
-    config["max_eccentricity"] = std::to_string(m_maxEccentricity);
+    config["max_eccentricity"] = std::to_string(m_maxEccSpin->value());
     config["threads"] = std::to_string(m_threads);
     return config;
 }
@@ -194,7 +195,7 @@ QJsonObject StarFindingDialog::serializeState() const {
     obj["min_fwhm"] = m_minFwhmSpin->value();
     obj["max_stars"] = m_maxStars;
     obj["max_refined_stars"] = m_maxRefinedStars;
-    obj["max_eccentricity"] = m_maxEccentricity;
+    obj["max_eccentricity"] = m_maxEccSpin->value();
     obj["threads"] = m_threads;
     return obj;
 }
@@ -213,7 +214,7 @@ void StarFindingDialog::restoreState(const QJsonObject& obj) {
     if (obj.contains("max_refined_stars"))
         m_maxRefinedStars = obj["max_refined_stars"].toInt();
     if (obj.contains("max_eccentricity"))
-        m_maxEccentricity = obj["max_eccentricity"].toDouble();
+        m_maxEccSpin->setValue(obj["max_eccentricity"].toDouble());
     if (obj.contains("threads"))
         m_threads = obj["threads"].toInt();
 }

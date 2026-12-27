@@ -49,6 +49,12 @@ public:
         BLUE_ONLY
     };
 
+    enum CfaPreviewMode {
+        CfaOff = 0,
+        CfaMosaic = 1,
+        CfaDebayer = 2
+    };
+
     explicit ImageView(QWidget* parent = nullptr);
     ~ImageView() override = default;
 
@@ -63,6 +69,15 @@ public:
     // Channel mode
     ChannelMode channelMode() const { return m_channelMode; }
     void setChannelMode(ChannelMode mode);
+
+    // Raw OSC / CFA preview mode (display-only for grayscale images)
+    CfaPreviewMode cfaPreviewMode() const { return m_cfaPreviewMode; }
+    void setCfaPreviewMode(CfaPreviewMode mode);
+    std::string cfaPatternOverride() const { return m_cfaPatternOverride; }
+    void setCfaPatternOverride(const std::string& pattern);
+    std::string resolvedCfaPattern() const;
+    bool hasBayerMetadata() const;
+    bool isCfaPreviewActive() const;
     
     // Display modes and stretching
     DisplayMode displayMode() const { return m_displayMode; }
@@ -131,6 +146,8 @@ public:
     void setBgeMode(bool enabled);
     std::vector<std::pair<double, double>> getBgeControlPoints() const;
     void setBgeControlPoints(const std::vector<std::pair<double, double>>& pts, bool notify = true);
+    void setBgeControlPointWeights(const std::vector<double>& weights);
+    void clearBgeControlPointWeights();
     bool showBgeControlPoints() const { return m_showBgeControlPoints; }
     void setShowBgeControlPoints(bool show, bool manual = false);
 
@@ -155,6 +172,7 @@ signals:
     void selectionChanged();
     void bgeControlPointsVisibilityChanged();
     void bgeControlPointsChanged();
+    void cfaPreviewChanged(ImageView::CfaPreviewMode mode, const QString& resolvedPattern);
 
 protected:
     void wheelEvent(QWheelEvent* event) override;
@@ -207,6 +225,8 @@ private:
     // Stretching state
     DisplayMode m_displayMode;
     ChannelMode m_channelMode = RGB_ALL;
+    CfaPreviewMode m_cfaPreviewMode = CfaOff;
+    std::string m_cfaPatternOverride; // empty = Auto from BAYERPAT (fallback RGGB)
     int m_autoStretchLevel = 0;
     int m_localHistLevel = 0;
     std::array<double, 3> m_blackpoint = {0.0, 0.0, 0.0};
@@ -241,6 +261,7 @@ private:
     bool m_bgeMode = false;
     bool m_showBgeControlPoints = false;
     bool m_bgeControlPointsManuallyToggled = false;
+    std::vector<double> m_bgeControlPointWeights;
 
     // Mask state
     GrayscaleImagePtr m_maskImage;

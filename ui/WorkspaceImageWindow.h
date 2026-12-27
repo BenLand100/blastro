@@ -24,6 +24,10 @@
 #include <QWidget>
 #include <QJsonObject>
 #include <QPushButton>
+#include <QToolButton>
+#include <QMenu>
+#include <QAction>
+#include <QActionGroup>
 #include <QButtonGroup>
 #include <QLabel>
 #include <QCloseEvent>
@@ -125,6 +129,16 @@ private:
     QPushButton* m_autoBtn;
     QPushButton* m_localHistBtn;
     QPushButton* m_linkedBtn;
+    QToolButton* m_cfaBtn = nullptr;
+    QMenu* m_cfaMenu = nullptr;
+    QAction* m_cfaOffAct = nullptr;
+    QAction* m_cfaMosaicAct = nullptr;
+    QAction* m_cfaDebayerAct = nullptr;
+    QAction* m_cfaPatAutoAct = nullptr;
+    QAction* m_cfaPatRggbAct = nullptr;
+    QAction* m_cfaPatBggrAct = nullptr;
+    QAction* m_cfaPatGrbgAct = nullptr;
+    QAction* m_cfaPatGbrgAct = nullptr;
     QPushButton* m_expandHistBtn;
     QPushButton* m_nameBtn;
     QPushButton* m_maskBadgeBtn = nullptr;
@@ -161,6 +175,8 @@ protected:
 private:
     void onExpandHistClicked();
     void updateNameLabelText();
+    void updateCfaControls();
+    bool isNativeRGBElement() const;
 };
 
 } // namespace blastro

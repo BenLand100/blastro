@@ -38,11 +38,11 @@ private:
     QComboBox* m_methodCombo;
     QDoubleSpinBox* m_snrSpin;
     QDoubleSpinBox* m_minFwhmSpin;
+    QDoubleSpinBox* m_maxEccSpin;
 
     // Advanced parameters
     int m_maxStars = 10000;
     int m_maxRefinedStars = 250;
-    double m_maxEccentricity = 0.9;
     int m_threads = -1;
 };
 

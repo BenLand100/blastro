@@ -477,6 +477,20 @@ void Preferences::setInterpolateZoomedPixels(bool interpolate) {
     m_interpolateZoomedPixels = interpolate;
 }
 
+std::string Preferences::getDefaultCfaPreviewMode() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_defaultCfaPreviewMode;
+}
+
+void Preferences::setDefaultCfaPreviewMode(const std::string& mode) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (mode == "mosaic" || mode == "debayer") {
+        m_defaultCfaPreviewMode = mode;
+    } else {
+        m_defaultCfaPreviewMode = "off";
+    }
+}
+
 std::string Preferences::getApassPrimaryUrl() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_apassPrimaryUrl;
@@ -620,6 +634,8 @@ void Preferences::load() {
     
     m_histogramLineWidth = settings.value("ui/histogram_line_width", 1.5).toFloat();
     m_interpolateZoomedPixels = settings.value("ui/interpolate_zoomed_pixels", false).toBool();
+    std::string cfaMode = settings.value("ui/default_cfa_preview_mode", "off").toString().toStdString();
+    m_defaultCfaPreviewMode = (cfaMode == "mosaic" || cfaMode == "debayer") ? cfaMode : "off";
 }
 
 void Preferences::save() {
@@ -668,6 +684,7 @@ void Preferences::save() {
     
     settings.setValue("ui/histogram_line_width", static_cast<double>(m_histogramLineWidth));
     settings.setValue("ui/interpolate_zoomed_pixels", m_interpolateZoomedPixels);
+    settings.setValue("ui/default_cfa_preview_mode", QString::fromStdString(m_defaultCfaPreviewMode));
 }
 
 } // namespace blastro

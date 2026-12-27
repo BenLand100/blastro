@@ -47,10 +47,10 @@ private:
     QComboBox* m_refStrategyCombo;
     QSpinBox* m_refIdxSpin;
     QComboBox* m_modelCombo;
+    QDoubleSpinBox* m_matchTolSpin;
 
     // Advanced Preferences
     int m_maxStars = 250;
-    double m_matchTol = 1.5;
     int m_threads = -1;
 };
 

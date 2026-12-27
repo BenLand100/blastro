@@ -855,6 +855,102 @@ int main(int argc, char** argv) {
             Preferences::instance().setInterpolateZoomedPixels(savedPref);
         }
 
+        // 6d. Raw OSC / CFA preview modes (RGB per pixel & on-the-fly bilinear debayer)
+        {
+            // Synthetic 8x8 raw RGGB image: R=0.8, G=0.4, B=0.2
+            auto rawOsc = std::make_shared<GrayscaleImage>(8, 8);
+            rawOsc->metadata().fitsKeywords["BAYERPAT"] = "'RGGB'";
+            float* d = rawOsc->buffer()->data();
+            for (int y = 0; y < 8; ++y) {
+                for (int x = 0; x < 8; ++x) {
+                    const bool evenX = (x % 2 == 0);
+                    const bool evenY = (y % 2 == 0);
+                    if (evenX && evenY)       d[y * 8 + x] = 0.8f; // R
+                    else if (!evenX && !evenY) d[y * 8 + x] = 0.2f; // B
+                    else                      d[y * 8 + x] = 0.4f; // G
+                }
+            }
+
+            ImageView cfaView;
+            cfaView.resize(64, 64);
+            cfaView.setImage(rawOsc);
+            cfaView.resetTransform();
+            cfaView.scale(8.0, 8.0); // 8:1 zoom so each source pixel spans 8x8 viewport pixels
+            cfaView.centerOn(4.0, 4.0);
+            cfaView.show();
+            QCoreApplication::processEvents();
+
+            assert(cfaView.hasBayerMetadata());
+            assert(cfaView.resolvedCfaPattern() == "RGGB");
+            assert(!cfaView.isCfaPreviewActive());
+
+            // 1) RGB per pixel (CFA Mosaic): interior pixels must be pure R, pure G, or pure B
+            cfaView.setCfaPreviewMode(ImageView::CfaMosaic);
+            assert(cfaView.isCfaPreviewActive());
+            cfaView.viewport()->update();
+            QCoreApplication::processEvents();
+            {
+                QImage grab = cfaView.viewport()->grab().toImage().convertToFormat(QImage::Format_RGB888);
+                int pureR = 0, pureG = 0, pureB = 0, mixed = 0;
+                for (int y = 8; y < grab.height() - 8; ++y) {
+                    const uchar* row = grab.constScanLine(y);
+                    for (int x = 8; x < grab.width() - 8; ++x) {
+                        int r = row[3 * x], g = row[3 * x + 1], b = row[3 * x + 2];
+                        if (r > 180 && g == 0 && b == 0) ++pureR;
+                        else if (r == 0 && g > 80 && b == 0) ++pureG;
+                        else if (r == 0 && g == 0 && b > 30) ++pureB;
+                        else if (!(r == 30 && g == 30 && b == 30)) ++mixed;
+                    }
+                }
+                assert(pureR > 0 && pureG > 0 && pureB > 0 && "CFA Mosaic must render pure R, G, and B photosites");
+                assert(mixed == 0 && "CFA Mosaic zoomed-in pixels must not mix channels");
+            }
+
+            // 2) On-the-fly Bilinear Debayer: every interior pixel has all three channels ~ (0.8, 0.4, 0.2)
+            cfaView.setCfaPreviewMode(ImageView::CfaDebayer);
+            cfaView.viewport()->update();
+            QCoreApplication::processEvents();
+            {
+                QImage grab = cfaView.viewport()->grab().toImage().convertToFormat(QImage::Format_RGB888);
+                int matched = 0;
+                for (int y = 16; y < grab.height() - 16; ++y) {
+                    const uchar* row = grab.constScanLine(y);
+                    for (int x = 16; x < grab.width() - 16; ++x) {
+                        int r = row[3 * x], g = row[3 * x + 1], b = row[3 * x + 2];
+                        assert(std::abs(r - 204) <= 2 && "Debayered R channel mismatch");
+                        assert(std::abs(g - 102) <= 2 && "Debayered G channel mismatch");
+                        assert(std::abs(b - 51) <= 2 && "Debayered B channel mismatch");
+                        ++matched;
+                    }
+                }
+                assert(matched > 0);
+            }
+
+            // 3) Pattern override BGGR swaps R and B
+            cfaView.setCfaPatternOverride("BGGR");
+            assert(cfaView.resolvedCfaPattern() == "BGGR");
+            cfaView.viewport()->update();
+            QCoreApplication::processEvents();
+            {
+                QImage grab = cfaView.viewport()->grab().toImage().convertToFormat(QImage::Format_RGB888);
+                const uchar* row = grab.constScanLine(grab.height() / 2);
+                int cx = grab.width() / 2;
+                int r = row[3 * cx], g = row[3 * cx + 1], b = row[3 * cx + 2];
+                assert(std::abs(r - 51) <= 2 && std::abs(g - 102) <= 2 && std::abs(b - 204) <= 2 &&
+                       "BGGR pattern override must swap R and B channels");
+            }
+
+            // 4) 4-channel histogram & serialization round-trip
+            auto hists = cfaView.getHistogram(256);
+            assert(hists.size() == 4 && "Active CFA preview must produce 4-channel [L, R, G, B] histogram");
+            QJsonObject state = cfaView.serializeViewState();
+            ImageView restoredView;
+            restoredView.setImage(rawOsc);
+            restoredView.restoreViewState(state);
+            assert(restoredView.cfaPreviewMode() == ImageView::CfaDebayer);
+            assert(restoredView.cfaPatternOverride() == "BGGR");
+        }
+
         std::cout << "PASSED" << std::endl;
     }
 

@@ -80,6 +80,7 @@ private:
     QSpinBox* m_ramSpin;
     QDoubleSpinBox* m_histLineWidthSpin;
     QCheckBox* m_interpolateZoomChk;
+    QComboBox* m_defaultCfaPreviewCombo;
     QListWidget* m_reposListWidget;
     QLineEdit* m_newRepoEdit;
 

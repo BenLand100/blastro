@@ -68,6 +68,14 @@ RegisterDialog::RegisterDialog(WorkspaceRegistry& workspace, QWidget* parent)
     m_modelCombo->addItem("Affine (Translation + Rotation + Scale + Shear)", "affine");
     formLayout->addRow("Transformation Model:", m_modelCombo);
 
+    // 5. Constellation Match Tolerance
+    m_matchTolSpin = new QDoubleSpinBox(this);
+    m_matchTolSpin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_matchTolSpin->setRange(0.1, 10.0);
+    m_matchTolSpin->setSingleStep(0.1);
+    m_matchTolSpin->setValue(1.5);
+    formLayout->addRow("Constellation Match Tol (px):", m_matchTolSpin);
+
     mainLayout->addLayout(formLayout);
     mainLayout->addStretch(1);
 
@@ -107,12 +115,6 @@ void RegisterDialog::onPrefsClicked() {
     maxStarsSpin->setValue(m_maxStars);
     form->addRow("Max Stars to Match:", maxStarsSpin);
 
-    QDoubleSpinBox* matchTolSpin = new QDoubleSpinBox(&dlg);
-    matchTolSpin->setRange(0.1, 10.0);
-    matchTolSpin->setSingleStep(0.1);
-    matchTolSpin->setValue(m_matchTol);
-    form->addRow("Constellation Match Tol (px):", matchTolSpin);
-
     QSpinBox* threadSpin = new QSpinBox(&dlg);
     threadSpin->setRange(1, 64);
     threadSpin->setValue(m_threads > 0 ? m_threads : Preferences::instance().getThreadCount());
@@ -131,7 +133,6 @@ void RegisterDialog::onPrefsClicked() {
 
     if (dlg.exec() == QDialog::Accepted) {
         m_maxStars = maxStarsSpin->value();
-        m_matchTol = matchTolSpin->value();
         m_threads = threadSpin->value();
     }
 }
@@ -159,7 +160,7 @@ std::map<std::string, std::string> RegisterDialog::getConfig() const {
 
     config["transformation_model"] = m_modelCombo->currentData().toString().toStdString();
     config["max_stars"] = std::to_string(m_maxStars);
-    config["match_tolerance"] = std::to_string(m_matchTol);
+    config["match_tolerance"] = std::to_string(m_matchTolSpin->value());
     config["threads"] = std::to_string(m_threads);
     return config;
 }
@@ -198,7 +199,7 @@ QJsonObject RegisterDialog::serializeState() const {
     obj["ref_frame_index"] = m_refIdxSpin->value();
     obj["transformation_model"] = m_modelCombo->currentData().toString();
     obj["max_stars"] = m_maxStars;
-    obj["match_tol"] = m_matchTol;
+    obj["match_tol"] = m_matchTolSpin->value();
     obj["threads"] = m_threads;
     return obj;
 }
@@ -221,7 +222,7 @@ void RegisterDialog::restoreState(const QJsonObject& obj) {
     if (obj.contains("max_stars"))
         m_maxStars = obj["max_stars"].toInt();
     if (obj.contains("match_tol"))
-        m_matchTol = obj["match_tol"].toDouble();
+        m_matchTolSpin->setValue(obj["match_tol"].toDouble());
     if (obj.contains("threads"))
         m_threads = obj["threads"].toInt();
 }

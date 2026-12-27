@@ -94,6 +94,11 @@ DebayerDialog::DebayerDialog(WorkspaceRegistry& workspace, QWidget* parent)
     m_methodCombo->addItem("Superpixel (Half Resolution)", "superpixel");
     formLayout->addRow("Debayer Method:", m_methodCombo);
 
+    // 5. Equalize Green Channels
+    m_greenEqualizeChk = new QCheckBox("Equalize Green Channels", this);
+    m_greenEqualizeChk->setChecked(true);
+    formLayout->addRow("", m_greenEqualizeChk);
+
     mainLayout->addLayout(formLayout);
 
     mainLayout->addStretch(1); // Content top-justifies; buttons pin to bottom
@@ -129,10 +134,6 @@ void DebayerDialog::onPrefsClicked() {
     form->setContentsMargins(15, 15, 15, 15);
     form->setSpacing(10);
 
-    QCheckBox* equalizeChk = new QCheckBox(&dlg);
-    equalizeChk->setChecked(m_greenEqualize);
-    form->addRow("Equalize Green Channels:", equalizeChk);
-
     QSpinBox* threadSpin = new QSpinBox(&dlg);
     threadSpin->setRange(1, 64);
     threadSpin->setValue(m_threads > 0 ? m_threads : Preferences::instance().getThreadCount());
@@ -150,7 +151,6 @@ void DebayerDialog::onPrefsClicked() {
     form->addRow(btns);
 
     if (dlg.exec() == QDialog::Accepted) {
-        m_greenEqualize = equalizeChk->isChecked();
         m_threads = threadSpin->value();
     }
 }
@@ -175,7 +175,7 @@ std::map<std::string, std::string> DebayerDialog::getConfig() const {
     config["output_name"] = m_outputName->text().trimmed().toStdString();
     config["pattern"] = m_patternCombo->currentData().toString().toStdString();
     config["method"] = m_methodCombo->currentData().toString().toStdString();
-    config["green_equalize"] = m_greenEqualize ? "true" : "false";
+    config["green_equalize"] = m_greenEqualizeChk->isChecked() ? "true" : "false";
     config["threads"] = std::to_string(m_threads);
     return config;
 }
@@ -209,7 +209,7 @@ QJsonObject DebayerDialog::serializeState() const {
     QJsonObject obj;
     obj["pattern"] = m_patternCombo->currentData().toString();
     obj["method"] = m_methodCombo->currentData().toString();
-    obj["green_equalize"] = m_greenEqualize;
+    obj["green_equalize"] = m_greenEqualizeChk->isChecked();
     obj["threads"] = m_threads;
     return obj;
 }
@@ -224,7 +224,7 @@ void DebayerDialog::restoreState(const QJsonObject& obj) {
         if (idx >= 0) m_methodCombo->setCurrentIndex(idx);
     }
     if (obj.contains("green_equalize"))
-        m_greenEqualize = obj["green_equalize"].toBool();
+        m_greenEqualizeChk->setChecked(obj["green_equalize"].toBool());
     if (obj.contains("threads"))
         m_threads = obj["threads"].toInt();
 }

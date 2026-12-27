@@ -21,6 +21,7 @@
 #include <QComboBox>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QCheckBox>
 
 namespace blastro {
 
@@ -46,9 +47,9 @@ private:
     QString m_outputPattern;
     QComboBox* m_patternCombo;
     QComboBox* m_methodCombo;
+    QCheckBox* m_greenEqualizeChk;
 
     // Advanced Preferences
-    bool m_greenEqualize = true;
     int m_threads = -1;
 };
 

@@ -111,6 +111,9 @@ public:
     bool getInterpolateZoomedPixels() const;
     void setInterpolateZoomedPixels(bool interpolate);
 
+    std::string getDefaultCfaPreviewMode() const;
+    void setDefaultCfaPreviewMode(const std::string& mode);
+
     // Catalog mirror configurations
     std::string getApassPrimaryUrl() const;
     void setApassPrimaryUrl(const std::string& url);
@@ -170,6 +173,7 @@ private:
     bool m_graXpertUseGpu = true;
     float m_histogramLineWidth;
     bool m_interpolateZoomedPixels = false;
+    std::string m_defaultCfaPreviewMode = "off";
 
     std::string m_apassPrimaryUrl;
     std::string m_apassBackupUrl;

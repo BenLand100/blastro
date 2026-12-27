@@ -23,6 +23,17 @@ This guide documents BLastro's viewport controls, keyboard shortcuts, core proce
 | **Shift + Hover / Drag Edges** | **Resize Selection** | Hovering near selection edges or corners with `Shift` held displays resize cursors. |
 | **Escape** | **Clear Selection** | Dismisses any active region selection. |
 
+### Raw OSC / CFA Viewport Preview
+
+For single-channel grayscale images and batches (such as raw un-debayered OSC frames), the image window header bar includes a **CFA** dropdown menu for display-only color preview without mutating the underlying data:
+
+- **Grayscale (Off)**: Standard monochrome display.
+- **RGB per Pixel (CFA Mosaic)**: Displays each raw photosite in its native Red, Green, or Blue channel when viewed at 1:1 or zoomed in, and per-channel box-averaged color when zoomed out.
+- **On-the-Fly Debayer (Bilinear)**: Performs fast, zero-allocation bilinear demosaicing directly during viewport rendering.
+- **Bayer Pattern**: Defaults to **Auto** (reads `BAYERPAT` from FITS metadata, falling back to `RGGB`), with manual overrides for `RGGB`, `BGGR`, `GRBG`, and `GBRG`.
+- When either CFA preview mode is active, the **Channel Linking** (`🔗`) toggle (for color-balanced unlinked autostretch), **R/G/B/RGB** channel isolation buttons, 4-channel RGB histogram, and RGB cursor readout are automatically enabled.
+- To enable a CFA preview mode automatically whenever opening raw OSC files containing `BAYERPAT`, configure **File -> Preferences -> General Settings -> Default Raw OSC Preview**.
+
 ---
 
 ## 2. Image Batch Controls
