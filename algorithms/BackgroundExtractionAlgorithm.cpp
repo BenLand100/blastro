@@ -134,7 +134,7 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
     double huberDelta = config.count("huber_delta") ? std::stod(config.at("huber_delta")) : 5.0;
     std::string method = config.count("method") ? config.at("method") : "Polynomial";
     std::string correctionMode = config.count("correction_mode") ? config.at("correction_mode") : "Subtraction";
-    double rbfSmoothing = config.count("rbf_smoothing") ? std::stod(config.at("rbf_smoothing")) : 0.0;
+    double rbfSmoothing = config.count("rbf_smoothing") ? std::stod(config.at("rbf_smoothing")) : 0.01;
     bool autoExclude = config.count("auto_exclude") ? (config.at("auto_exclude") == "true") : true;
     double maxDeviation = config.count("max_deviation") ? std::stod(config.at("max_deviation")) : 3.0;
     double maxStructure = config.count("max_structure") ? std::stod(config.at("max_structure")) : 1.5;
@@ -224,12 +224,17 @@ void BackgroundExtractionAlgorithm::execute(WorkspaceRegistry& workspace,
                     else if (rgb && rgb->r() && rgb->r()->buffer()) refPts = rgb->r()->buffer()->bgeControlPoints();
                 }
                 if (refPts.empty()) {
-                    auto refChannel = getExtractionChannel(refFrame, bayerPattern);
-                    if (!refChannel) {
-                        throw std::runtime_error("Failed to extract reference channel from reference frame");
-                    }
                     Logger::info("BackgroundExtraction", "No manual control points on batch/reference frame. Auto-generating shared sample grid...");
-                    refPts = BackgroundExtractor::generateGridPoints(refChannel, gridCols, gridRows, effectiveMaxDeviation, effectiveMaxStructure);
+                    if (std::holds_alternative<RGBImagePtr>(refFrame)) {
+                        refPts = BackgroundExtractor::generateGridPointsRGB(
+                            std::get<RGBImagePtr>(refFrame), gridCols, gridRows, effectiveMaxDeviation, effectiveMaxStructure);
+                    } else {
+                        auto refChannel = getExtractionChannel(refFrame, bayerPattern);
+                        if (!refChannel) {
+                            throw std::runtime_error("Failed to extract reference channel from reference frame");
+                        }
+                        refPts = BackgroundExtractor::generateGridPoints(refChannel, gridCols, gridRows, effectiveMaxDeviation, effectiveMaxStructure);
+                    }
                 }
                 inputBatch->clearCache(refFrameIdx);
             }

@@ -465,28 +465,30 @@ QWidget* PreprocessingWizardDialog::createControlTab() {
         connect(m_bgeOrderSlider, &QSlider::valueChanged, m_bgeOrderSpin, &QSpinBox::setValue);
         connect(m_bgeOrderSpin, qOverload<int>(&QSpinBox::valueChanged), m_bgeOrderSlider, &QSlider::setValue);
 
-        // RBF Smoothing
+        // RBF Smoothing (quadratic slider mapping 0..100 -> 0.0..1.0 for fine control near 0.01)
         QHBoxLayout* rbfSmoothingLayout = new QHBoxLayout();
         m_bgeRbfSmoothingSlider->setRange(0, 100);
-        m_bgeRbfSmoothingSlider->setValue(50);
-        m_bgeRbfSmoothingSpin->setRange(0.0, 1000.0);
-        m_bgeRbfSmoothingSpin->setSingleStep(0.01);
-        m_bgeRbfSmoothingSpin->setValue(0.5);
+        m_bgeRbfSmoothingSlider->setValue(10); // (10/100)^2 = 0.01
+        m_bgeRbfSmoothingSpin->setRange(0.0, 100.0);
+        m_bgeRbfSmoothingSpin->setDecimals(3);
+        m_bgeRbfSmoothingSpin->setSingleStep(0.005);
+        m_bgeRbfSmoothingSpin->setValue(0.01);
         rbfSmoothingLayout->addWidget(m_bgeRbfSmoothingSlider, 1);
         rbfSmoothingLayout->addWidget(m_bgeRbfSmoothingSpin);
         form->addRow("RBF Smoothing:", rbfSmoothingLayout);
 
         connect(m_bgeRbfSmoothingSlider, &QSlider::valueChanged, this, [this](int val) {
             m_bgeRbfSmoothingSpin->blockSignals(true);
-            m_bgeRbfSmoothingSpin->setValue(val / 100.0);
+            double t = val / 100.0;
+            m_bgeRbfSmoothingSpin->setValue(t * t);
             m_bgeRbfSmoothingSpin->blockSignals(false);
         });
         connect(m_bgeRbfSmoothingSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double val) {
             m_bgeRbfSmoothingSlider->blockSignals(true);
             if (val >= 0.0 && val <= 1.0) {
-                m_bgeRbfSmoothingSlider->setValue(static_cast<int>(val * 100.0));
+                m_bgeRbfSmoothingSlider->setValue(static_cast<int>(std::round(std::sqrt(val) * 100.0)));
             } else {
-                m_bgeRbfSmoothingSlider->setValue(0);
+                m_bgeRbfSmoothingSlider->setValue(100);
             }
             m_bgeRbfSmoothingSlider->blockSignals(false);
         });

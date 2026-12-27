@@ -29,6 +29,7 @@
 #include <QPushButton>
 #include <QComboBox>
 #include <QFormLayout>
+#include <QLabel>
 #include <QThread>
 
 namespace blastro {
@@ -65,6 +66,7 @@ private:
     void updateBgeModes();
     void disableAllBgeModes();
     void updateBatchControls();
+    void updatePointStatusLabel(const std::vector<double>& weights);
     WorkspaceImageWindow* resolveTargetWindow() const;
 
     QComboBox* m_methodCombo;
@@ -75,6 +77,7 @@ private:
     QDoubleSpinBox* m_rbfSmoothingSpin;
 
     QCheckBox* m_normalizeChk;
+    QDoubleSpinBox* m_huberDeltaSpin;
 
     // Grid Generation controls
     QFormLayout* m_gridForm = nullptr;
@@ -84,12 +87,12 @@ private:
     QDoubleSpinBox* m_maxDeviationSpin;
     QDoubleSpinBox* m_maxStructureSpin;
     QCheckBox* m_shareBatchPointsChk = nullptr;
+    QLabel* m_pointStatusLabel = nullptr;
 
     QCheckBox* m_previewChk;
     QPushButton* m_updatePreviewBtn;
 
     // Advanced Preferences
-    double m_huberDelta = 5.0;
     int m_threads = -1;
 
     QPointer<QMdiSubWindow> m_currentTrackedSub;

@@ -36,6 +36,7 @@
 #include <QGroupBox>
 #include <QApplication>
 #include <QLabel>
+#include <cmath>
 
 namespace blastro {
 
@@ -84,34 +85,45 @@ BackgroundExtractionDialog::BackgroundExtractionDialog(WorkspaceRegistry& worksp
     connect(m_orderSlider, &QSlider::valueChanged, m_orderSpin, &QSpinBox::setValue);
     connect(m_orderSpin, qOverload<int>(&QSpinBox::valueChanged), m_orderSlider, &QSlider::setValue);
 
-    // RBF Smoothing
+    // RBF Smoothing (quadratic slider mapping 0..100 -> 0.0..1.0 for fine control near 0.01)
     QHBoxLayout* rbfSmoothingLayout = new QHBoxLayout();
     m_rbfSmoothingSlider = new QSlider(Qt::Horizontal, this);
     m_rbfSmoothingSlider->setRange(0, 100);
-    m_rbfSmoothingSlider->setValue(50);
+    m_rbfSmoothingSlider->setValue(10); // (10/100)^2 = 0.01
     m_rbfSmoothingSpin = new QDoubleSpinBox(this);
-    m_rbfSmoothingSpin->setRange(0.0, 1000.0);
-    m_rbfSmoothingSpin->setSingleStep(0.01);
-    m_rbfSmoothingSpin->setValue(0.5);
-    m_rbfSmoothingSpin->setToolTip("Smoothing regularizer (lambda). 0 = exact interpolation.");
+    m_rbfSmoothingSpin->setRange(0.0, 100.0);
+    m_rbfSmoothingSpin->setDecimals(3);
+    m_rbfSmoothingSpin->setSingleStep(0.005);
+    m_rbfSmoothingSpin->setValue(0.01);
+    m_rbfSmoothingSpin->setToolTip("Smoothing regularizer (lambda). 0 = exact interpolation; 0.005–0.05 recommended for smooth gradients.");
     rbfSmoothingLayout->addWidget(m_rbfSmoothingSlider, 1);
     rbfSmoothingLayout->addWidget(m_rbfSmoothingSpin);
     settingsForm->addRow("RBF Smoothing:", rbfSmoothingLayout);
 
     connect(m_rbfSmoothingSlider, &QSlider::valueChanged, this, [this](int val) {
         m_rbfSmoothingSpin->blockSignals(true);
-        m_rbfSmoothingSpin->setValue(val / 100.0);
+        double t = val / 100.0;
+        m_rbfSmoothingSpin->setValue(t * t);
         m_rbfSmoothingSpin->blockSignals(false);
     });
     connect(m_rbfSmoothingSpin, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double val) {
         m_rbfSmoothingSlider->blockSignals(true);
         if (val >= 0.0 && val <= 1.0) {
-            m_rbfSmoothingSlider->setValue(static_cast<int>(val * 100.0));
+            m_rbfSmoothingSlider->setValue(static_cast<int>(std::round(std::sqrt(val) * 100.0)));
         } else {
-            m_rbfSmoothingSlider->setValue(0);
+            m_rbfSmoothingSlider->setValue(100);
         }
         m_rbfSmoothingSlider->blockSignals(false);
     });
+
+    // Huber Loss Delta
+    m_huberDeltaSpin = new QDoubleSpinBox(this);
+    m_huberDeltaSpin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_huberDeltaSpin->setRange(0.1, 100.0);
+    m_huberDeltaSpin->setSingleStep(0.5);
+    m_huberDeltaSpin->setValue(5.0);
+    m_huberDeltaSpin->setToolTip("Robust IRLS outlier threshold in residual sigma (smaller = more aggressive downweighting of outlier samples during fitting).");
+    settingsForm->addRow("Huber Loss Delta:", m_huberDeltaSpin);
 
     // Normalize Checkbox
     QHBoxLayout* togglesLayout = new QHBoxLayout();
@@ -157,10 +169,11 @@ BackgroundExtractionDialog::BackgroundExtractionDialog(WorkspaceRegistry& worksp
     gridLayout->addWidget(m_gridRowsSpin);
     gridForm->addRow("Grid Dimensions:", gridLayout);
 
-    // Bad point rejection controls
+    // Bad point rejection controls (applies during auto-grid generation)
     QHBoxLayout* rejectLayout = new QHBoxLayout();
     m_autoExcludeChk = new QCheckBox("Enable Rejection", this);
     m_autoExcludeChk->setChecked(true);
+    m_autoExcludeChk->setToolTip("Excludes bright or high-structure cells when auto-generating grid points. Manually placed points are never removed by this setting.");
     rejectLayout->addWidget(m_autoExcludeChk);
 
     rejectLayout->addWidget(new QLabel("Max Dev:", this));
@@ -169,6 +182,7 @@ BackgroundExtractionDialog::BackgroundExtractionDialog(WorkspaceRegistry& worksp
     m_maxDeviationSpin->setRange(0.5, 10.0);
     m_maxDeviationSpin->setSingleStep(0.5);
     m_maxDeviationSpin->setValue(3.0);
+    m_maxDeviationSpin->setToolTip("Auto-grid rejection: exclude cells brighter than median + Max Dev × Sn.");
     rejectLayout->addWidget(m_maxDeviationSpin);
 
     rejectLayout->addWidget(new QLabel("Max Struct:", this));
@@ -177,8 +191,9 @@ BackgroundExtractionDialog::BackgroundExtractionDialog(WorkspaceRegistry& worksp
     m_maxStructureSpin->setRange(0.1, 10.0);
     m_maxStructureSpin->setSingleStep(0.1);
     m_maxStructureSpin->setValue(1.5);
+    m_maxStructureSpin->setToolTip("Auto-grid rejection: exclude cells with local dispersion > Max Struct × Sn.");
     rejectLayout->addWidget(m_maxStructureSpin);
-    gridForm->addRow("Bad Point Rejection:", rejectLayout);
+    gridForm->addRow("Grid Rejection:", rejectLayout);
 
     connect(m_autoExcludeChk, &QCheckBox::toggled, this, [this](bool checked) {
         m_maxDeviationSpin->setEnabled(checked);
@@ -193,6 +208,12 @@ BackgroundExtractionDialog::BackgroundExtractionDialog(WorkspaceRegistry& worksp
         "When unchecked, each frame uses its own control points or auto-generates a grid.");
     gridForm->addRow("", m_shareBatchPointsChk);
     gridForm->setRowVisible(m_shareBatchPointsChk, false);
+
+    m_pointStatusLabel = new QLabel(this);
+    m_pointStatusLabel->setWordWrap(true);
+    m_pointStatusLabel->setStyleSheet("color: #aaa; font-size: 11px;");
+    m_pointStatusLabel->setText("Click Preview to inspect sample weights (cyan: active, amber: downweighted, red ×: unused).");
+    gridForm->addRow("", m_pointStatusLabel);
 
     connect(m_shareBatchPointsChk, &QCheckBox::toggled, this, [this](bool checked) {
         auto* win = resolveTargetWindow();
@@ -332,7 +353,7 @@ void BackgroundExtractionDialog::onApplyClicked() {
     double rbfSmoothing    = m_rbfSmoothingSpin->value();
     bool   normalize       = m_normalizeChk->isChecked();
     int    gridSize        = std::max(m_gridColsSpin->value(), m_gridRowsSpin->value());
-    double huberDelta      = m_huberDelta;
+    double huberDelta      = m_huberDeltaSpin->value();
     bool   autoExclude     = m_autoExcludeChk->isChecked();
     double maxDeviation    = autoExclude ? m_maxDeviationSpin->value() : 9999.0;
     double maxStructure    = autoExclude ? m_maxStructureSpin->value() : 9999.0;
@@ -355,6 +376,7 @@ void BackgroundExtractionDialog::onApplyClicked() {
 
     // Shared result storage
     auto result    = std::make_shared<ImageVariant>();
+    auto weights   = std::make_shared<std::vector<double>>();
     auto errorMsg  = std::make_shared<QString>();
 
     QThread* thread = QThread::create([=]() {
@@ -363,14 +385,14 @@ void BackgroundExtractionDialog::onApplyClicked() {
                 auto gray = std::get<GrayscaleImagePtr>(baseImg);
                 auto res = BackgroundExtractor::extractGrayscale(
                     gray, order, gridSize, huberDelta, normalize,
-                    nullptr, 0, 100, method, rbfSmoothing, ctrlPts, maxDeviation, maxStructure, frameName, correctionMode);
+                    nullptr, 0, 100, method, rbfSmoothing, ctrlPts, maxDeviation, maxStructure, frameName, correctionMode, weights.get());
                 res->setMetadata(gray->metadata());
                 *result = res;
             } else if (std::holds_alternative<RGBImagePtr>(baseImg)) {
                 auto rgb = std::get<RGBImagePtr>(baseImg);
                 auto res = BackgroundExtractor::extractRGB(
                     rgb, order, gridSize, huberDelta, normalize,
-                    nullptr, method, rbfSmoothing, ctrlPts, maxDeviation, maxStructure, frameName, correctionMode);
+                    nullptr, method, rbfSmoothing, ctrlPts, maxDeviation, maxStructure, frameName, correctionMode, weights.get());
                 res->setMetadata(rgb->metadata());
                 *result = res;
             }
@@ -382,7 +404,7 @@ void BackgroundExtractionDialog::onApplyClicked() {
     });
     thread->setParent(this);
 
-    connect(thread, &QThread::finished, this, [this, thread, winPtr, frameName, result, errorMsg]() {
+    connect(thread, &QThread::finished, this, [this, thread, winPtr, frameName, result, weights, errorMsg]() {
         thread->deleteLater();
 
         QApplication::restoreOverrideCursor();
@@ -407,8 +429,11 @@ void BackgroundExtractionDialog::onApplyClicked() {
             return;
         }
 
+        updatePointStatusLabel(*weights);
+
         // Hide BGE control points and commit result in-place (no MDI jump)
         if (winPtr->imageView()) {
+            winPtr->imageView()->setBgeControlPointWeights(*weights);
             winPtr->imageView()->setShowBgeControlPoints(false);
         }
         winPtr->setElement(elem, /*preserveZoom=*/true);
@@ -428,12 +453,6 @@ void BackgroundExtractionDialog::onPrefsClicked() {
     form->setContentsMargins(15, 15, 15, 15);
     form->setSpacing(10);
 
-    QDoubleSpinBox* deltaSpin = new QDoubleSpinBox(&dlg);
-    deltaSpin->setRange(0.1, 100.0);
-    deltaSpin->setSingleStep(0.5);
-    deltaSpin->setValue(m_huberDelta);
-    form->addRow("Huber Loss Delta:", deltaSpin);
-
     QSpinBox* threadSpin = new QSpinBox(&dlg);
     threadSpin->setRange(1, 64);
     threadSpin->setValue(m_threads > 0 ? m_threads : Preferences::instance().getThreadCount());
@@ -451,7 +470,6 @@ void BackgroundExtractionDialog::onPrefsClicked() {
     form->addRow(btns);
 
     if (dlg.exec() == QDialog::Accepted) {
-        m_huberDelta = deltaSpin->value();
         m_threads = threadSpin->value();
     }
 }
@@ -470,7 +488,7 @@ std::map<std::string, std::string> BackgroundExtractionDialog::getConfig() const
     config["shared_points"] = (m_shareBatchPointsChk && m_shareBatchPointsChk->isChecked()) ? "true" : "false";
     config["max_deviation"] = std::to_string(m_maxDeviationSpin->value());
     config["max_structure"] = std::to_string(m_maxStructureSpin->value());
-    config["huber_delta"] = std::to_string(m_huberDelta);
+    config["huber_delta"] = std::to_string(m_huberDeltaSpin->value());
     config["threads"] = std::to_string(m_threads);
 
     if (auto* win = resolveTargetWindow()) {
@@ -522,23 +540,53 @@ void BackgroundExtractionDialog::onGenerateGridClicked() {
     }
     
     ImageVariant currentImg = win->currentImage();
-    GrayscaleImagePtr grayImg;
+    std::vector<std::pair<double, double>> pts;
     if (std::holds_alternative<GrayscaleImagePtr>(currentImg)) {
-        grayImg = std::get<GrayscaleImagePtr>(currentImg);
+        pts = BackgroundExtractor::generateGridPoints(std::get<GrayscaleImagePtr>(currentImg), cols, rows, maxDeviation, maxStructure);
     } else if (std::holds_alternative<RGBImagePtr>(currentImg)) {
-        grayImg = std::get<RGBImagePtr>(currentImg)->g();
+        pts = BackgroundExtractor::generateGridPointsRGB(std::get<RGBImagePtr>(currentImg), cols, rows, maxDeviation, maxStructure);
     }
-    
-    std::vector<std::pair<double, double>> pts = BackgroundExtractor::generateGridPoints(grayImg, cols, rows, maxDeviation, maxStructure);
 
     win->imageView()->setBgeControlPoints(pts);
     win->imageView()->setShowBgeControlPoints(true, true);
+    if (m_pointStatusLabel) {
+        const int totalGrid = cols * rows;
+        const int kept = static_cast<int>(pts.size());
+        if (kept < totalGrid) {
+            m_pointStatusLabel->setText(QString("Generated %1/%2 grid points (%3 excluded by grid rejection).")
+                                        .arg(kept).arg(totalGrid).arg(totalGrid - kept));
+        } else {
+            m_pointStatusLabel->setText(QString("Generated %1/%2 grid points.").arg(kept).arg(totalGrid));
+        }
+    }
 }
 
 void BackgroundExtractionDialog::onClearPointsClicked() {
     auto* win = resolveTargetWindow();
     if (!win || !win->imageView()) return;
     win->imageView()->setBgeControlPoints({});
+    if (m_pointStatusLabel) {
+        m_pointStatusLabel->setText("Control points cleared.");
+    }
+}
+
+void BackgroundExtractionDialog::updatePointStatusLabel(const std::vector<double>& weights) {
+    if (!m_pointStatusLabel) return;
+    if (weights.empty()) {
+        m_pointStatusLabel->setText("No control points evaluated.");
+        return;
+    }
+    int active = 0, downweighted = 0, unused = 0;
+    for (double w : weights) {
+        if (w < 0.15) ++unused;
+        else if (w < 0.85) ++downweighted;
+        else ++active;
+    }
+    QStringList parts;
+    parts << QString("%1/%2 active (cyan)").arg(active).arg(weights.size());
+    if (downweighted > 0) parts << QString("%1 downweighted (amber)").arg(downweighted);
+    if (unused > 0) parts << QString("%1 unused (red ×)").arg(unused);
+    m_pointStatusLabel->setText(parts.join(", "));
 }
 
 void BackgroundExtractionDialog::onSubWindowActivated(QMdiSubWindow* sub) {
@@ -683,7 +731,7 @@ QJsonObject BackgroundExtractionDialog::serializeState() const {
     obj["normalize"] = m_normalizeChk->isChecked();
     obj["max_deviation"] = m_maxDeviationSpin->value();
     obj["max_structure"] = m_maxStructureSpin->value();
-    obj["huber_delta"] = m_huberDelta;
+    obj["huber_delta"] = m_huberDeltaSpin->value();
     obj["threads"] = m_threads;
     if (m_shareBatchPointsChk) {
         obj["share_batch_points"] = m_shareBatchPointsChk->isChecked();
@@ -709,7 +757,7 @@ void BackgroundExtractionDialog::restoreState(const QJsonObject& obj) {
     if (obj.contains("max_structure"))
         m_maxStructureSpin->setValue(obj["max_structure"].toDouble());
     if (obj.contains("huber_delta"))
-        m_huberDelta = obj["huber_delta"].toDouble();
+        m_huberDeltaSpin->setValue(obj["huber_delta"].toDouble());
     if (obj.contains("threads"))
         m_threads = obj["threads"].toInt();
     if (obj.contains("share_batch_points") && m_shareBatchPointsChk)
@@ -752,7 +800,7 @@ void BackgroundExtractionDialog::updatePreview() {
     bool   autoExclude  = m_autoExcludeChk->isChecked();
     double maxDeviation = autoExclude ? m_maxDeviationSpin->value() : 9999.0;
     double maxStructure = autoExclude ? m_maxStructureSpin->value() : 9999.0;
-    double huberDelta   = m_huberDelta;
+    double huberDelta   = m_huberDeltaSpin->value();
     std::vector<std::pair<double,double>> ctrlPts =
         win->imageView() ? win->imageView()->getBgeControlPoints()
                          : std::vector<std::pair<double,double>>();
@@ -764,6 +812,7 @@ void BackgroundExtractionDialog::updatePreview() {
     QPointer<WorkspaceImageWindow> winPtr = win;
 
     auto result   = std::make_shared<ImageVariant>();
+    auto weights  = std::make_shared<std::vector<double>>();
     auto errorMsg = std::make_shared<QString>();
 
     QThread* thread = QThread::create([=]() {
@@ -772,12 +821,12 @@ void BackgroundExtractionDialog::updatePreview() {
                 auto gray = std::get<GrayscaleImagePtr>(baseImg);
                 *result = BackgroundExtractor::extractGrayscale(
                     gray, order, gridSize, huberDelta, normalize,
-                    nullptr, 0, 100, method, rbfSmoothing, ctrlPts, maxDeviation, maxStructure, "Preview", correctionMode);
+                    nullptr, 0, 100, method, rbfSmoothing, ctrlPts, maxDeviation, maxStructure, "Preview", correctionMode, weights.get());
             } else if (std::holds_alternative<RGBImagePtr>(baseImg)) {
                 auto rgb = std::get<RGBImagePtr>(baseImg);
                 *result = BackgroundExtractor::extractRGB(
                     rgb, order, gridSize, huberDelta, normalize,
-                    nullptr, method, rbfSmoothing, ctrlPts, maxDeviation, maxStructure, "Preview", correctionMode);
+                    nullptr, method, rbfSmoothing, ctrlPts, maxDeviation, maxStructure, "Preview", correctionMode, weights.get());
             }
         } catch (const std::exception& e) {
             *errorMsg = QString::fromStdString(e.what());
@@ -787,7 +836,7 @@ void BackgroundExtractionDialog::updatePreview() {
     });
     thread->setParent(this);
 
-    connect(thread, &QThread::finished, this, [this, thread, winPtr, result, errorMsg]() {
+    connect(thread, &QThread::finished, this, [this, thread, winPtr, result, weights, errorMsg]() {
         thread->deleteLater();
 
         QApplication::restoreOverrideCursor();
@@ -801,6 +850,10 @@ void BackgroundExtractionDialog::updatePreview() {
         }
         if (!winPtr) return;
         if (result->index() == 0 && std::get<0>(*result) == nullptr) return;
+        updatePointStatusLabel(*weights);
+        if (winPtr->imageView()) {
+            winPtr->imageView()->setBgeControlPointWeights(*weights);
+        }
         winPtr->setPreviewImage(*result);
     }, Qt::QueuedConnection);
 

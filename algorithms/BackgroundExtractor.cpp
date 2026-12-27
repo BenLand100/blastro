@@ -49,6 +49,37 @@ static bool getGlobalStats(GrayscaleImagePtr img, double& median, double& sn) {
     return true;
 }
 
+static constexpr int kDefaultLocalPatchRadius = 15;
+
+static int effectivePatchRadius(int w, int h) {
+    return std::min(kDefaultLocalPatchRadius, std::max(2, std::min(w, h) / 16));
+}
+
+static bool getLocalPatchMedian(GrayscaleImagePtr img, int cx, int cy, int patchRadius, double& median) {
+    int w = img->width();
+    int h = img->height();
+    const float* data = img->buffer()->data();
+    std::vector<float> patchValues;
+    patchValues.reserve((2 * patchRadius + 1) * (2 * patchRadius + 1));
+    for (int dy = -patchRadius; dy <= patchRadius; ++dy) {
+        int py = cy + dy;
+        if (py < 0 || py >= h) continue;
+        const long rowOffset = static_cast<long>(py) * w;
+        for (int dx = -patchRadius; dx <= patchRadius; ++dx) {
+            int px = cx + dx;
+            if (px >= 0 && px < w) {
+                float val = data[rowOffset + px];
+                if (!std::isnan(val)) {
+                    patchValues.push_back(val);
+                }
+            }
+        }
+    }
+    if (patchValues.empty()) return false;
+    median = MathUtils::computeMedian(patchValues);
+    return true;
+}
+
 static bool getLocalPatchStats(GrayscaleImagePtr img, int cx, int cy, int patchRadius, double& median, double& sn) {
     int w = img->width();
     int h = img->height();
@@ -56,11 +87,13 @@ static bool getLocalPatchStats(GrayscaleImagePtr img, int cx, int cy, int patchR
     std::vector<float> patchValues;
     patchValues.reserve((2 * patchRadius + 1) * (2 * patchRadius + 1));
     for (int dy = -patchRadius; dy <= patchRadius; ++dy) {
+        int py = cy + dy;
+        if (py < 0 || py >= h) continue;
+        const long rowOffset = static_cast<long>(py) * w;
         for (int dx = -patchRadius; dx <= patchRadius; ++dx) {
             int px = cx + dx;
-            int py = cy + dy;
-            if (px >= 0 && px < w && py >= 0 && py < h) {
-                float val = data[py * w + px];
+            if (px >= 0 && px < w) {
+                float val = data[rowOffset + px];
                 if (!std::isnan(val)) {
                     patchValues.push_back(val);
                 }
@@ -73,6 +106,31 @@ static bool getLocalPatchStats(GrayscaleImagePtr img, int cx, int cy, int patchR
     return true;
 }
 
+static void updateHuberWeights(const std::vector<double>& residuals,
+                               double huberDelta,
+                               std::vector<double>& weights) {
+    const size_t n = residuals.size();
+    if (n == 0) return;
+
+    std::vector<float> absRes(n);
+    for (size_t i = 0; i < n; ++i) {
+        absRes[i] = static_cast<float>(std::abs(residuals[i]));
+    }
+    // Scale-normalized Huber threshold: huberDelta is in units of robust residual sigma (1.4826 * MAD).
+    const double mad = MathUtils::computeMedian(absRes);
+    const double resScale = std::max(1.4826 * mad, 1e-7);
+    const double threshold = huberDelta * resScale;
+
+    for (size_t i = 0; i < n; ++i) {
+        const double r = std::abs(residuals[i]);
+        if (r <= threshold) {
+            weights[i] = 1.0;
+        } else {
+            weights[i] = threshold / r;
+        }
+    }
+}
+
 std::vector<std::pair<double, double>> BackgroundExtractor::generateGridPoints(
     GrayscaleImagePtr img,
     int cols,
@@ -81,27 +139,32 @@ std::vector<std::pair<double, double>> BackgroundExtractor::generateGridPoints(
     double maxStructure
 ) {
     std::vector<std::pair<double, double>> pts;
-    if (!img) return pts;
+    if (!img || cols <= 0 || rows <= 0) return pts;
     int w = img->width();
     int h = img->height();
+    if (w <= 0 || h <= 0) return pts;
 
     double globalMedian = 0.0, globalSn = 0.0;
     if (!getGlobalStats(img, globalMedian, globalSn)) {
         return pts;
     }
 
-    double marginX = w * 0.08;
-    double marginY = h * 0.08;
-    double stepX = (w - 2 * marginX) / std::max(1, cols - 1);
-    double stepY = (h - 2 * marginY) / std::max(1, rows - 1);
+    const int patchRadius = effectivePatchRadius(w, h);
+    constexpr double kSampleWidth = static_cast<double>(2 * kDefaultLocalPatchRadius + 1); // 31 px
+
+    // Allow edge samples to reach ~1 sample width from each border (clamped on small images).
+    double marginX = std::min(kSampleWidth, w * 0.08);
+    double marginY = std::min(kSampleWidth, h * 0.08);
+    double stepX = (cols > 1) ? ((w - 2.0 * marginX) / (cols - 1)) : 0.0;
+    double stepY = (rows > 1) ? ((h - 2.0 * marginY) / (rows - 1)) : 0.0;
 
     for (int r = 0; r < rows; ++r) {
         for (int c = 0; c < cols; ++c) {
-            double x = marginX + c * stepX;
-            double y = marginY + r * stepY;
+            double x = (cols > 1) ? (marginX + c * stepX) : (w * 0.5);
+            double y = (rows > 1) ? (marginY + r * stepY) : (h * 0.5);
 
             double localMedian = 0.0, localSn = 0.0;
-            if (getLocalPatchStats(img, static_cast<int>(std::round(x)), static_cast<int>(std::round(y)), 15, localMedian, localSn)) {
+            if (getLocalPatchStats(img, static_cast<int>(std::round(x)), static_cast<int>(std::round(y)), patchRadius, localMedian, localSn)) {
                 double thresholdVal = globalMedian + maxDeviation * globalSn;
                 if (localMedian > thresholdVal) {
                     continue; // Exclude
@@ -119,6 +182,40 @@ std::vector<std::pair<double, double>> BackgroundExtractor::generateGridPoints(
     return pts;
 }
 
+std::vector<std::pair<double, double>> BackgroundExtractor::generateGridPointsRGB(
+    RGBImagePtr img,
+    int cols,
+    int rows,
+    double maxDeviation,
+    double maxStructure
+) {
+    if (!img || !img->r() || !img->g() || !img->b()) return {};
+    const int w = img->width();
+    const int h = img->height();
+    const long numPixels = static_cast<long>(w) * h;
+
+    auto lum = std::make_shared<GrayscaleImage>(w, h);
+    const float* rData = img->r()->buffer()->data();
+    const float* gData = img->g()->buffer()->data();
+    const float* bData = img->b()->buffer()->data();
+    float* lData = lum->buffer()->data();
+
+    #pragma omp parallel for
+    for (long i = 0; i < numPixels; ++i) {
+        float r = rData[i];
+        float g = gData[i];
+        float b = bData[i];
+        float sum = 0.0f;
+        int cnt = 0;
+        if (!std::isnan(r)) { sum += r; ++cnt; }
+        if (!std::isnan(g)) { sum += g; ++cnt; }
+        if (!std::isnan(b)) { sum += b; ++cnt; }
+        lData[i] = (cnt > 0) ? (sum / cnt) : std::numeric_limits<float>::quiet_NaN();
+    }
+
+    return generateGridPoints(lum, cols, rows, maxDeviation, maxStructure);
+}
+
 GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
                                                        int order,
                                                        int gridSize,
@@ -133,7 +230,8 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
                                                        double maxDeviation,
                                                        double maxStructure,
                                                        const std::string& imageName,
-                                                       const std::string& correctionMode) {
+                                                       const std::string& correctionMode,
+                                                       std::vector<double>* outSampleWeights) {
     if (!src) return nullptr;
 
     const bool isDivision = (correctionMode == "Division" || correctionMode == "division" ||
@@ -144,96 +242,52 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
     int h = src->height();
     int numPixels = w * h;
     const float* data = src->buffer()->data();
+    const int patchRadius = effectivePatchRadius(w, h);
 
-    std::vector<FitPoint> samples;
-    const auto& ctrlPts = !customControlPoints.empty() ? customControlPoints : src->buffer()->bgeControlPoints();
-    if (!ctrlPts.empty()) {
+    std::vector<std::pair<double, double>> sourcePts =
+        !customControlPoints.empty() ? customControlPoints : src->buffer()->bgeControlPoints();
+    if (!sourcePts.empty()) {
         if (progress) progress(progressStart + (progressEnd - progressStart) * 10 / 100);
-        Logger::info("BackgroundExtraction", QString("%1Using %2 control points for background fitting...").arg(QString::fromStdString(prefix)).arg(ctrlPts.size()));
-        for (const auto& pt : ctrlPts) {
-            int cx = static_cast<int>(std::round(pt.first));
-            int cy = static_cast<int>(std::round(pt.second));
-            double sumVal = 0.0;
-            int count = 0;
-            for (int dy = -2; dy <= 2; ++dy) {
-                for (int dx = -2; dx <= 2; ++dx) {
-                    int px = cx + dx;
-                    int py = cy + dy;
-                    if (px >= 0 && px < w && py >= 0 && py < h) {
-                        float val = data[py * w + px];
-                        if (!std::isnan(val)) {
-                            sumVal += val;
-                            count++;
-                        }
-                    }
-                }
-            }
-            double zVal = std::numeric_limits<double>::quiet_NaN();
-            if (count > 0) {
-                zVal = sumVal / count;
-            } else if (cx >= 0 && cx < w && cy >= 0 && cy < h) {
-                float centerVal = data[cy * w + cx];
-                if (!std::isnan(centerVal)) {
-                    zVal = centerVal;
-                }
-            }
-
-            if (!std::isnan(zVal)) {
-                FitPoint fpt;
-                fpt.x_norm = (2.0 * pt.first - w) / w;
-                fpt.y_norm = (2.0 * pt.second - h) / h;
-                fpt.z = zVal;
-                samples.push_back(fpt);
-            }
-        }
+        Logger::info("BackgroundExtraction", QString("%1Using %2 control points for background fitting...").arg(QString::fromStdString(prefix)).arg(sourcePts.size()));
     } else {
         if (progress) progress(progressStart + (progressEnd - progressStart) * 5 / 100);
         Logger::info("BackgroundExtraction", QString("%1Auto-generating sample grid of size %2x%2...").arg(QString::fromStdString(prefix)).arg(gridSize));
+        sourcePts = generateGridPoints(src, gridSize, gridSize, maxDeviation, maxStructure);
+    }
 
-        std::vector<std::pair<double, double>> pts = generateGridPoints(src, gridSize, gridSize, maxDeviation, maxStructure);
+    std::vector<FitPoint> samples;
+    std::vector<size_t> sampleToSourceIdx;
+    samples.reserve(sourcePts.size());
+    sampleToSourceIdx.reserve(sourcePts.size());
 
-        for (const auto& pt : pts) {
-            int cx = static_cast<int>(std::round(pt.first));
-            int cy = static_cast<int>(std::round(pt.second));
-            double sumVal = 0.0;
-            int count = 0;
-            for (int dy = -2; dy <= 2; ++dy) {
-                for (int dx = -2; dx <= 2; ++dx) {
-                    int px = cx + dx;
-                    int py = cy + dy;
-                    if (px >= 0 && px < w && py >= 0 && py < h) {
-                        float val = data[py * w + px];
-                        if (!std::isnan(val)) {
-                            sumVal += val;
-                            count++;
-                        }
-                    }
-                }
-            }
-            double zVal = std::numeric_limits<double>::quiet_NaN();
-            if (count > 0) {
-                zVal = sumVal / count;
-            } else if (cx >= 0 && cx < w && cy >= 0 && cy < h) {
-                float centerVal = data[cy * w + cx];
-                if (!std::isnan(centerVal)) {
-                    zVal = centerVal;
-                }
-            }
-
-            if (!std::isnan(zVal)) {
-                FitPoint fpt;
-                fpt.x_norm = (2.0 * pt.first - w) / w;
-                fpt.y_norm = (2.0 * pt.second - h) / h;
-                fpt.z = zVal;
-                samples.push_back(fpt);
-            }
+    for (size_t k = 0; k < sourcePts.size(); ++k) {
+        const auto& pt = sourcePts[k];
+        int cx = static_cast<int>(std::round(pt.first));
+        int cy = static_cast<int>(std::round(pt.second));
+        if (cx < 0 || cx >= w || cy < 0 || cy >= h) {
+            continue; // Out of bounds -> unused (weight 0.0)
+        }
+        double zVal = std::numeric_limits<double>::quiet_NaN();
+        if (getLocalPatchMedian(src, cx, cy, patchRadius, zVal) && !std::isnan(zVal)) {
+            FitPoint fpt;
+            fpt.x_norm = (2.0 * pt.first - w) / w;
+            fpt.y_norm = (2.0 * pt.second - h) / h;
+            fpt.z = zVal;
+            samples.push_back(fpt);
+            sampleToSourceIdx.push_back(k);
         }
     }
 
     if (samples.empty()) {
+        if (outSampleWeights) {
+            outSampleWeights->assign(sourcePts.size(), 0.0);
+        }
         throw std::runtime_error("No valid background sample points found");
     }
-    Logger::info("BackgroundExtraction", QString("%1Selected %2 sample points for robust fitting (grid_size = %3).").arg(QString::fromStdString(prefix)).arg(samples.size()).arg(gridSize));
+    Logger::info("BackgroundExtraction", QString("%1Selected %2 sample points for robust fitting (grid_size = %3, patch_radius = %4).")
+                 .arg(QString::fromStdString(prefix)).arg(samples.size()).arg(gridSize).arg(patchRadius));
+
+    std::vector<double> finalWeights(samples.size(), 1.0);
 
     auto outBuffer = std::make_shared<ImageBuffer>(w, h);
     float* outData = outBuffer->data();
@@ -315,6 +369,7 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
             }
             rbfCoeffs = nextCoeffs;
 
+            std::vector<double> residuals(n, 0.0);
             for (int i = 0; i < n; ++i) {
                 double xi = samples[i].x_norm;
                 double yi = samples[i].y_norm;
@@ -328,17 +383,11 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
                         fitVal += rbfCoeffs[j] * 0.5 * r2 * std::log(r2);
                     }
                 }
-
-                double residual = samples[i].z - fitVal;
-                double absRes = std::abs(residual);
-
-                if (absRes <= huberDelta) {
-                    weights[i] = 1.0;
-                } else {
-                    weights[i] = huberDelta / absRes;
-                }
+                residuals[i] = samples[i].z - fitVal;
             }
+            updateHuberWeights(residuals, huberDelta, weights);
         }
+        finalWeights = weights;
 
         if (progress) progress(progressStart + (progressEnd - progressStart) * 65 / 100);
         Logger::info("BackgroundExtraction", QString("%1Evaluating RBF background model and performing %2...")
@@ -448,6 +497,7 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
             }
             coeffs = nextCoeffs;
 
+            std::vector<double> residuals(samples.size(), 0.0);
             for (size_t p = 0; p < samples.size(); ++p) {
                 const auto& pt = samples[p];
                 std::vector<double> terms = getPolynomialTerms(pt.x_norm, pt.y_norm, order);
@@ -455,17 +505,11 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
                 for (int i = 0; i < numTerms; ++i) {
                     fitVal += terms[i] * coeffs[i];
                 }
-
-                double residual = pt.z - fitVal;
-                double absRes = std::abs(residual);
-
-                if (absRes <= huberDelta) {
-                    weights[p] = 1.0;
-                } else {
-                    weights[p] = huberDelta / absRes;
-                }
+                residuals[p] = pt.z - fitVal;
             }
+            updateHuberWeights(residuals, huberDelta, weights);
         }
+        finalWeights = weights;
 
         if (progress) progress(progressStart + (progressEnd - progressStart) * 65 / 100);
         Logger::info("BackgroundExtraction", QString("%1Evaluating background model and performing %2...")
@@ -553,6 +597,13 @@ GrayscaleImagePtr BackgroundExtractor::extractGrayscale(GrayscaleImagePtr src,
         }
     }
 
+    if (outSampleWeights) {
+        outSampleWeights->assign(sourcePts.size(), 0.0);
+        for (size_t p = 0; p < sampleToSourceIdx.size(); ++p) {
+            (*outSampleWeights)[sampleToSourceIdx[p]] = finalWeights[p];
+        }
+    }
+
     if (progress) progress(progressEnd);
     return std::make_shared<GrayscaleImage>(outBuffer);
 }
@@ -569,24 +620,39 @@ RGBImagePtr BackgroundExtractor::extractRGB(RGBImagePtr src,
                                             double maxDeviation,
                                             double maxStructure,
                                             const std::string& imageName,
-                                            const std::string& correctionMode) {
+                                            const std::string& correctionMode,
+                                            std::vector<double>* outSampleWeights) {
     if (!src) return nullptr;
 
     GrayscaleImagePtr extR, extG, extB;
+    std::vector<double> wR, wG, wB;
+    std::vector<double>* pWR = outSampleWeights ? &wR : nullptr;
+    std::vector<double>* pWG = outSampleWeights ? &wG : nullptr;
+    std::vector<double>* pWB = outSampleWeights ? &wB : nullptr;
 
     #pragma omp parallel sections
     {
         #pragma omp section
         {
-            extR = extractGrayscale(src->r(), order, gridSize, huberDelta, normalize, nullptr, 0, 100, method, rbfSmoothing, customControlPoints, maxDeviation, maxStructure, imageName.empty() ? "Red" : imageName + " [Red]", correctionMode);
+            extR = extractGrayscale(src->r(), order, gridSize, huberDelta, normalize, nullptr, 0, 100, method, rbfSmoothing, customControlPoints, maxDeviation, maxStructure, imageName.empty() ? "Red" : imageName + " [Red]", correctionMode, pWR);
         }
         #pragma omp section
         {
-            extG = extractGrayscale(src->g(), order, gridSize, huberDelta, normalize, nullptr, 0, 100, method, rbfSmoothing, customControlPoints, maxDeviation, maxStructure, imageName.empty() ? "Green" : imageName + " [Green]", correctionMode);
+            extG = extractGrayscale(src->g(), order, gridSize, huberDelta, normalize, nullptr, 0, 100, method, rbfSmoothing, customControlPoints, maxDeviation, maxStructure, imageName.empty() ? "Green" : imageName + " [Green]", correctionMode, pWG);
         }
         #pragma omp section
         {
-            extB = extractGrayscale(src->b(), order, gridSize, huberDelta, normalize, nullptr, 0, 100, method, rbfSmoothing, customControlPoints, maxDeviation, maxStructure, imageName.empty() ? "Blue" : imageName + " [Blue]", correctionMode);
+            extB = extractGrayscale(src->b(), order, gridSize, huberDelta, normalize, nullptr, 0, 100, method, rbfSmoothing, customControlPoints, maxDeviation, maxStructure, imageName.empty() ? "Blue" : imageName + " [Blue]", correctionMode, pWB);
+        }
+    }
+
+    if (outSampleWeights) {
+        const size_t n = std::min({wR.size(), wG.size(), wB.size()});
+        outSampleWeights->resize(n);
+        for (size_t i = 0; i < n; ++i) {
+            // Surface the minimum weight across R, G, B so a point ignored or downweighted
+            // in any single channel (e.g. OIII in G/B) is clearly highlighted.
+            (*outSampleWeights)[i] = std::min({wR[i], wG[i], wB[i]});
         }
     }
 

@@ -1420,6 +1420,83 @@ void testBackgroundExtractionRgbAndEdgeCases() {
     auto outRbf = std::get<RGBImagePtr>(ws.getElement("rgb_rbf_smooth"));
     assert(std::abs(outRbf->b()->buffer()->pixel(W - 5, H - 5) - outRbf->b()->buffer()->pixel(5, 5)) < 0.03f);
 
+    // Verify generateGridPoints places edge samples ~1 sample width (31 px) from borders on full-size frames
+    {
+        const int LW = 1000, LH = 800;
+        auto flatImg = std::make_shared<GrayscaleImage>(LW, LH);
+        std::fill_n(flatImg->buffer()->data(), LW * LH, 0.25f);
+        auto gridPts = BackgroundExtractor::generateGridPoints(flatImg, 5, 5, 9999.0, 9999.0);
+        assert(gridPts.size() == 25);
+        double minX = LW, maxX = 0.0, minY = LH, maxY = 0.0;
+        for (const auto& pt : gridPts) {
+            minX = std::min(minX, pt.first);
+            maxX = std::max(maxX, pt.first);
+            minY = std::min(minY, pt.second);
+            maxY = std::max(maxY, pt.second);
+        }
+        assert(approxEqual(minX, 31.0, 1e-6));
+        assert(approxEqual(maxX, LW - 31.0, 1e-6));
+        assert(approxEqual(minY, 31.0, 1e-6));
+        assert(approxEqual(maxY, LH - 31.0, 1e-6));
+    }
+
+    // Verify scale-normalized Huber IRLS downweights an outlier point and reports per-point weights
+    // (including 0.0 for OOB/NaN points and < 1.0 for outlier points) while flattening bright corners
+    // independently across R, G, and B (e.g. bright OIII corners in G/B with flat Red).
+    {
+        const int BW = 256, BH = 256;
+        auto dualBand = std::make_shared<RGBImage>(BW, BH);
+        float* dR = dualBand->r()->buffer()->data();
+        float* dG = dualBand->g()->buffer()->data();
+        float* dB = dualBand->b()->buffer()->data();
+        for (int y = 0; y < BH; ++y) {
+            double yn = (2.0 * y - BH) / BH;
+            for (int x = 0; x < BW; ++x) {
+                double xn = (2.0 * x - BW) / BW;
+                double r2 = xn * xn + yn * yn;
+                dR[y * BW + x] = 0.02f; // Flat Red (Ha)
+                // Bright corners in G and B (OIII)
+                float cornerGlow = static_cast<float>(0.01 + 0.04 * r2);
+                dG[y * BW + x] = cornerGlow;
+                dB[y * BW + x] = cornerGlow;
+            }
+        }
+        // Plant a bright nebula/star patch at the center of G/B to verify IRLS downweighting
+        for (int y = BH / 2 - 12; y <= BH / 2 + 12; ++y) {
+            for (int x = BW / 2 - 12; x <= BW / 2 + 12; ++x) {
+                dG[y * BW + x] += 0.25f;
+                dB[y * BW + x] += 0.25f;
+            }
+        }
+
+        // Build a 5x5 grid plus one OOB control point
+        auto pts = BackgroundExtractor::generateGridPointsRGB(dualBand, 5, 5, 9999.0, 9999.0);
+        assert(pts.size() == 25);
+        pts.push_back({-50.0, -50.0}); // OOB -> must report weight 0.0
+
+        std::vector<double> polyWeights;
+        auto fixedPoly = BackgroundExtractor::extractRGB(
+            dualBand, /*order=*/2, /*gridSize=*/5, /*huberDelta=*/3.0, /*normalize=*/true,
+            nullptr, "Polynomial", 0.01, pts, 9999.0, 9999.0, "dualband_poly", "Subtraction", &polyWeights);
+        assert(polyWeights.size() == pts.size());
+        assert(polyWeights.back() == 0.0); // OOB point marked unused
+        // Center point (index 12 in 5x5 grid) sits on the +0.25 patch and must be downweighted by Huber IRLS
+        assert(polyWeights[12] < 0.2);
+        // Bright corners in G and B must be flattened relative to an interior sky pixel
+        assert(std::abs(fixedPoly->g()->buffer()->pixel(10, 10) - fixedPoly->g()->buffer()->pixel(BW / 4, BH / 4)) < 0.005f);
+        assert(std::abs(fixedPoly->b()->buffer()->pixel(BW - 10, BH - 10) - fixedPoly->b()->buffer()->pixel(BW / 4, BH / 4)) < 0.005f);
+
+        std::vector<double> rbfWeights;
+        auto fixedRbf = BackgroundExtractor::extractRGB(
+            dualBand, /*order=*/2, /*gridSize=*/5, /*huberDelta=*/3.0, /*normalize=*/true,
+            nullptr, "RBF", 0.01, pts, 9999.0, 9999.0, "dualband_rbf", "Subtraction", &rbfWeights);
+        assert(rbfWeights.size() == pts.size());
+        assert(rbfWeights.back() == 0.0);
+        assert(rbfWeights[12] < 0.5);
+        assert(std::abs(fixedRbf->g()->buffer()->pixel(10, 10) - fixedRbf->g()->buffer()->pixel(BW / 4, BH / 4)) < 0.01f);
+        assert(std::abs(fixedRbf->b()->buffer()->pixel(BW - 10, BH - 10) - fixedRbf->b()->buffer()->pixel(BW / 4, BH / 4)) < 0.01f);
+    }
+
     std::cout << "[+] RGB Background Extraction & Edge Cases Test PASSED." << std::endl << std::endl;
 }
 
