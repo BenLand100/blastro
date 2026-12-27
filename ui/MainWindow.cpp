@@ -334,6 +334,9 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_historyDlg, &HistoryDialog::undoRequested, this, [this]() {
         if (auto* win = m_historyDlg->targetWindow()) {
             if (win->canUndo()) {
+                for (auto* dlg : findChildren<AlgorithmDialog*>()) {
+                    if (dlg->hasActivePreview()) dlg->clearPreview();
+                }
                 win->undo();
                 m_workspace.registerElement(win->name().toStdString(), win->element());
                 for (auto* dlg : findChildren<AlgorithmDialog*>()) dlg->refreshWorkspaceElements();
@@ -344,6 +347,9 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_historyDlg, &HistoryDialog::redoRequested, this, [this]() {
         if (auto* win = m_historyDlg->targetWindow()) {
             if (win->canRedo()) {
+                for (auto* dlg : findChildren<AlgorithmDialog*>()) {
+                    if (dlg->hasActivePreview()) dlg->clearPreview();
+                }
                 win->redo();
                 m_workspace.registerElement(win->name().toStdString(), win->element());
                 for (auto* dlg : findChildren<AlgorithmDialog*>()) dlg->refreshWorkspaceElements();
@@ -353,6 +359,9 @@ MainWindow::MainWindow(QWidget* parent)
     });
     connect(m_historyDlg, &HistoryDialog::jumpToCursorRequested, this, [this](WorkspaceImageWindow* win, size_t targetCursor) {
         if (!win) return;
+        for (auto* dlg : findChildren<AlgorithmDialog*>()) {
+            if (dlg->hasActivePreview()) dlg->clearPreview();
+        }
         if (win->jumpToHistoryCursor(targetCursor)) {
             m_workspace.registerElement(win->name().toStdString(), win->element());
             for (auto* dlg : findChildren<AlgorithmDialog*>()) dlg->refreshWorkspaceElements();

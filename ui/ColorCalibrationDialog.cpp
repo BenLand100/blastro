@@ -685,11 +685,20 @@ void ColorCalibrationDialog::showPccResultsWindow() {
     m_pccResultsSub = sub;
 }
 
+void ColorCalibrationDialog::invalidateCalculatedSolutions() {
+    m_hasCalculatedAuto = false;
+    m_hasCalculatedPhoto = false;
+    m_hasCalculatedSpectral = false;
+    m_calcAutoValid = false;
+    m_calcPhotoValid = false;
+    m_calcSpectralValid = false;
+}
+
 void ColorCalibrationDialog::refreshWorkspaceElements() {
     updateWcsStatus();
     updateCalculateButtonStates();
     updateApplyButtonState();
-    if (m_previewChk->isChecked() && m_previewChk->isEnabled()) {
+    if (isVisible() && m_previewChk->isChecked() && m_previewChk->isEnabled()) {
         m_previewTimer->start(15);
     }
 }
@@ -713,6 +722,7 @@ void ColorCalibrationDialog::onActiveSubWindowChanged(QMdiSubWindow* window) {
     }
 
     clearPreview();
+    invalidateCalculatedSolutions();
     m_currentTrackedSub = window;
 
     if (m_currentTrackedSub) {
@@ -724,7 +734,7 @@ void ColorCalibrationDialog::onActiveSubWindowChanged(QMdiSubWindow* window) {
     updateWcsStatus();
     updateCalculateButtonStates();
     updateApplyButtonState();
-    if (m_previewChk->isChecked() && m_previewChk->isEnabled()) {
+    if (isVisible() && m_previewChk->isChecked() && m_previewChk->isEnabled()) {
         m_previewTimer->start(15);
     }
 }
@@ -1105,7 +1115,10 @@ void ColorCalibrationDialog::onCalculateAutoClicked() {
                 self->m_calcAutoMaxStars = maxStars;
                 self->updateCalculateButtonStates();
                 self->updateApplyButtonState();
-                if (self->m_previewChk->isChecked() && self->m_previewChk->isEnabled()) {
+                if (self->isVisible() && self->m_previewChk->isEnabled()) {
+                    self->m_previewChk->blockSignals(true);
+                    self->m_previewChk->setChecked(true);
+                    self->m_previewChk->blockSignals(false);
                     self->m_previewTimer->start(15);
                 }
                 emit self->calculationFinished(true);
@@ -1222,7 +1235,10 @@ void ColorCalibrationDialog::onCalculatePhotometricClicked() {
                 self->updateCalculateButtonStates();
                 self->updateApplyButtonState();
                 self->showPccResultsWindow();
-                if (self->m_previewChk->isChecked() && self->m_previewChk->isEnabled()) {
+                if (self->isVisible() && self->m_previewChk->isEnabled()) {
+                    self->m_previewChk->blockSignals(true);
+                    self->m_previewChk->setChecked(true);
+                    self->m_previewChk->blockSignals(false);
                     self->m_previewTimer->start(15);
                 }
                 emit self->calculationFinished(true);
@@ -1358,7 +1374,10 @@ void ColorCalibrationDialog::onCalculateSpectralClicked() {
                 self->updateCalculateButtonStates();
                 self->updateApplyButtonState();
                 self->showPccResultsWindow();
-                if (self->m_previewChk->isChecked() && self->m_previewChk->isEnabled()) {
+                if (self->isVisible() && self->m_previewChk->isEnabled()) {
+                    self->m_previewChk->blockSignals(true);
+                    self->m_previewChk->setChecked(true);
+                    self->m_previewChk->blockSignals(false);
                     self->m_previewTimer->start(15);
                 }
                 emit self->calculationFinished(true);
@@ -1405,15 +1424,27 @@ void ColorCalibrationDialog::onSampleBackgroundClicked() {
 }
 
 bool ColorCalibrationDialog::hasActivePreview() const {
-    return m_previewChk && m_previewChk->isChecked() && m_previewChk->isEnabled();
+    return isVisible() && m_previewChk && m_previewChk->isChecked() && m_previewChk->isEnabled();
 }
 
 void ColorCalibrationDialog::clearPreview() {
-    QMdiSubWindow* targetSub = getTargetWindow();
-    if (targetSub) {
-        if (auto win = qobject_cast<WorkspaceImageWindow*>(targetSub->widget())) {
-            win->restoreOriginalImage();
-        }
+    if (m_previewTimer) {
+        m_previewTimer->stop();
+    }
+    if (m_previewChk) {
+        m_previewChk->blockSignals(true);
+        m_previewChk->setChecked(false);
+        m_previewChk->blockSignals(false);
+    }
+    WorkspaceImageWindow* win = nullptr;
+    if (QMdiSubWindow* targetSub = getTargetWindow()) {
+        win = qobject_cast<WorkspaceImageWindow*>(targetSub->widget());
+    }
+    if (!win) {
+        win = getActiveImageWindow();
+    }
+    if (win) {
+        win->restoreOriginalImage();
     }
 }
 
@@ -1428,15 +1459,20 @@ bool ColorCalibrationDialog::isAssociatedSubWindow(QMdiSubWindow* window) const 
 ImageVariant ColorCalibrationDialog::applyPreview(const ImageVariant& baseImg) {
     if (std::holds_alternative<RGBImagePtr>(baseImg)) {
         auto rgb = std::get<RGBImagePtr>(baseImg);
-        double targetBg = m_preserveBgChk->isChecked() ? m_gShift : 0.0;
+        double targetBg = m_preserveBgChk->isChecked() ? ((m_rShift + m_gShift + m_bShift) / 3.0) : 0.0;
         return ColorCalibrationAlgorithm::applyCalibration(rgb, m_rShift, m_gShift, m_bShift, m_rScale, m_gScale, m_bScale, targetBg);
     }
     return baseImg;
 }
 
 void ColorCalibrationDialog::updatePreview() {
-    if (!m_previewChk || !m_previewChk->isChecked() || !m_previewChk->isEnabled()) {
-        clearPreview();
+    if (!isVisible() || !m_previewChk || !m_previewChk->isChecked() || !m_previewChk->isEnabled()) {
+        if (m_previewTimer) m_previewTimer->stop();
+        if (QMdiSubWindow* targetSub = getTargetWindow()) {
+            if (auto win = qobject_cast<WorkspaceImageWindow*>(targetSub->widget())) {
+                win->restoreOriginalImage();
+            }
+        }
         return;
     }
 
@@ -1449,7 +1485,7 @@ void ColorCalibrationDialog::updatePreview() {
     auto src = std::get<RGBImagePtr>(current);
     if (!src) return;
 
-    double targetBg = m_preserveBgChk->isChecked() ? m_gShift : 0.0;
+    double targetBg = m_preserveBgChk->isChecked() ? ((m_rShift + m_gShift + m_bShift) / 3.0) : 0.0;
 
     auto previewRgb = ColorCalibrationAlgorithm::applyCalibration(src, m_rShift, m_gShift, m_bShift, m_rScale, m_gScale, m_bScale, targetBg);
 
@@ -1526,8 +1562,11 @@ std::map<std::string, std::string> ColorCalibrationDialog::getConfig() const {
 
 void ColorCalibrationDialog::onApplyClicked() {
     if (m_applyBtn && !m_applyBtn->isEnabled()) return;
+    auto cfg = getConfig();
     clearPreview();
-    emit algorithmExecuted(algorithmName(), getConfig());
+    invalidateCalculatedSolutions();
+    updateApplyButtonState();
+    emit algorithmExecuted(algorithmName(), cfg);
 }
 
 bool ColorCalibrationDialog::runAutomatedCalibration(const QString& mode) {
@@ -1601,6 +1640,12 @@ void ColorCalibrationDialog::closeEvent(QCloseEvent* event) {
     cancelRunningCalculation();
     clearPreview();
     AlgorithmDialog::closeEvent(event);
+}
+
+void ColorCalibrationDialog::hideEvent(QHideEvent* event) {
+    cancelRunningCalculation();
+    clearPreview();
+    AlgorithmDialog::hideEvent(event);
 }
 
 QJsonObject ColorCalibrationDialog::serializeState() const {

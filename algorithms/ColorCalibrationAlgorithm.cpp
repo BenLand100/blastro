@@ -907,7 +907,7 @@ void ColorCalibrationAlgorithm::computeBackgroundOffsets(RGBImagePtr src,
         v.reserve(n / step + 1);
         for (size_t i = 0; i < n; i += step) {
             float val = ch[i];
-            if (!std::isnan(val)) {
+            if (std::isfinite(val)) {
                 v.push_back(val);
             }
         }
@@ -1006,8 +1006,10 @@ bool ColorCalibrationAlgorithm::computeAutomaticCalibration(RGBImagePtr src,
     float rSh = static_cast<float>(rShift);
     float gSh = static_cast<float>(gShift);
     float bSh = static_cast<float>(bShift);
-    double sumR = 0, sumG = 0, sumB = 0;
-    int count = 0;
+    std::vector<float> rgRatios;
+    std::vector<float> bgRatios;
+    rgRatios.reserve(stars.size());
+    bgRatios.reserve(stars.size());
     for (const auto& st : stars) {
         double sR = 0, sG = 0, sB = 0;
         bool oob = false, sat = false;
@@ -1015,14 +1017,37 @@ bool ColorCalibrationAlgorithm::computeAutomaticCalibration(RGBImagePtr src,
             continue;
         }
         if (sR > 1e-4 && sG > 1e-4 && sB > 1e-4) {
-            sumR += sR / sG;
-            sumG += 1.0;
-            sumB += sB / sG;
-            ++count;
+            double rg = sR / sG;
+            double bg = sB / sG;
+            if (std::isfinite(rg) && std::isfinite(bg) && rg > 1e-3 && rg < 1e3 && bg > 1e-3 && bg < 1e3) {
+                rgRatios.push_back(static_cast<float>(rg));
+                bgRatios.push_back(static_cast<float>(bg));
+            }
         }
     }
-    if (count < 3) return false;
-    double mRG = sumR / sumG, mBG = sumB / sumG;
+    if (rgRatios.size() < 3) return false;
+
+    auto sigmaClippedMedian = [](std::vector<float>& vals) -> double {
+        float med = MathUtils::computeMedian(vals);
+        for (int iter = 0; iter < 3; ++iter) {
+            std::vector<float> devs(vals.size());
+            for (size_t i = 0; i < vals.size(); ++i) devs[i] = std::abs(vals[i] - med);
+            float sigma = 1.4826f * MathUtils::computeMedian(devs);
+            if (sigma < 1e-5f) break;
+            std::vector<float> kept;
+            kept.reserve(vals.size());
+            for (float v : vals) {
+                if (std::abs(v - med) <= 2.5f * sigma) kept.push_back(v);
+            }
+            if (kept.size() < 3 || kept.size() == vals.size()) break;
+            vals = std::move(kept);
+            med = MathUtils::computeMedian(vals);
+        }
+        return static_cast<double>(med);
+    };
+
+    double mRG = sigmaClippedMedian(rgRatios);
+    double mBG = sigmaClippedMedian(bgRatios);
     gScale = 1.0;
     rScale = (mRG > 1e-6) ? (1.0 / mRG) : 1.0;
     bScale = (mBG > 1e-6) ? (1.0 / mBG) : 1.0;

@@ -509,6 +509,11 @@ void StretchingDialog::closeEvent(QCloseEvent* event) {
     QWidget::closeEvent(event);
 }
 
+void StretchingDialog::hideEvent(QHideEvent* event) {
+    clearPreview();
+    QWidget::hideEvent(event);
+}
+
 
 void StretchingDialog::onTabChanged(int index) {
     if (index == 0) m_mode = StretchMode::HT;
@@ -1752,7 +1757,7 @@ void blastro::StretchingDialog::onCurveChanged(int channel, const std::vector<QP
 }
 
 bool blastro::StretchingDialog::hasActivePreview() const {
-    return m_previewChk && m_previewChk->isChecked();
+    return isVisible() && m_previewChk && m_previewChk->isChecked();
 }
 
 void blastro::StretchingDialog::clearPreview() {

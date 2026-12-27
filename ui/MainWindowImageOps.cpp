@@ -517,6 +517,9 @@ void MainWindow::onUndo() {
     if (!activeSub) return;
     if (auto* wsWindow = qobject_cast<WorkspaceImageWindow*>(activeSub->widget())) {
         if (wsWindow->canUndo()) {
+            for (auto* dlg : findChildren<AlgorithmDialog*>()) {
+                if (dlg->hasActivePreview()) dlg->clearPreview();
+            }
             wsWindow->undo();
             QString activeName = wsWindow->name();
             m_workspace.registerElement(activeName.toStdString(), wsWindow->element());
@@ -533,6 +536,9 @@ void MainWindow::onRedo() {
     if (!activeSub) return;
     if (auto* wsWindow = qobject_cast<WorkspaceImageWindow*>(activeSub->widget())) {
         if (wsWindow->canRedo()) {
+            for (auto* dlg : findChildren<AlgorithmDialog*>()) {
+                if (dlg->hasActivePreview()) dlg->clearPreview();
+            }
             wsWindow->redo();
             QString activeName = wsWindow->name();
             m_workspace.registerElement(activeName.toStdString(), wsWindow->element());

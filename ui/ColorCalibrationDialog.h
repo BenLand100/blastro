@@ -65,6 +65,7 @@ signals:
 
 protected:
     void closeEvent(QCloseEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
 
 private slots:
     void onApplyClicked();
@@ -86,6 +87,7 @@ private:
     void updateWcsStatus();
     void updateApplyButtonState();
     void updateCalculateButtonStates();
+    void invalidateCalculatedSolutions();
     void setCalculationBusy(bool busy, int modeIdx = -1);
     void cancelRunningCalculation();
     void joinCalcThread();
