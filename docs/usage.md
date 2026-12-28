@@ -289,3 +289,21 @@ In addition to the legacy `ppw` + `post_steps` workflow schema, `--run-workflow`
 - **FITS & Project Persistence**: Saving an image to FITS writes concise human-readable `HISTORY BLastro: ...` cards to the Primary HDU (preserving upstream `HISTORY` cards) and embeds the lossless JSON history in a standard `BLASTRO_HISTORY` extension HDU. Reopening that FITS file—or reopening a saved BLastro project—restores its operation history in the History Explorer.
 - **Turn History into a Workflow**: Check the desired operations in **Operation History** and click **Create Workflow...** to open **Automation -> Workflow Builder & Runner** (or **Export JSON...** to save a `.blworkflow.json` file). From the Workflow Builder, you can reorder steps, edit parameters, save/load `.blworkflow.json` files (compatible with `--run-workflow`), and run the pipeline on a **Single Image**, **Multiple Images**, a workspace **Image Batch**, or **Files on Disk**.
 
+---
+
+## 14. Workspace Image Tiles & Customizable Dockable Toolbars
+
+### 2D Minimized Image Preview Tiles
+- Minimizing any image or batch window collapses it into a draggable **preview tile** on the 2D workspace canvas (sitting above open image windows and below informational/algorithm dialogs). Minimized algorithm and tool windows continue docking neatly along the bottom edge.
+- **Smart Non-Black Previews**: Tiles display the image's last active stretch/display mode, or automatically render a non-mutating **Autostretch** preview if the image was never shown yet so linear astronomical data is always clearly visible.
+- **Border Snapping & Alignment Guides**: Drag tiles anywhere on the workspace; nearby tile borders and edges/centers snap automatically with cyan alignment guides (hold `Alt` while dragging to bypass snapping, or toggle via **Window -> Image Tiles -> Snap Borders & Align**).
+- **Organizing & Bulk Actions**: Use **Window -> Image Tiles** or right-click any tile / empty workspace canvas to **Minimize All Images**, **Restore All Images**, or **Arrange Tiles** by **Hierarchy (Lineage)**, **Name**, **Type**, **Creation Order**, or **Snap All to Grid**. Double-click any tile to restore its window to its saved geometry. Tile positions are saved with projects (`project.json`).
+
+### Customizable Dockable Toolbars
+- BLastro starts with three dockable toolbars (**File & Image**, **Preprocessing**, and **Postprocessing**) that can be docked under the menu bar, along the left/right sides, at the bottom, or floated freely—always remaining above the MDI workspace.
+- **Presets & Right-Click Quick Menu**: Left-clicking a default algorithm button opens the dialog preserving your current settings; left-clicking a preset-pinned button opens the dialog with that preset applied. **Right-clicking** any algorithm toolbar button lets you **Open & Reset to Default**, launch any saved Project/Global preset for that tool, or **Edit Button...**.
+- **Pinning & Customizing**:
+  - From any dialog's `PresetBar` (`▾`), choose **Pin to Toolbar ->** to add the active preset directly to any toolbar (or a new toolbar).
+  - Open **Window -> Toolbars -> Customize Toolbars...** (or right-click any toolbar) to create/delete/reorder toolbars, toggle icon-only vs. text-under/beside-icon labels, bind buttons to any action/algorithm/preset/plugin, and customize each button's icon or **badge text and color**. Toolbar layouts are persisted in `~/.config/BLastro/toolbars.json`.
+
+

@@ -73,6 +73,17 @@ std::string OperationRecord::buildDefaultLabel(const std::string& kind,
             std::string mode = params.count("mode") ? params.at("mode") : "auto";
             return "Color Calibration (" + mode + ")";
         }
+        if (name == "RcAstro" || name == "CliPlugin") {
+            auto itName = params.find("product_name");
+            if (itName != params.end() && !itName->second.empty()) {
+                return itName->second;
+            }
+            auto itProd = params.find("product");
+            if (itProd != params.end() && !itProd->second.empty()) {
+                return itProd->second;
+            }
+            return name;
+        }
         if (name == "Platesolve") return "Platesolve";
         if (name == "PixelMath") return "Pixel Math";
         if (name == "Debayer") return "Debayer";

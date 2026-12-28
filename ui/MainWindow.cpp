@@ -59,6 +59,8 @@
 #include "ui/WorkflowDialog.h"
 #include "ui/RcAstroDialog.h"
 #include "ui/PresetBar.h"
+#include "ui/ToolbarManager.h"
+#include "ui/ToolbarIconHelper.h"
 #include "core/PresetRegistry.h"
 #include <QBoxLayout>
 #include "ui/PreferencesWindow.h"
@@ -93,6 +95,7 @@ MainWindow::MainWindow(QWidget* parent)
       m_imageCounter(1) {
       
     setCentralWidget(m_workspaceArea);
+    m_workspaceArea->setWorkspaceRegistry(&m_workspace);
     setWindowTitle("BLastro - Astronomical Image Processing");
     resize(1024, 768);
 
@@ -398,6 +401,7 @@ MainWindow::MainWindow(QWidget* parent)
             },
             nullptr, m_ppwDlg);
         ppwBar->captureDefaultSnapshot();
+        m_ppwPresetBar = ppwBar;
         m_ppwDlg->attachPresetBar(ppwBar);
     }
 
@@ -453,6 +457,8 @@ MainWindow::MainWindow(QWidget* parent)
     m_channelOpsSub->setAttribute(Qt::WA_DeleteOnClose, false);
     m_rangeMaskSub->setAttribute(Qt::WA_DeleteOnClose, false);
     m_frameAlignSub->setAttribute(Qt::WA_DeleteOnClose, false);
+
+    setupToolbars();
 }
 
 void MainWindow::createMenus() {
@@ -550,10 +556,16 @@ void MainWindow::createMenus() {
     connect(m_redoAct, &QAction::triggered, this, &MainWindow::onRedo);
     m_imageMenu->addAction(m_redoAct);
 
-    QAction* historyAct = new QAction("&History", this);
-    historyAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_H));
-    connect(historyAct, &QAction::triggered, this, &MainWindow::onOpenHistory);
-    m_imageMenu->addAction(historyAct);
+    m_historyAct = new QAction("&History", this);
+    m_historyAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_H));
+    connect(m_historyAct, &QAction::triggered, this, &MainWindow::onOpenHistory);
+    m_imageMenu->addAction(m_historyAct);
+
+    m_minimizeAllTilesAct = new QAction("Minimize All Images", this);
+    connect(m_minimizeAllTilesAct, &QAction::triggered, m_workspaceArea, &WorkspaceArea::minimizeAllImages);
+
+    m_restoreAllTilesAct = new QAction("Restore All Images", this);
+    connect(m_restoreAllTilesAct, &QAction::triggered, m_workspaceArea, &WorkspaceArea::restoreAllImages);
 
     m_cloneAct = new QAction("&Clone", this);
     connect(m_cloneAct, &QAction::triggered, this, &MainWindow::onCloneImage);
@@ -963,6 +975,9 @@ void MainWindow::closeEvent(QCloseEvent* event) {
     }
 
     // Save session (dialog settings + tool window positions, no image data)
+    if (m_toolbarManager) {
+        m_toolbarManager->save();
+    }
     ProjectUISerializer::saveSession(defaultSessionPath(),
                                    m_workspaceArea,
                                    buildDialogSet(),
@@ -1138,6 +1153,40 @@ void MainWindow::updateWindowMenu() {
     QAction* tileAct = new QAction("Tile", this);
     connect(tileAct, &QAction::triggered, m_workspaceArea, &QMdiArea::tileSubWindows);
     m_windowMenu->addAction(tileAct);
+
+    // 3b. Image Tiles submenu
+    QMenu* tilesMenu = m_windowMenu->addMenu("Image Tiles");
+    tilesMenu->addAction(m_minimizeAllTilesAct);
+    tilesMenu->addAction(m_restoreAllTilesAct);
+    tilesMenu->addSeparator();
+    QMenu* arrangeTilesMenu = tilesMenu->addMenu("Arrange Tiles");
+    connect(arrangeTilesMenu->addAction("By Hierarchy (Lineage)"), &QAction::triggered, m_workspaceArea, [this]() {
+        m_workspaceArea->arrangeMinimizedTiles(TileArrangeMode::ByHierarchy);
+    });
+    connect(arrangeTilesMenu->addAction("By Name"), &QAction::triggered, m_workspaceArea, [this]() {
+        m_workspaceArea->arrangeMinimizedTiles(TileArrangeMode::ByName);
+    });
+    connect(arrangeTilesMenu->addAction("By Type"), &QAction::triggered, m_workspaceArea, [this]() {
+        m_workspaceArea->arrangeMinimizedTiles(TileArrangeMode::ByType);
+    });
+    connect(arrangeTilesMenu->addAction("By Creation Order"), &QAction::triggered, m_workspaceArea, [this]() {
+        m_workspaceArea->arrangeMinimizedTiles(TileArrangeMode::ByOrder);
+    });
+    arrangeTilesMenu->addSeparator();
+    connect(arrangeTilesMenu->addAction("Snap All to Grid"), &QAction::triggered, m_workspaceArea, [this]() {
+        m_workspaceArea->arrangeMinimizedTiles(TileArrangeMode::SnapToGrid);
+    });
+    tilesMenu->addSeparator();
+    QAction* snapTilesAct = tilesMenu->addAction("Snap Borders && Align");
+    snapTilesAct->setCheckable(true);
+    snapTilesAct->setChecked(m_workspaceArea->snapTilesEnabled());
+    connect(snapTilesAct, &QAction::toggled, m_workspaceArea, &WorkspaceArea::setSnapTilesEnabled);
+
+    // 3c. Toolbars submenu
+    if (m_toolbarManager) {
+        QMenu* toolbarsMenu = m_windowMenu->addMenu("Toolbars");
+        m_toolbarManager->populateToolbarsMenu(toolbarsMenu);
+    }
 
     // Categorize tool/dialog subwindows and workspace image/batch elements
     QList<QMdiSubWindow*> processes;
@@ -1364,6 +1413,207 @@ void MainWindow::runInteractiveWorkflow(const QJsonObject& workflowSpec) {
     });
 
     m_workflowRunner->startFromJson(workflowSpec);
+}
+
+void MainWindow::setupToolbars() {
+    m_toolbarManager = new ToolbarManager(this, this);
+    m_toolbarManager->setCallbacks(
+        [this](const QString& actionId) -> QAction* {
+            return lookupToolbarAction(actionId);
+        },
+        [this](const QString& kind, const QString& targetId, const QString& presetName,
+               const QString& presetScope, bool resetToDefault) -> bool {
+            return openToolWithPreset(kind, targetId, presetName, presetScope, resetToDefault);
+        },
+        [this]() -> QList<ToolbarCatalogEntry> {
+            return buildToolbarCatalog();
+        });
+
+    PresetBar::setToolbarPinHandler(
+        [this]() {
+            return m_toolbarManager ? m_toolbarManager->toolbarIdAndNames()
+                                    : QList<QPair<QString, QString>>{};
+        },
+        [this](const QString& targetType, const QString& targetId,
+               const QString& presetName, const QString& toolbarId) {
+            if (m_toolbarManager) {
+                m_toolbarManager->pinPresetToToolbar(targetType, targetId, presetName, toolbarId);
+            }
+        });
+
+    m_toolbarManager->load();
+}
+
+QAction* MainWindow::lookupToolbarAction(const QString& actionId) const {
+    if (actionId == "file.open_image")          return m_openAct;
+    if (actionId == "file.open_batch")          return m_openBatchAct;
+    if (actionId == "file.save_image")          return m_saveAct;
+    if (actionId == "file.export_image")        return m_exportAct;
+    if (actionId == "file.open_project")        return m_openProjectAct;
+    if (actionId == "file.save_project")        return m_saveProjectAct;
+    if (actionId == "file.save_project_as")     return m_saveProjectAsAct;
+    if (actionId == "image.undo")               return m_undoAct;
+    if (actionId == "image.redo")               return m_redoAct;
+    if (actionId == "image.history")            return m_historyAct;
+    if (actionId == "image.clone")              return m_cloneAct;
+    if (actionId == "image.crop")               return m_cropAct;
+    if (actionId == "image.flip_vertical")      return m_flipVertAct;
+    if (actionId == "image.mirror_horizontal")  return m_mirrorHorizAct;
+    if (actionId == "image.rotate_90_cw")       return m_rotate90CWAct;
+    if (actionId == "image.rotate_90_ccw")      return m_rotate90CCWAct;
+    if (actionId == "image.rotate_180")         return m_rotate180Act;
+    if (actionId == "image.show_mask")          return m_showMaskAct;
+    if (actionId == "image.invert_mask")        return m_invertMaskAct;
+    if (actionId == "image.enable_mask")        return m_enableMaskAct;
+    if (actionId == "image.select_mask")        return m_selectMaskAct;
+    if (actionId == "image.remove_mask")        return m_removeMaskAct;
+    if (actionId == "workspace.minimize_all")   return m_minimizeAllTilesAct;
+    if (actionId == "workspace.restore_all")    return m_restoreAllTilesAct;
+    return nullptr;
+}
+
+QList<ToolbarCatalogEntry> MainWindow::buildToolbarCatalog() const {
+    QList<ToolbarCatalogEntry> list;
+    auto add = [&](const QString& kind, const QString& id, const QString& label, const QString& cat) {
+        list.append({kind, id, label, cat, ToolbarIconHelper::defaultIconIdForTarget(id)});
+    };
+
+    // File & Image actions
+    add("action", "file.open_image",      "Open Image",          "File & Image");
+    add("action", "file.open_batch",      "Open Batch",          "File & Image");
+    add("action", "file.save_image",      "Save Active Image",   "File & Image");
+    add("action", "file.export_image",    "Export Active Image", "File & Image");
+    add("action", "file.open_project",    "Open Project",        "File & Image");
+    add("action", "file.save_project",    "Save Project",        "File & Image");
+    add("action", "image.undo",           "Undo",                "File & Image");
+    add("action", "image.redo",           "Redo",                "File & Image");
+    add("action", "image.history",        "Operation History",   "File & Image");
+    add("action", "image.clone",          "Clone Image",         "File & Image");
+    add("action", "image.crop",           "Crop",                "File & Image");
+    add("action", "image.show_mask",      "Toggle Show Mask",    "File & Image");
+    add("action", "image.invert_mask",    "Toggle Invert Mask",  "File & Image");
+    add("action", "image.enable_mask",    "Toggle Enable Mask",  "File & Image");
+    add("action", "image.select_mask",    "Select Mask",         "File & Image");
+
+    // Workspace / Tile actions
+    add("action", "workspace.minimize_all", "Minimize All Images", "Workspace");
+    add("action", "workspace.restore_all",  "Restore All Images",  "Workspace");
+
+    // Preprocessing
+    add("ppw",       "PPW",         "Preprocessing Wizard", "Preprocessing");
+    add("algorithm", "Calibration", "Calibration",          "Preprocessing");
+    add("algorithm", "Debayer",     "Debayering",           "Preprocessing");
+    add("algorithm", "StarFinding", "Star Finding",         "Preprocessing");
+    add("algorithm", "Register",    "Star Registration",    "Preprocessing");
+    add("algorithm", "Align",       "Alignment",            "Preprocessing");
+    add("algorithm", "Stacking",    "Stacking",             "Preprocessing");
+
+    // Postprocessing
+    add("algorithm", "BackgroundExtraction", "Background Extraction",     "Postprocessing");
+    add("algorithm", "Platesolve",           "Platesolving",              "Postprocessing");
+    add("algorithm", "ColorCalibration",     "Color Calibration",         "Postprocessing");
+    add("algorithm", "SCNR",                 "Chromatic Noise Reduction", "Postprocessing");
+    add("algorithm", "ChannelOperations",    "Channel Split & Combine",   "Postprocessing");
+    add("algorithm", "FrameAlignment",       "Frame Alignment",           "Postprocessing");
+    add("algorithm", "RangeMask",            "Range Mask",                "Postprocessing");
+    add("algorithm", "Stretching",           "Stretching",                "Postprocessing");
+    add("algorithm", "PixelMath",            "Pixel Math",                "Postprocessing");
+
+    // Automation
+    add("algorithm", "Workflow", "Workflow Builder & Runner", "Automation");
+
+    // Loaded PCL modules
+    for (QAction* act : m_pclActions) {
+        if (!act) continue;
+        QString pid = act->text().remove('&');
+        add("pcl", pid, pid, "Plugins (PCL)");
+    }
+
+    // Discovered CLI plugins
+    for (const auto& kv : m_cliPluginDocs) {
+        for (const auto& prod : kv.second.products) {
+            QString key = QString::fromStdString(kv.first + "|" + prod.key);
+            std::string nm = !prod.displayName.empty() ? prod.displayName
+                           : (!prod.name.empty() ? prod.name : prod.key);
+            QString label = QString::fromStdString(nm);
+            add("cli_plugin", key, label, "Plugins (CLI)");
+        }
+    }
+
+    return list;
+}
+
+bool MainWindow::openToolWithPreset(const QString& kind,
+                                    const QString& targetId,
+                                    const QString& presetName,
+                                    const QString& presetScope,
+                                    bool resetToDefault) {
+    auto applyPresetIfRequested = [&](PresetBar* bar) {
+        if (!bar) return;
+        if (!presetName.isEmpty()) {
+            std::optional<PresetScope> scopeOpt;
+            if (presetScope == "project") scopeOpt = PresetScope::Project;
+            else if (presetScope == "global") scopeOpt = PresetScope::Global;
+            if (!bar->applyPresetByName(presetName.toStdString(), scopeOpt)) {
+                showStatusMessage(QString("Preset '%1' not found for %2").arg(presetName, targetId), 4000);
+            }
+        } else if (resetToDefault) {
+            bar->resetToDefaults();
+        }
+    };
+
+    if (kind == "ppw" || targetId == "PPW") {
+        onOpenPpw();
+        applyPresetIfRequested(m_ppwPresetBar);
+        return true;
+    }
+
+    if (kind == "pcl") {
+        openPCLInterface(targetId);
+        if (auto it = m_openPCLInterfaces.find(targetId); it != m_openPCLInterfaces.end() && it->second) {
+            if (auto* bar = it->second->findChild<PresetBar*>()) {
+                applyPresetIfRequested(bar);
+            }
+        }
+        return true;
+    }
+
+    if (kind == "cli_plugin") {
+        int sep = targetId.indexOf('|');
+        if (sep > 0) {
+            openRcAstroTool(targetId.left(sep).toStdString(), targetId.mid(sep + 1).toStdString());
+            return true;
+        }
+        return false;
+    }
+
+    if (targetId == "Workflow") {
+        onOpenWorkflow();
+        return true;
+    }
+
+    AlgorithmDialog* dlg = nullptr;
+    if (targetId == "Calibration")               { onOpenCalibration();          dlg = m_calibrationDlg; }
+    else if (targetId == "Debayer")              { onOpenDebayer();              dlg = m_debayerDlg; }
+    else if (targetId == "StarFinding")          { onOpenStarFinding();          dlg = m_starFindingDlg; }
+    else if (targetId == "Register")             { onOpenRegister();             dlg = m_registerDlg; }
+    else if (targetId == "Align")                { onOpenAlign();                dlg = m_alignDlg; }
+    else if (targetId == "Stacking")             { onOpenStacking();             dlg = m_stackingDlg; }
+    else if (targetId == "BackgroundExtraction") { onOpenBackgroundExtraction(); dlg = m_bgeDlg; }
+    else if (targetId == "Platesolve")           { onOpenPlatesolve();           dlg = m_platesolveDlg; }
+    else if (targetId == "ColorCalibration")     { onOpenColorCalibration();     dlg = m_colorCalibDlg; }
+    else if (targetId == "SCNR")                 { onOpenSCNR();                 dlg = m_scnrDlg; }
+    else if (targetId == "ChannelOperations")    { onOpenChannelOperations();    dlg = m_channelOpsDlg; }
+    else if (targetId == "FrameAlignment")       { onOpenFrameAlignment();       dlg = m_frameAlignDlg; }
+    else if (targetId == "RangeMask")            { onOpenRangeMask();            dlg = m_rangeMaskDlg; }
+    else if (targetId == "Stretching")           { onOpenGhs();                  dlg = m_stretchingDlg; }
+    else if (targetId == "PixelMath")            { onOpenPixelMath();            dlg = m_pixelMathDlg; }
+
+    if (dlg) {
+        applyPresetIfRequested(dlg->presetBar());
+        return true;
+    }
+    return false;
 }
 
 } // namespace blastro

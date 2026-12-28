@@ -54,7 +54,9 @@ RcAstroDialog::RcAstroDialog(const RcAstroProductSchema& schema,
       m_schema(schema),
       m_algorithmOverride(algorithmOverride) {
     setWindowTitle(QString::fromStdString(m_schema.displayName));
-    m_outputPattern = QString("{input}_%1").arg(QString::fromStdString(m_schema.key));
+    QString safeKey = QString::fromStdString(m_schema.key);
+    safeKey.replace('-', '_');
+    m_outputPattern = QString("{input}_%1").arg(safeKey);
 
     std::string binPath = m_schema.binaryPath.empty() ? RcAstroClient::resolveBinaryPath() : m_schema.binaryPath;
     QString iconPath = RcAstroClient::resolveProductIconPath(binPath, m_schema.key);
@@ -631,6 +633,9 @@ std::map<std::string, std::string> RcAstroDialog::getConfig() const {
     std::map<std::string, std::string> cfg;
     if (m_algorithmOverride.empty()) {
         cfg["product"] = m_schema.key;
+        if (!m_schema.displayName.empty()) {
+            cfg["product_name"] = m_schema.displayName;
+        }
         if (!m_schema.binaryPath.empty()) {
             cfg["plugin_binary"] = m_schema.binaryPath;
         }

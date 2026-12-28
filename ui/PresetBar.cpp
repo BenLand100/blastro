@@ -46,6 +46,27 @@
 
 namespace blastro {
 
+namespace {
+PresetBar::ListToolbarsFn g_listToolbarsFn;
+PresetBar::PinToToolbarFn g_pinToToolbarFn;
+}
+
+void PresetBar::setToolbarPinHandler(ListToolbarsFn listFn, PinToToolbarFn pinFn) {
+    g_listToolbarsFn = std::move(listFn);
+    g_pinToToolbarFn = std::move(pinFn);
+}
+
+bool PresetBar::applyPresetByName(const std::string& name, std::optional<PresetScope> scope) {
+    auto entry = PresetRegistry::instance().findPreset(m_targetType, m_targetId, name, scope);
+    if (!entry) return false;
+    applyPreset(entry->name, entry->scope);
+    return true;
+}
+
+void PresetBar::resetToDefaults() {
+    onResetDefaultsClicked();
+}
+
 PresetBar::PresetBar(const std::string& targetType,
                      const std::string& targetId,
                      CaptureFn captureFn,
@@ -227,6 +248,32 @@ void PresetBar::rebuildMenu() {
     copyScopeAct->setEnabled(m_hasSelection);
 
     m_menu->addSeparator();
+
+    if (g_listToolbarsFn && g_pinToToolbarFn) {
+        QMenu* pinMenu = m_menu->addMenu("Pin to Toolbar");
+        pinMenu->setStyleSheet(m_menu->styleSheet());
+        const QString presetToPin = m_hasSelection ? QString::fromStdString(m_selectedName) : QString();
+        const QString tType = QString::fromStdString(m_targetType);
+        const QString tId   = QString::fromStdString(m_targetId);
+
+        auto toolbars = g_listToolbarsFn();
+        for (const auto& tb : toolbars) {
+            QAction* tbAct = pinMenu->addAction(tb.second);
+            QString tbId = tb.first;
+            connect(tbAct, &QAction::triggered, this, [tType, tId, presetToPin, tbId]() {
+                if (g_pinToToolbarFn) {
+                    g_pinToToolbarFn(tType, tId, presetToPin, tbId);
+                }
+            });
+        }
+        if (!toolbars.isEmpty()) pinMenu->addSeparator();
+        QAction* newTbAct = pinMenu->addAction("New Toolbar...");
+        connect(newTbAct, &QAction::triggered, this, [tType, tId, presetToPin]() {
+            if (g_pinToToolbarFn) {
+                g_pinToToolbarFn(tType, tId, presetToPin, QString());
+            }
+        });
+    }
 
     m_menu->addAction("Reset to Defaults", this, &PresetBar::onResetDefaultsClicked);
     m_menu->addAction("Copy as Workflow Step JSON", this, &PresetBar::onCopyWorkflowStepJson);

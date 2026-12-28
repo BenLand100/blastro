@@ -156,7 +156,7 @@ void MainWindow::executeAlgorithmSlot(const std::string& name, const std::map<st
     m_progressBar->setRange(0, 100);
     m_progressBar->setValue(0);
     m_progressBar->show();
-    showStatusMessage(QString("Running %1...").arg(QString::fromStdString(name)));
+    showStatusMessage(QString("Running %1...").arg(QString::fromStdString(opRec.label)));
 
     // Create background thread and worker
     QThread* thread = new QThread(this);

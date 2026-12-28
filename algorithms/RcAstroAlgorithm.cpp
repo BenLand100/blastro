@@ -262,14 +262,8 @@ void RcAstroAlgorithm::execute(WorkspaceRegistry& workspace,
         ImageVariant extraImg = fitsIo.readImage(extraPath);
         external_cli::mergeResultMetadata(extraImg, origMeta, inputRowOrder);
 
-        QString baseName = extraInfo.completeBaseName();
-        QString suffix = "extra";
-        if (baseName.startsWith("output_") && baseName.size() > 7) {
-            suffix = baseName.mid(7);
-        } else if (!baseName.isEmpty() && baseName != "output") {
-            suffix = baseName;
-        }
-        std::string extraWsName = external_cli::uniqueWorkspaceName(workspace, outputName + "_" + suffix.toStdString());
+        std::string suffix = extractCompanionSuffix(extraPath);
+        std::string extraWsName = external_cli::uniqueWorkspaceName(workspace, outputName + "_" + suffix);
         if (std::holds_alternative<GrayscaleImagePtr>(extraImg)) {
             workspace.registerElement(extraWsName, std::get<GrayscaleImagePtr>(extraImg));
         } else {
@@ -278,6 +272,27 @@ void RcAstroAlgorithm::execute(WorkspaceRegistry& workspace,
         Logger::info("RC-Astro",
                      QString("Registered companion output image '%1'").arg(QString::fromStdString(extraWsName)));
     }
+}
+
+std::string RcAstroAlgorithm::extractCompanionSuffix(const std::string& filePath) {
+    QString baseName = QFileInfo(QString::fromStdString(filePath)).completeBaseName();
+    QString suffix;
+    if ((baseName.startsWith("output_") || baseName.startsWith("output-")) && baseName.size() > 7) {
+        suffix = baseName.mid(7);
+    } else if (baseName.startsWith("output") && baseName.size() > 6) {
+        suffix = baseName.mid(6);
+    } else if (!baseName.isEmpty() && baseName != "output") {
+        suffix = baseName;
+    }
+
+    suffix.replace('-', '_');
+    while (suffix.startsWith('_')) {
+        suffix.remove(0, 1);
+    }
+    if (suffix.isEmpty()) {
+        return "extra";
+    }
+    return suffix.toStdString();
 }
 
 } // namespace blastro

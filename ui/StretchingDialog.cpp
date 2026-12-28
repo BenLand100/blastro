@@ -140,10 +140,10 @@ StretchingDialog::StretchingDialog(WorkspaceRegistry& workspace, QWidget* parent
     m_bSlider->setRange(0, 1000);
     m_bSlider->setValue(0);
     m_bSpin = new QDoubleSpinBox(this);
-    m_bSpin->setFixedWidth(80);
+    m_bSpin->setFixedWidth(88);
     m_bSpin->setRange(0.0, 1.0);
-    m_bSpin->setSingleStep(0.001);
-    m_bSpin->setDecimals(4);
+    m_bSpin->setSingleStep(0.0001);
+    m_bSpin->setDecimals(5);
     m_bSpin->setValue(0.0);
     bLayout->addWidget(m_bSlider, 1);
     bLayout->addWidget(m_bSpin);
@@ -188,7 +188,7 @@ StretchingDialog::StretchingDialog(WorkspaceRegistry& workspace, QWidget* parent
 
     auto onBpChanged = [this, getActiveWP, updateActiveBP, syncHtSliders](double val) {
         double wp = getActiveWP();
-        double clamped = std::clamp(val, 0.0, wp - 0.001);
+        double clamped = std::clamp(val, 0.0, wp - 1e-5);
         updateActiveBP(clamped);
         syncHtSliders();
         onParameterChanged();
@@ -206,10 +206,10 @@ StretchingDialog::StretchingDialog(WorkspaceRegistry& workspace, QWidget* parent
     m_mSlider->setRange(0, 1000);
     m_mSlider->setValue(500);
     m_mSpin = new QDoubleSpinBox(this);
-    m_mSpin->setFixedWidth(80);
+    m_mSpin->setFixedWidth(88);
     m_mSpin->setRange(0.0, 1.0);
-    m_mSpin->setSingleStep(0.01);
-    m_mSpin->setDecimals(4);
+    m_mSpin->setSingleStep(0.0001);
+    m_mSpin->setDecimals(5);
     m_mSpin->setValue(0.5);
     mLayout->addWidget(m_mSlider, 1);
     mLayout->addWidget(m_mSpin);
@@ -218,12 +218,12 @@ StretchingDialog::StretchingDialog(WorkspaceRegistry& workspace, QWidget* parent
     auto onMpChanged = [this, getActiveBP, getActiveWP, updateActiveRelMP, syncHtSliders](double val) {
         double bp = getActiveBP();
         double wp = getActiveWP();
-        double clamped = std::clamp(val, bp + 0.0001, wp - 0.0001);
+        double clamped = std::clamp(val, bp + 1e-6, wp - 1e-6);
         double rel_mp = 0.5;
         if (wp > bp) {
             rel_mp = (clamped - bp) / (wp - bp);
         }
-        updateActiveRelMP(std::clamp(rel_mp, 0.0001, 0.9999));
+        updateActiveRelMP(std::clamp(rel_mp, 1e-6, 1.0 - 1e-6));
         syncHtSliders();
         onParameterChanged();
     };
@@ -240,10 +240,10 @@ StretchingDialog::StretchingDialog(WorkspaceRegistry& workspace, QWidget* parent
     m_wSlider->setRange(0, 1000);
     m_wSlider->setValue(1000);
     m_wSpin = new QDoubleSpinBox(this);
-    m_wSpin->setFixedWidth(80);
+    m_wSpin->setFixedWidth(88);
     m_wSpin->setRange(0.0, 1.0);
-    m_wSpin->setSingleStep(0.001);
-    m_wSpin->setDecimals(4);
+    m_wSpin->setSingleStep(0.0001);
+    m_wSpin->setDecimals(5);
     m_wSpin->setValue(1.0);
     wLayout->addWidget(m_wSlider, 1);
     wLayout->addWidget(m_wSpin);
@@ -251,7 +251,7 @@ StretchingDialog::StretchingDialog(WorkspaceRegistry& workspace, QWidget* parent
 
     auto onWpChanged = [this, getActiveBP, updateActiveWP, syncHtSliders](double val) {
         double bp = getActiveBP();
-        double clamped = std::clamp(val, bp + 0.001, 1.0);
+        double clamped = std::clamp(val, bp + 1e-5, 1.0);
         updateActiveWP(clamped);
         syncHtSliders();
         onParameterChanged();

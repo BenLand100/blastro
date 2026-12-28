@@ -82,8 +82,10 @@ public:
     // Display modes and stretching
     DisplayMode displayMode() const { return m_displayMode; }
     bool hasActiveDisplayStretch() const { return m_displayMode != Normal; }
+    bool hasShownDisplayMode() const { return m_hasShownDisplayMode; }
     QString displayModeName() const;
     ImageVariant renderCurrentStretch();
+    QPixmap renderThumbnail(const QSize& maxSize) const;
     void setDisplayMode(DisplayMode mode, bool cycle = false);
     void setAutoStretchLevel(int level);
     void setLocalHistLevel(int level);
@@ -173,6 +175,7 @@ signals:
     void bgeControlPointsVisibilityChanged();
     void bgeControlPointsChanged();
     void cfaPreviewChanged(ImageView::CfaPreviewMode mode, const QString& resolvedPattern);
+    void displayModeChanged();
 
 protected:
     void wheelEvent(QWheelEvent* event) override;
@@ -224,6 +227,7 @@ private:
 
     // Stretching state
     DisplayMode m_displayMode;
+    bool m_hasShownDisplayMode = false;
     ChannelMode m_channelMode = RGB_ALL;
     CfaPreviewMode m_cfaPreviewMode = CfaOff;
     std::string m_cfaPatternOverride; // empty = Auto from BAYERPAT (fallback RGGB)

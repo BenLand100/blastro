@@ -20,6 +20,10 @@ add_library(blastro_ui
     MainWindowImageOps.cpp
     MainWindowProject.cpp
     WorkspaceArea.cpp
+    MinimizedImageTile.cpp
+    ToolbarIconHelper.cpp
+    ToolbarManager.cpp
+    ToolbarEditorDialog.cpp
     ImageView.cpp
     BatchImageWidget.cpp
     HistogramBaseWidget.cpp

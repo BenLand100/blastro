@@ -29,6 +29,10 @@ public:
     void execute(WorkspaceRegistry& workspace,
                  const std::map<std::string, std::string>& config,
                  ProgressCallback progress = nullptr) override;
+
+    /// Extracts a PixelMath-friendly underscore-separated companion suffix
+    /// from a secondary output filename (e.g. "output-stars.fits" -> "stars").
+    static std::string extractCompanionSuffix(const std::string& filePath);
 };
 
 } // namespace blastro

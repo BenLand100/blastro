@@ -22,6 +22,10 @@
 #include "io/FitsIO.h"
 #include "ui/ImageView.h"
 #include "ui/WorkspaceArea.h"
+#include "ui/MinimizedImageTile.h"
+#include "ui/ToolbarIconHelper.h"
+#include "ui/ToolbarManager.h"
+#include <QMainWindow>
 
 #include <QApplication>
 #include <QDir>
@@ -1109,6 +1113,133 @@ int main(int argc, char** argv) {
         checkTierOrder();
         imgSub->showNormal();
         QCoreApplication::processEvents();
+
+        // 7f. Minimized Image Tiles: 4-tier Z-order (Algorithm > Info > Tiles > Open Images),
+        // non-black linear preview fallback, border snapping, and hierarchy/name arrangement
+        auto linearImg = std::make_shared<GrayscaleImage>(64, 64);
+        {
+            float* d = linearImg->buffer()->data();
+            for (int y = 0; y < 64; ++y) {
+                for (int x = 0; x < 64; ++x) {
+                    // Dim linear astro signal (median ~0.004, peak ~0.02)
+                    d[y * 64 + x] = (x > 20 && x < 44 && y > 20 && y < 44) ? 0.02f : 0.004f;
+                }
+            }
+        }
+        QMdiSubWindow* linSub = area.addElementView("M31", WorkspaceElement(linearImg), /*visible=*/true);
+        QMdiSubWindow* derivedSub = area.addElementView("M31_bge", WorkspaceElement(linearImg), /*visible=*/true);
+        linSub->move(40, 50);
+        linSub->resize(500, 400);
+        QCoreApplication::processEvents();
+
+        // Minimizing an image collapses it into a MinimizedImageTile (not Qt bottom bar)
+        linSub->showMinimized();
+        QCoreApplication::processEvents();
+        assert(area.isElementTiled("M31"));
+        assert(!linSub->isVisible());
+        MinimizedImageTile* tileM31 = area.tileForElement("M31");
+        assert(tileM31 != nullptr && tileM31->isVisible());
+
+        // Non-black linear preview fallback check (never shown in stretched mode -> auto-stretched thumbnail)
+        QImage thumbImg = tileM31->thumbnail().toImage();
+        assert(!thumbImg.isNull());
+        int maxThumbVal = 0;
+        for (int y = 0; y < thumbImg.height(); ++y) {
+            for (int x = 0; x < thumbImg.width(); ++x) {
+                maxThumbVal = std::max(maxThumbVal, qRed(thumbImg.pixel(x, y)));
+            }
+        }
+        assert(maxThumbVal > 40 && "Linear never-shown tile thumbnail should be auto-stretched, not black");
+
+        // 4-tier Z-order check: Open Image < MinimizedImageTile < Informational < Algorithm
+        auto widgetZ = [&area](QWidget* target) {
+            const auto& kids = area.viewport()->children();
+            for (int i = 0; i < kids.size(); ++i) {
+                if (kids[i] == target) return i;
+            }
+            return -1;
+        };
+        assert(widgetZ(tileM31) > widgetZ(imgSub));
+        assert(widgetZ(tileM31) > widgetZ(derivedSub));
+        assert(widgetZ(tileM31) < widgetZ(info1));
+        assert(widgetZ(tileM31) < widgetZ(sub));
+
+        // Algorithm dialog still uses standard Qt minimization (not tiled)
+        sub->showMinimized();
+        QCoreApplication::processEvents();
+        assert(sub->isMinimized());
+        sub->showNormal();
+        QCoreApplication::processEvents();
+
+        // Minimize derived image and verify border snapping + arrange modes
+        area.minimizeElementView("M31_bge");
+        QCoreApplication::processEvents();
+        MinimizedImageTile* tileDerived = area.tileForElement("M31_bge");
+        assert(tileDerived != nullptr && tileDerived->isVisible());
+
+        area.setSnapTilesEnabled(true);
+        tileM31->move(100, 100);
+        // Dragging tileDerived within 10px of tileM31's right border + 6px gap should snap cleanly
+        QPoint snapped = area.computeSnappedTilePosition(
+            tileDerived, QPoint(100 + MinimizedImageTile::kTileWidth + 9, 103), /*bypassSnap=*/false);
+        assert(snapped.x() == 100 + MinimizedImageTile::kTileWidth + 6);
+        assert(snapped.y() == 100);
+        area.clearTileSnapGuides();
+
+        // Arrange by hierarchy places M31 and M31_bge on the same lineage row
+        area.arrangeMinimizedTiles(TileArrangeMode::ByHierarchy);
+        assert(tileM31->y() == tileDerived->y());
+        assert(tileM31->x() < tileDerived->x());
+
+        // Restore M31 returns it to saved geometry and hides the tile
+        area.restoreElementView("M31");
+        QCoreApplication::processEvents();
+        assert(!area.isElementTiled("M31"));
+        assert(linSub->isVisible());
+        assert(linSub->size() == QSize(500, 400));
+
+        // Minimize all / restore all
+        area.minimizeAllImages();
+        QCoreApplication::processEvents();
+        assert(area.isElementTiled("M31") && area.isElementTiled("test_img"));
+        area.restoreAllImages();
+        QCoreApplication::processEvents();
+        assert(!area.isElementTiled("M31") && !area.isElementTiled("test_img"));
+
+        // 7g. ToolbarManager & ToolbarIconHelper starter toolbars + JSON persistence
+        {
+            QMainWindow dummyWin;
+            ToolbarManager tbMgr(&dummyWin);
+            QString tbJsonPath = QString::fromStdString((tmpRoot / "test_toolbars.json").string());
+            tbMgr.load(tbJsonPath);
+            assert(tbMgr.specs().size() == 3);
+            assert(tbMgr.specs()[0].id == "file_image");
+            assert(tbMgr.specs()[1].id == "preprocessing");
+            assert(tbMgr.specs()[2].id == "postprocessing");
+
+            // Pin a preset with custom badge text/color and verify save/reload roundtrip
+            tbMgr.pinPresetToToolbar("algorithm", "Stretching", "MyGHS", "postprocessing");
+            auto specs = tbMgr.specs();
+            specs[2].items.last().badgeText = "GHS";
+            specs[2].items.last().badgeColor = "#d84315";
+            tbMgr.setSpecs(specs);
+            tbMgr.save(tbJsonPath);
+
+            QMainWindow dummyWin2;
+            ToolbarManager tbMgr2(&dummyWin2);
+            tbMgr2.load(tbJsonPath);
+            assert(tbMgr2.specs().size() == 3);
+            const auto& pinned = tbMgr2.specs()[2].items.last();
+            assert(pinned.targetId == "Stretching");
+            assert(pinned.presetName == "MyGHS");
+            assert(pinned.badgeText == "GHS");
+            assert(pinned.badgeColor == "#d84315");
+
+            QIcon ic = ToolbarIconHelper::buildIcon("stretching", "GHS", QColor("#d84315"));
+            assert(!ic.pixmap(24, 24).isNull());
+            QIcon monoIc = ToolbarIconHelper::buildIcon("monogram", "HOO", QColor("#00acc1"));
+            assert(!monoIc.pixmap(24, 24).isNull());
+        }
 
         std::cout << "PASSED" << std::endl;
     }

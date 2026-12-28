@@ -33,14 +33,18 @@ BLastro distinguishes strictly between persistent and transient subwindows:
 - **Applies to**: `WorkspaceImageWindow`, `PreferencesWindow`, `PCCResultsWindow`.
 - **Behavior**: Instantiated fresh on each open request and destroyed on close.
 
-### Maximize Button & 3-Tier Z-Order (`WorkspaceSubWindow` & `MdiLayer`)
+### Maximize Button, 4-Tier Z-Order & Minimized Image Tiles (`WorkspaceSubWindow`, `MinimizedImageTile`, `MdiLayer`)
 - `WorkspaceArea::addSubWindow()` wraps every MDI widget in `WorkspaceSubWindow` (a `QMdiSubWindow` subclass).
-- **3-Tier Z-Order (`MdiLayer`)**: `WorkspaceArea::enforceLayerOrder()` maintains three strict stacking tiers while preserving normal last-focused occlusion order within each tier:
-  1. `MdiLayer::Algorithm` (top): All `AlgorithmDialog` subclasses, `PreprocessingWizardDialog`, `WorkflowDialog`, RC-Astro/StarNet/GraXpert dialogs, and PCL/plugin subwindows.
-  2. `MdiLayer::Informational` (middle): `LogWindow` (Process Console), `HistoryDialog`, `PCCResultsWindow`, `PreferencesWindow`.
-  3. `MdiLayer::Image` (bottom): `WorkspaceImageWindow` views.
-- **Image subwindows** (`WorkspaceImageWindow`, created via `WorkspaceArea::addElementView()`) disable the maximize override (`setMaximizeRestoresOriginalSize(false)`) and retain standard MDI maximize/restore behavior.
-- **All other MDI subwindows** record their initial/original dimensions (`originalSize()`, captured on first show or before project-restore resizing). Triggering maximize (via the titlebar maximize button, double-clicking the titlebar, system menu, or `showMaximized()`) clears the maximized/minimized state and resizes the subwindow back to its original dimensions while preserving its current position.
+- **4-Tier Z-Order (`MdiLayer`)**: `WorkspaceArea::enforceLayerOrder()` maintains four strict stacking tiers while preserving normal last-focused occlusion order within each tier (with `QMainWindow` dockable toolbars always above the MDI area):
+  1. `MdiLayer::Algorithm` (top of MDI): All `AlgorithmDialog` subclasses, `PreprocessingWizardDialog`, `WorkflowDialog`, RC-Astro/StarNet/GraXpert dialogs, and PCL/plugin subwindows.
+  2. `MdiLayer::Informational`: `LogWindow` (Process Console), `HistoryDialog`, `PCCResultsWindow`, `PreferencesWindow`.
+  3. **`MinimizedImageTile` layer**: Draggable 2D preview tiles for minimized `WorkspaceImageWindow` views (sits above open image windows and below informational/algorithm dialogs).
+  4. `MdiLayer::Image` (bottom): Open `WorkspaceImageWindow` views.
+- **Image subwindows** (`WorkspaceImageWindow`, created via `WorkspaceArea::addElementView()`) disable the maximize override (`setMaximizeRestoresOriginalSize(false)`), retain standard MDI maximize/restore behavior, and enable tile minimization (`setMinimizeToTile(true)`). Minimizing an image window saves its normal geometry, hides the subwindow, and displays a `MinimizedImageTile` on `WorkspaceArea::viewport()`.
+  - **Smart Preview Thumbnails**: `ImageView::renderThumbnail()` renders using the image's last active display mode once shown/configured (`m_hasShownDisplayMode`), or falls back to a non-mutating **Autostretch** preview when never shown so linear astro images are legible rather than black.
+  - **Border Snapping & Alignment**: Dragging a tile snaps edges (with a 6 px border gutter) and top/bottom/left/right/center alignments to nearby tiles and viewport margins with cyan dashed guide lines (`TileSnapOverlay`; toggleable via `Preferences::getSnapImageTiles()` / `ui/snap_image_tiles`, bypassed by holding `Alt`).
+  - **Tile Organization & Persistence**: `WorkspaceArea::arrangeMinimizedTiles()` supports `ByHierarchy` (`OperationHistory` prefix lineage, mask attachments, and name prefixes), `ByName`, `ByType`, `ByOrder`, and `SnapToGrid`. Tile coordinates (`tile_x`, `tile_y`, `has_tile_pos`) persist in `project.json`.
+- **All other MDI subwindows** (`Algorithm` and `Informational`) keep standard Qt bottom-bar minimization and record their initial/original dimensions (`originalSize()`, captured on first show or before project-restore resizing). Triggering maximize (via the titlebar maximize button, double-clicking the titlebar, system menu, or `showMaximized()`) clears the maximized/minimized state and resizes the subwindow back to its original dimensions while preserving its current position.
 
 ---
 
@@ -96,7 +100,12 @@ All algorithm dialogs follow these sizing rules:
   - **Global Library**: `~/.config/BLastro/presets.json`
   - **Project Scope**: `"presets"` array inside `project.json` (serialized independently of image data)
   - **Portable Packs**: `.blpresets.json` files imported/exported via the top-level **Presets** menu (**Import Presets…**, **Export Presets…**, **Manage Presets…**).
-- `PresetBar` also includes **Copy as Workflow Step JSON** to export configured tool/preset settings directly into `WorkflowRunner` pipelines.
+- `PresetBar` also includes **Pin to Toolbar ->** (to promote the selected preset or `(Default)` onto any dockable toolbar in one click), `applyPresetByName()` / `resetToDefaults()` public helpers, and **Copy as Workflow Step JSON** to export configured tool/preset settings directly into `WorkflowRunner` pipelines.
+- **Customizable Dockable Toolbars (`ToolbarManager`, `ToolbarEditorDialog`, `ToolbarIconHelper`)**:
+  - Persisted separately in `~/.config/BLastro/toolbars.json` (including Qt `QMainWindow::saveState()` dock/floating layout).
+  - Ships with 3 starter toolbars (`File & Image`, `Preprocessing`, `Postprocessing`) dockable to top, bottom, left, or right edges (always on top of the MDI workspace).
+  - Left-clicking an algorithm toolbar button opens the persistent dialog preserving its current state (or loads its pinned preset); right-clicking offers **Open & Reset to Default**, all saved Project/Global presets for that tool, and **Edit Button...**.
+  - `ToolbarIconHelper` renders crisp vector icons with zero `Qt6::Svg` dependency and supports custom file icons, standalone monograms, and customizable badge text + accent colors.
 
 - **Local Histogram (CLAHE) Rendering**: `ImageView::ensureLocalHistComputed()` computes the pre-stretched (`1e-6` MTF clamp) tile-normalized CLAHE buffers synchronously for both `drawBackground()` and offscreen/workflow `renderLocalHistImage(level)` exports, preventing empty-buffer fallbacks when no paint event has fired.
 - **Zoomed-In Pixel Rendering**: When zoomed past 1:1 (`dx < 1.0 && dy < 1.0`), `ImageView::drawBackground()` defaults to crisp nearest-neighbor pixel sampling. Optional bilinear interpolation can be enabled via **Preferences → General Settings → Zoom Interpolation** (`Preferences::getInterpolateZoomedPixels()`, stored under `ui/interpolate_zoomed_pixels`).

@@ -204,7 +204,8 @@ Non-JSON lines on `stdout` are safely forwarded as plain info logs.
 - **Format**: 32-bit IEEE floating-point FITS (`BITPIX = -32`), single-plane (`NAXIS = 2`) for grayscale or 3-plane (`NAXIS = 3, NAXIS3 = 3`, R/G/B) for RGB, normalized to `[0.0, 1.0]` (linear values may slightly exceed bounds).
 - **Orientation (`ROWORDER`)**: BLastro records the input image's `ROWORDER` (`TOP-DOWN` vs `BOTTOM-UP`). If the plugin writes a different `ROWORDER`, BLastro automatically flips the returned image vertically so orientation always matches.
 - **Metadata Preservation**: BLastro preserves the input image's WCS solution, FITS keywords, and `OperationHistory`, and appends any new `HISTORY` cards written by the plugin.
-- **Companion Outputs**: Any secondary FITS file emitted via `{"event":"status","phase":"complete","output":"/path/to/output_stars.fits"}` is registered as `<outputName>_<suffix>` (deduplicated via `uniqueWorkspaceName`) with the same `ROWORDER` and metadata preservation.
+- **Companion Outputs**: Any secondary FITS file emitted via `{"event":"status","phase":"complete","output":"/path/to/output-stars.fits"}` (or `output_stars.fits`) has its `output-`/`output_` prefix stripped and hyphens normalized to underscores, registering as `<outputName>_<suffix>` (e.g., `<outputName>_stars`, deduplicated via `uniqueWorkspaceName`) for PixelMath compatibility with the same `ROWORDER` and metadata preservation.
+- **History Labels**: `OperationHistory` records CLI plugin executions using the product's `displayName` (`product_name`, e.g., `StarXTerminator`, falling back to `product` key if omitted).
 
 ---
 

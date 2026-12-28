@@ -116,7 +116,7 @@ void HtWidget::paintEvent(QPaintEvent* event) {
     }
 
     auto isDefault = [](double b, double w, double m) {
-        return std::abs(b - 0.0) < 1e-4 && std::abs(w - 1.0) < 1e-4 && std::abs(m - 0.5) < 1e-4;
+        return std::abs(b - 0.0) < 1e-6 && std::abs(w - 1.0) < 1e-6 && std::abs(m - 0.5) < 1e-6;
     };
 
     // Draw background/inactive curves first
@@ -234,9 +234,9 @@ void HtWidget::paintEvent(QPaintEvent* event) {
         painter.setPen(QColor(255, 255, 255, 140));
         painter.setFont(QFont("monospace", 7));
         QString txt = QString("HT   B:%1 M:%2 W:%3")
-                      .arg(m_blackpoint[c], 0, 'f', 4)
-                      .arg(m_blackpoint[c] + m_midpoint[c] * (m_whitepoint[c] - m_blackpoint[c]), 0, 'f', 4)
-                      .arg(m_whitepoint[c], 0, 'f', 4);
+                      .arg(m_blackpoint[c], 0, 'f', 5)
+                      .arg(m_blackpoint[c] + m_midpoint[c] * (m_whitepoint[c] - m_blackpoint[c]), 0, 'f', 5)
+                      .arg(m_whitepoint[c], 0, 'f', 5);
         painter.drawText(8, h - 6, txt);
     }
 }
@@ -300,13 +300,13 @@ void HtWidget::mouseMoveEvent(QMouseEvent* event) {
     int c = m_dragTarget.channel;
 
     if (m_dragTarget.type == DragTarget::Black) {
-        m_blackpoint[c] = std::min(val, m_whitepoint[c] - 0.001);
+        m_blackpoint[c] = std::min(val, m_whitepoint[c] - 1e-5);
     } else if (m_dragTarget.type == DragTarget::White) {
-        m_whitepoint[c] = std::max(val, m_blackpoint[c] + 0.001);
+        m_whitepoint[c] = std::max(val, m_blackpoint[c] + 1e-5);
     } else if (m_dragTarget.type == DragTarget::Mid) {
         if (m_whitepoint[c] > m_blackpoint[c]) {
             double relativeVal = (val - m_blackpoint[c]) / (m_whitepoint[c] - m_blackpoint[c]);
-            m_midpoint[c] = std::max(0.001, std::min(0.999, relativeVal));
+            m_midpoint[c] = std::max(1e-6, std::min(1.0 - 1e-6, relativeVal));
         }
     }
 

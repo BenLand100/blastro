@@ -23,15 +23,29 @@
 #include <QMdiArea>
 #include <QMdiSubWindow>
 #include <QMap>
+#include <QLine>
+#include <QPoint>
+#include <QRect>
+#include <QVector>
 
 namespace blastro {
 
 class WorkspaceImageWindow;
+class MinimizedImageTile;
+class TileSnapOverlay;
 
 enum class MdiLayer {
     Image = 0,
     Informational = 1,
     Algorithm = 2
+};
+
+enum class TileArrangeMode {
+    ByHierarchy,
+    ByName,
+    ByType,
+    ByOrder,
+    SnapToGrid
 };
 
 class WorkspaceSubWindow : public QMdiSubWindow {
@@ -48,8 +62,25 @@ public:
     bool maximizeRestoresOriginalSize() const { return m_maximizeRestoresOriginalSize; }
     void setMaximizeRestoresOriginalSize(bool enabled) { m_maximizeRestoresOriginalSize = enabled; }
 
+    bool minimizeToTile() const { return m_minimizeToTile; }
+    void setMinimizeToTile(bool enabled) { m_minimizeToTile = enabled; }
+
+    bool isTiled() const { return m_isTiled; }
+    void setTiled(bool tiled) { m_isTiled = tiled; }
+
+    bool hasTilePosition() const { return m_hasTilePos; }
+    QPoint tilePosition() const { return m_tilePos; }
+    void setTilePosition(const QPoint& pos) { m_tilePos = pos; m_hasTilePos = true; }
+    void clearTilePosition() { m_hasTilePos = false; }
+
+    QRect savedNormalGeometry() const { return m_savedNormalGeometry; }
+    void setSavedNormalGeometry(const QRect& r) { m_savedNormalGeometry = r; }
+
     MdiLayer layer() const { return m_layer; }
     void setLayer(MdiLayer layer);
+
+signals:
+    void minimizeToTileRequested(WorkspaceSubWindow* sub);
 
 protected:
     bool event(QEvent* event) override;
@@ -61,6 +92,12 @@ private:
     MdiLayer m_layer = MdiLayer::Algorithm;
     bool m_maximizeRestoresOriginalSize = true;
     bool m_handlingMaximize = false;
+    bool m_minimizeToTile = false;
+    bool m_handlingMinimize = false;
+    bool m_isTiled = false;
+    bool m_hasTilePos = false;
+    QPoint m_tilePos;
+    QRect m_savedNormalGeometry;
 };
 
 class WorkspaceArea : public QMdiArea {
@@ -69,33 +106,53 @@ public:
     explicit WorkspaceArea(QWidget* parent = nullptr);
     ~WorkspaceArea() override;
 
+    void setWorkspaceRegistry(WorkspaceRegistry* registry) { m_registry = registry; }
+
     // Wraps widgets in WorkspaceSubWindow with tiered Z-order and maximize behavior
     QMdiSubWindow* addSubWindow(QWidget* widget, Qt::WindowFlags windowFlags = Qt::WindowFlags());
     QMdiSubWindow* addSubWindow(QWidget* widget, MdiLayer layer, Qt::WindowFlags windowFlags = Qt::WindowFlags());
 
-    // Enforces 3-tier Z-order (Algorithm > Informational > Image) while preserving
-    // last-focused occlusion order within each tier.
+    // Enforces 4-tier Z-order:
+    // Algorithm (top) > Informational > MinimizedImageTile > Open Image (bottom)
+    // while preserving last-focused occlusion order within each tier.
     void enforceLayerOrder();
 
     // Adds a workspace element visually as an MDI window (visible or hidden)
     QMdiSubWindow* addElementView(const QString& name, const WorkspaceElement& element, bool visible = true);
     
-    // Shows an existing element view, creating it if needed
+    // Shows an existing element view (restoring from tile if minimized), creating if needed
     void showElementView(const QString& name);
 
-    // Checks if an element view is currently visible on screen
+    // Checks if an element view is currently visible on screen (open or tiled)
     bool isElementViewVisible(const QString& name) const;
 
-    // Removes the view of a workspace element
+    // Minimized image tile management
+    bool isElementTiled(const QString& name) const;
+    MinimizedImageTile* tileForElement(const QString& name) const;
+    void minimizeElementView(const QString& name);
+    void restoreElementView(const QString& name);
+    void minimizeAllImages();
+    void restoreAllImages();
+    void arrangeMinimizedTiles(TileArrangeMode mode);
+    void clearTileSelection();
+
+    bool snapTilesEnabled() const { return m_snapTilesEnabled; }
+    void setSnapTilesEnabled(bool enabled);
+
+    // Called by MinimizedImageTile during drag for border snapping & alignment guides
+    QPoint computeSnappedTilePosition(MinimizedImageTile* tile, const QPoint& rawPos, bool bypassSnap);
+    void clearTileSnapGuides();
+
+    // Removes the view (and any tile) of a workspace element
     void removeElementView(const QString& name);
     
-    // Renames an existing view's window title
+    // Renames an existing view's window title (and tile label)
     void renameElementView(const QString& oldName, const QString& newName);
 
     // Retrieves a WorkspaceImageWindow pointer by name
     WorkspaceImageWindow* getImageWindow(const QString& name) const;
     
-    // Retrieves the currently active image view (handles single image or active frame of batch)
+    // Retrieves the currently active image view (skips tiled/hidden windows)
     ImageVariant getActiveImage() const;
     QString getActiveImageName() const;
 
@@ -103,9 +160,24 @@ signals:
     void elementRenameRequested(const QString& oldName, const QString& newName);
     void elementClosed(const QString& name);
     void maskVisibilityToggleRequested(const QString& targetName);
+    void tileStateChanged();
+
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+    void contextMenuEvent(QContextMenuEvent* event) override;
+    bool viewportEvent(QEvent* event) override;
 
 private:
+    QPoint findNextTileSlot() const;
+    void handleMinimizeToTile(WorkspaceSubWindow* sub);
+    void onTileSelected(MinimizedImageTile* tile);
+
+    WorkspaceRegistry* m_registry = nullptr;
     QMap<QString, QMdiSubWindow*> m_subWindows;
+    QMap<QString, MinimizedImageTile*> m_tiles;
+    QStringList m_creationOrder;
+    TileSnapOverlay* m_snapOverlay = nullptr;
+    bool m_snapTilesEnabled = true;
     bool m_destroying = false;
     bool m_enforcingLayerOrder = false;
     int m_cascadeIndex = 0;

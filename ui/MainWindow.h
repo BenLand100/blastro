@@ -112,6 +112,9 @@ class PreprocessingWizardDialog;
 class HistoryDialog;
 class WorkflowDialog;
 class WorkflowRunner;
+class PresetBar;
+class ToolbarManager;
+struct ToolbarCatalogEntry;
 
 /// Options parsed from the command line and passed to MainWindow::applyStartupOptions().
 struct StartupOptions {
@@ -162,6 +165,16 @@ public:
     void testProcessOnImage(const QString& pluginPath, const QString& imagePath);
     void testRegisterOnCube(const QString& cubePath, int refFrameIdx = 0, const QString& detectionMethod = "centroid");
     Q_INVOKABLE bool loadImageDirectly(const QString& filepath, const QString& refName);
+
+    /// Opens an algorithm/PPW/PCL/CLI tool and optionally applies a saved preset or resets to defaults.
+    bool openToolWithPreset(const QString& kind,
+                            const QString& targetId,
+                            const QString& presetName = QString(),
+                            const QString& presetScope = QString("auto"),
+                            bool resetToDefault = false);
+
+    ToolbarManager* toolbarManager() const { return m_toolbarManager; }
+    WorkspaceArea* workspaceArea() const { return m_workspaceArea; }
 
 signals:
     void algorithmRunFinished(const QString& algoName, bool success, const QString& errorMsg);
@@ -247,6 +260,9 @@ private slots:
 
 private:
     void createMenus();
+    void setupToolbars();
+    QAction* lookupToolbarAction(const QString& actionId) const;
+    QList<ToolbarCatalogEntry> buildToolbarCatalog() const;
     void addImageToWorkspace(const QString& name, const WorkspaceElement& element);
 
     /// Build a UIDialogSet pointing to all persistent dialog members.
@@ -341,7 +357,10 @@ private:
     // Actions
     QAction* m_undoAct;
     QAction* m_redoAct;
+    QAction* m_historyAct = nullptr;
     QAction* m_cloneAct;
+    QAction* m_minimizeAllTilesAct = nullptr;
+    QAction* m_restoreAllTilesAct = nullptr;
     QAction* m_flipVertAct;
     QAction* m_mirrorHorizAct;
     QAction* m_rotate90CWAct;
@@ -388,6 +407,9 @@ private:
     WorkflowRunner* m_workflowRunner = nullptr;
     bool m_workflowRunning = false;
     int m_cliExitCode = 0;
+
+    PresetBar* m_ppwPresetBar = nullptr;
+    ToolbarManager* m_toolbarManager = nullptr;
 };
 
 } // namespace blastro

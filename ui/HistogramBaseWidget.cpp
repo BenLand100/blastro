@@ -86,9 +86,9 @@ void HistogramBaseWidget::resetZoom() {
 void HistogramBaseWidget::snapToBlackToMid(double blackpoint, double midpoint, double whitepoint) {
     double actualMid = blackpoint + midpoint * (whitepoint - blackpoint);
     double diff = actualMid - blackpoint;
-    if (diff > 1e-6) {
+    if (diff > 1e-7) {
         m_zoom = 0.45 / diff;
-        m_zoom = std::max(1.0, std::min(250.0, m_zoom));
+        m_zoom = std::max(1.0, std::min(10000.0, m_zoom));
         m_scrollOffset = blackpoint - 0.05 / m_zoom;
         m_scrollOffset = std::max(0.0, std::min(1.0 - 1.0 / m_zoom, m_scrollOffset));
     } else {
@@ -201,7 +201,7 @@ void HistogramBaseWidget::wheelEvent(QWheelEvent* event) {
     } else {
         m_zoom /= 1.25;
     }
-    m_zoom = std::max(1.0, std::min(250.0, m_zoom));
+    m_zoom = std::max(1.0, std::min(10000.0, m_zoom));
 
     double mouseX = event->position().x();
     double mouseVal = m_scrollOffset + mouseX / (oldZoom * width());

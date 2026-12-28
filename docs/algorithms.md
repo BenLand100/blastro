@@ -75,6 +75,7 @@ PixelMath evaluates arbitrary math expressions on workspace images using ExprTk:
 - **Symbol Precedence**: Active image names take top precedence over coordinates (`x`, `y`, `w`, `h`) or constants.
 - **Dimension Protection**: All referenced images must be verified to have identical dimensions (width and height) prior to execution.
 - **Suffix Namespaces**: Single-character channel suffixes use underscores (`_R`, `_G`, `_B`, `_K`).
+- **Unary Invert Operator (`~x`)**: Expands `~x` to `(1 - x)` with highest unary precedence (binding tighter than `^`, `*`, `/`, `+`, `-`), enabling idioms such as screen blending `~(~starless * ~stars)`.
 
 ---
 

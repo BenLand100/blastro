@@ -251,10 +251,20 @@ bool ProjectUISerializer::saveProject(const QString& projectDir,
                 QJsonObject entry;
                 entry["element_name"] = win->name();
                 QJsonObject sw;
-                sw["x"] = sub->x(); sw["y"] = sub->y();
-                sw["width"] = sub->width(); sw["height"] = sub->height();
-                sw["minimized"] = sub->isMinimized();
-                sw["maximized"] = sub->isMaximized();
+                auto* wsSub = qobject_cast<WorkspaceSubWindow*>(sub);
+                const bool isTiled = wsSub && wsSub->isTiled();
+                const QRect geom = (isTiled && wsSub->savedNormalGeometry().isValid())
+                                       ? wsSub->savedNormalGeometry()
+                                       : sub->geometry();
+                sw["x"] = geom.x(); sw["y"] = geom.y();
+                sw["width"] = geom.width(); sw["height"] = geom.height();
+                sw["minimized"] = isTiled || sub->isMinimized();
+                sw["maximized"] = !isTiled && sub->isMaximized();
+                if (wsSub && wsSub->hasTilePosition()) {
+                    sw["has_tile_pos"] = true;
+                    sw["tile_x"] = wsSub->tilePosition().x();
+                    sw["tile_y"] = wsSub->tilePosition().y();
+                }
                 entry["subwindow"] = sw;
                 entry["window_state"] = win->serializeWindowState();
                 mdiWindows.append(entry);
@@ -398,12 +408,23 @@ bool ProjectUISerializer::loadProject(const QString& projectDir,
             if (!subMap.contains(name)) continue;
             QMdiSubWindow* sub = subMap[name];
             auto* win = qobject_cast<WorkspaceImageWindow*>(sub->widget());
+            if (win && entry.contains("window_state")) {
+                win->restoreWindowState(entry["window_state"].toObject());
+            }
             if (entry.contains("subwindow")) {
                 QJsonObject sw = entry["subwindow"].toObject();
                 sub->move(sw["x"].toInt(), sw["y"].toInt());
                 sub->resize(sw["width"].toInt(), sw["height"].toInt());
+                auto* wsSub = qobject_cast<WorkspaceSubWindow*>(sub);
+                if (wsSub && sw["has_tile_pos"].toBool()) {
+                    wsSub->setTilePosition(QPoint(sw["tile_x"].toInt(), sw["tile_y"].toInt()));
+                }
                 if (sw["minimized"].toBool()) {
-                    sub->showMinimized();
+                    if (auto* ws = qobject_cast<WorkspaceArea*>(mdi)) {
+                        ws->minimizeElementView(name);
+                    } else {
+                        sub->showMinimized();
+                    }
                 } else if (sw["maximized"].toBool()) {
                     sub->showMaximized();
                     activeSub = sub;
@@ -412,9 +433,6 @@ bool ProjectUISerializer::loadProject(const QString& projectDir,
                     sub->raise();
                     activeSub = sub;
                 }
-            }
-            if (win && entry.contains("window_state")) {
-                win->restoreWindowState(entry["window_state"].toObject());
             }
         }
         if (activeSub) {

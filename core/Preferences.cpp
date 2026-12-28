@@ -62,6 +62,7 @@ Preferences::Preferences() {
     m_graXpertUseGpu = true;
     m_histogramLineWidth = 1.5f;
     m_interpolateZoomedPixels = false;
+    m_snapImageTiles = true;
 
     m_apassPrimaryUrl = "https://tapvizier.cds.unistra.fr/TAPVizieR/tap/sync";
     m_apassBackupUrl = "https://tapvizier.u-strasbg.fr/TAPVizieR/tap/sync";
@@ -491,6 +492,16 @@ void Preferences::setDefaultCfaPreviewMode(const std::string& mode) {
     }
 }
 
+bool Preferences::getSnapImageTiles() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_snapImageTiles;
+}
+
+void Preferences::setSnapImageTiles(bool snap) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_snapImageTiles = snap;
+}
+
 std::string Preferences::getApassPrimaryUrl() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_apassPrimaryUrl;
@@ -636,6 +647,7 @@ void Preferences::load() {
     m_interpolateZoomedPixels = settings.value("ui/interpolate_zoomed_pixels", false).toBool();
     std::string cfaMode = settings.value("ui/default_cfa_preview_mode", "off").toString().toStdString();
     m_defaultCfaPreviewMode = (cfaMode == "mosaic" || cfaMode == "debayer") ? cfaMode : "off";
+    m_snapImageTiles = settings.value("ui/snap_image_tiles", true).toBool();
 }
 
 void Preferences::save() {
@@ -685,6 +697,7 @@ void Preferences::save() {
     settings.setValue("ui/histogram_line_width", static_cast<double>(m_histogramLineWidth));
     settings.setValue("ui/interpolate_zoomed_pixels", m_interpolateZoomedPixels);
     settings.setValue("ui/default_cfa_preview_mode", QString::fromStdString(m_defaultCfaPreviewMode));
+    settings.setValue("ui/snap_image_tiles", m_snapImageTiles);
 }
 
 } // namespace blastro

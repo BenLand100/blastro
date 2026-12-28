@@ -63,6 +63,20 @@ public:
     /// Marks the currently selected preset as modified (shows "*" indicator).
     void markModified(bool modified = true);
 
+    /// Programmatically applies a saved preset by name (Project-first unless scope specified).
+    bool applyPresetByName(const std::string& name, std::optional<PresetScope> scope = std::nullopt);
+
+    /// Resets the dialog back to its captured default snapshot.
+    void resetToDefaults();
+
+    /// Registers a global handler used by the "Pin to Toolbar ->" submenu in PresetBar.
+    using ListToolbarsFn = std::function<QList<QPair<QString, QString>>()>; // (id, displayName)
+    using PinToToolbarFn = std::function<void(const QString& targetType,
+                                              const QString& targetId,
+                                              const QString& presetName,
+                                              const QString& toolbarId)>;
+    static void setToolbarPinHandler(ListToolbarsFn listFn, PinToToolbarFn pinFn);
+
     /// Generic widget-tree state capture/restore helpers (used for PCL Process Interfaces).
     static QJsonObject captureWidgetState(QWidget* root);
     static void restoreWidgetState(QWidget* root, const QJsonObject& state);

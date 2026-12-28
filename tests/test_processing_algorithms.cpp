@@ -33,6 +33,8 @@
 #include "algorithms/PreprocessingPipeline.h"
 #include "algorithms/PlatesolveAlgorithm.h"
 #include "algorithms/RcAstroClient.h"
+#include "algorithms/RcAstroAlgorithm.h"
+#include "core/OperationHistory.h"
 #include "algorithms/StarNetClient.h"
 #include "algorithms/GraXpertClient.h"
 #include "algorithms/SCNRAlgorithm.h"
@@ -2257,6 +2259,79 @@ void testMaskingSubsystemAndRangeMask() {
 }
 
 
+void testPixelMathUnaryInvertAndRcAstroHistorySuffixes() {
+    std::cout << "Running PixelMath Unary Invert & RC-Astro Suffix/History Test..." << std::endl;
+
+    // 1. Companion suffix extraction normalizes '-' to '_' and strips 'output[-_]' prefix
+    assert(RcAstroAlgorithm::extractCompanionSuffix("/tmp/output-stars.fits") == "stars");
+    assert(RcAstroAlgorithm::extractCompanionSuffix("/tmp/output_stars.fits") == "stars");
+    assert(RcAstroAlgorithm::extractCompanionSuffix("/tmp/-stars.fits") == "stars");
+    assert(RcAstroAlgorithm::extractCompanionSuffix("/tmp/output-star-mask.fits") == "star_mask");
+    assert(RcAstroAlgorithm::extractCompanionSuffix("/tmp/output.fits") == "extra");
+
+    // 2. RC-Astro OperationRecord uses product display name when available, falling back to product key
+    {
+        OperationRecord recPretty = OperationRecord::makeAlgorithm(
+            "RcAstro", {{"product", "sxt"}, {"product_name", "StarXTerminator"}});
+        assert(recPretty.label == "StarXTerminator");
+        assert(recPretty.fitsHistoryLine() == "BLastro: StarXTerminator");
+
+        OperationRecord recFallback = OperationRecord::makeAlgorithm(
+            "RcAstro", {{"product", "bxt"}});
+        assert(recFallback.label == "bxt");
+    }
+
+    // 3. PixelMath unary '~' operator (~x == 1 - x) with highest unary precedence
+    WorkspaceRegistry ws;
+    auto imgA = std::make_shared<GrayscaleImage>(4, 4);
+    auto imgB = std::make_shared<GrayscaleImage>(4, 4);
+    auto imgDash = std::make_shared<GrayscaleImage>(4, 4);
+    std::fill(imgA->buffer()->data(), imgA->buffer()->data() + 16, 0.2f);
+    std::fill(imgB->buffer()->data(), imgB->buffer()->data() + 16, 0.5f);
+    std::fill(imgDash->buffer()->data(), imgDash->buffer()->data() + 16, 0.3f);
+    ws.registerElement("starless", imgA);
+    ws.registerElement("stars", imgB);
+    ws.registerElement("img-dash", imgDash);
+
+    PixelMathAlgorithm pm;
+    auto evalScalar = [&](const std::string& expr) -> float {
+        pm.execute(ws, {{"color_space", "Grayscale"}, {"expr_k", expr}, {"output_name", "pm_out"}});
+        auto out = std::get<GrayscaleImagePtr>(ws.getElement("pm_out"));
+        return out->buffer()->data()[0];
+    };
+
+    // Basic invert: ~0.2 = 0.8
+    assert(std::abs(evalScalar("~starless") - 0.8f) < 1e-5f);
+    // Precedence over multiplication: (~0.2) * 0.5 = 0.4 (NOT 1 - 0.1 = 0.9)
+    assert(std::abs(evalScalar("~starless * stars") - 0.4f) < 1e-5f);
+    // Precedence over addition: (~0.2) + 0.5 = 1.3 (NOT 1 - 0.7 = 0.3)
+    assert(std::abs(evalScalar("~starless + stars") - 1.3f) < 1e-5f);
+    // Precedence over exponentiation: (~0.2)^2 = 0.64 (NOT 1 - 0.04 = 0.96)
+    assert(std::abs(evalScalar("~starless^2") - 0.64f) < 1e-5f);
+    // Classic screen blend: ~(~0.2 * ~0.5) = 1 - (0.8 * 0.5) = 0.6
+    assert(std::abs(evalScalar("~(~starless * ~stars)") - 0.6f) < 1e-5f);
+    // Double invert: ~~0.2 = 0.2
+    assert(std::abs(evalScalar("~~starless") - 0.2f) < 1e-5f);
+    // Function call & literals & unary minus interaction
+    assert(std::abs(evalScalar("~sin(0)") - 1.0f) < 1e-5f);
+    assert(std::abs(evalScalar("~0.25 + ~.75") - 1.0f) < 1e-5f);
+    assert(std::abs(evalScalar("~-0.25") - 1.25f) < 1e-5f);
+    assert(std::abs(evalScalar("-~0.25") - (-0.75f)) < 1e-5f);
+    // Backticked workspace identifier
+    assert(std::abs(evalScalar("~`img-dash`") - 0.7f) < 1e-5f);
+
+    // Malformed '~' without operand throws
+    bool threw = false;
+    try {
+        pm.execute(ws, {{"color_space", "Grayscale"}, {"expr_k", "starless + ~"}, {"output_name", "pm_err"}});
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    assert(threw);
+
+    std::cout << "[+] PixelMath Unary Invert & RC-Astro Suffix/History Test PASSED." << std::endl << std::endl;
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     blastro_test::installSilentMessageHandler();
@@ -2290,6 +2365,7 @@ int main(int argc, char** argv) {
     RUN_TEST(testBatchBackgroundExtractionSharedAndPerFrame);
     RUN_TEST(testChannelOperationsSplitCombineAndMixer);
     RUN_TEST(testMaskingSubsystemAndRangeMask);
+    RUN_TEST(testPixelMathUnaryInvertAndRcAstroHistorySuffixes);
 
     std::cout << "========================================" << std::endl;
     std::cout << "All Processing Algorithm Tests PASSED!" << std::endl;

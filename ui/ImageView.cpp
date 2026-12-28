@@ -170,6 +170,7 @@ void ImageView::setImage(const ImageVariant& image, bool preserveStretch, bool p
 }
 
 void ImageView::setDisplayMode(DisplayMode mode, bool cycle) {
+    m_hasShownDisplayMode = true;
     if (mode == Autostretch) {
         if (m_displayMode == Autostretch) {
             if (cycle) {
@@ -196,21 +197,26 @@ void ImageView::setDisplayMode(DisplayMode mode, bool cycle) {
         updateLUT(); // Precompute LUT for the new mode
         updateView();
     }
+    emit displayModeChanged();
 }
 
 void ImageView::setAutoStretchLevel(int level) {
+    m_hasShownDisplayMode = true;
     m_autoStretchLevel = std::max(0, std::min(2, level));
     m_displayMode = Autostretch;
     runAutostretch();
+    emit displayModeChanged();
 }
 
 void ImageView::setLocalHistLevel(int level) {
+    m_hasShownDisplayMode = true;
     int newLvl = std::max(0, std::min(2, level));
     if (m_localHistLevel != newLvl || m_displayMode != LocalHist) {
         m_localHistLevel = newLvl;
         clearCLAHE();
         m_displayMode = LocalHist;
         updateView();
+        emit displayModeChanged();
     }
 }
 
@@ -1605,6 +1611,199 @@ ImageVariant ImageView::renderCurrentStretch() {
         return out;
     }
     return srcVar;
+}
+
+QPixmap ImageView::renderThumbnail(const QSize& maxSize) const {
+    if (maxSize.width() <= 0 || maxSize.height() <= 0) return QPixmap();
+
+    ImageVariant srcVar = activeImage();
+    int w = 0, h = 0;
+    bool isGray = false;
+    GrayscaleImagePtr grayImg;
+    RGBImagePtr rgbImg;
+
+    if (std::holds_alternative<GrayscaleImagePtr>(srcVar)) {
+        grayImg = std::get<GrayscaleImagePtr>(srcVar);
+        if (!grayImg || !grayImg->buffer()) return QPixmap();
+        w = grayImg->width();
+        h = grayImg->height();
+        isGray = true;
+    } else if (std::holds_alternative<RGBImagePtr>(srcVar)) {
+        rgbImg = std::get<RGBImagePtr>(srcVar);
+        if (!rgbImg || !rgbImg->r() || !rgbImg->g() || !rgbImg->b()) return QPixmap();
+        w = rgbImg->width();
+        h = rgbImg->height();
+        isGray = false;
+    } else {
+        return QPixmap();
+    }
+
+    if (w <= 0 || h <= 0) return QPixmap();
+
+    const double scale = std::min(static_cast<double>(maxSize.width()) / w,
+                                  static_cast<double>(maxSize.height()) / h);
+    const int tw = std::max(1, static_cast<int>(std::round(w * scale)));
+    const int th = std::max(1, static_cast<int>(std::round(h * scale)));
+
+    auto mtfFn = [](float v, float B, float W, float M) -> float {
+        if (!std::isfinite(v)) return 0.0f;
+        float norm = (v - B) / std::max(1e-7f, W - B);
+        norm = std::clamp(norm, 0.0f, 1.0f);
+        if (norm <= 0.0f) return 0.0f;
+        if (norm >= 1.0f) return 1.0f;
+        float denom = (2.0f * M - 1.0f) * norm - M;
+        if (std::abs(denom) < 1e-7f) return norm;
+        return std::clamp(((M - 1.0f) * norm) / denom, 0.0f, 1.0f);
+    };
+
+    // Use last display mode if shown/configured; otherwise auto-stretch (next mode) so linear images aren't black.
+    DisplayMode effMode = m_displayMode;
+    std::array<float, 3> bp = {static_cast<float>(m_blackpoint[0]),
+                               static_cast<float>(m_blackpoint[1]),
+                               static_cast<float>(m_blackpoint[2])};
+    std::array<float, 3> wp = {static_cast<float>(m_whitepoint[0]),
+                               static_cast<float>(m_whitepoint[1]),
+                               static_cast<float>(m_whitepoint[2])};
+    std::array<float, 3> mp = {static_cast<float>(m_midpoint[0]),
+                               static_cast<float>(m_midpoint[1]),
+                               static_cast<float>(m_midpoint[2])};
+
+    const bool useFallbackAutostretch = (!m_hasShownDisplayMode && m_displayMode == Normal);
+    if (useFallbackAutostretch) {
+        effMode = Autostretch;
+        const int totalPixels = w * h;
+        const int sampleStep = std::max(1, totalPixels / 12000);
+        const double T = 0.0625;
+
+        auto calcChannelStretch = [&](const float* ptr, float& outB, float& outW, float& outM) {
+            std::vector<float> samples;
+            samples.reserve(totalPixels / sampleStep + 1);
+            for (int i = 0; i < totalPixels; i += sampleStep) {
+                float val = ptr[i];
+                if (std::isfinite(val)) samples.push_back(val);
+            }
+            if (samples.empty()) { outB = 0.0f; outW = 1.0f; outM = 0.5f; return; }
+            std::sort(samples.begin(), samples.end());
+            double b = samples[static_cast<size_t>(samples.size() * 0.0001)];
+            double wMax = 1.0;
+            if (b >= wMax) { b = 0.0; wMax = 1.0; }
+            double origMed = samples[samples.size() / 2];
+            double med = std::clamp((origMed - b) / (wMax - b), 1e-6, 1.0 - 1e-6);
+            double m = std::clamp((med * (T - 1.0)) / (2.0 * med * T - T - med), 1e-6, 1.0 - 1e-6);
+            outB = static_cast<float>(b);
+            outW = static_cast<float>(wMax);
+            outM = static_cast<float>(m);
+        };
+
+        if (isGray) {
+            float b, wMax, m;
+            calcChannelStretch(grayImg->buffer()->data(), b, wMax, m);
+            bp.fill(b); wp.fill(wMax); mp.fill(m);
+        } else {
+            calcChannelStretch(rgbImg->r()->buffer()->data(), bp[0], wp[0], mp[0]);
+            calcChannelStretch(rgbImg->g()->buffer()->data(), bp[1], wp[1], mp[1]);
+            calcChannelStretch(rgbImg->b()->buffer()->data(), bp[2], wp[2], mp[2]);
+        }
+    }
+
+    const bool useClahe = (effMode == LocalHist) &&
+        ((isGray && static_cast<int>(m_claheGray.size()) == w * h) ||
+         (!isGray && static_cast<int>(m_claheR.size()) == w * h &&
+          static_cast<int>(m_claheG.size()) == w * h &&
+          static_cast<int>(m_claheB.size()) == w * h));
+
+    QImage out(tw, th, QImage::Format_RGB32);
+    const double sx = static_cast<double>(w) / tw;
+    const double sy = static_cast<double>(h) / th;
+
+    if (isGray) {
+        const float* src = useClahe ? m_claheGray.data() : grayImg->buffer()->data();
+        const bool cfaActive = isCfaPreviewActive();
+        int bayerMap[2][2] = {{0, 1}, {1, 2}};
+        if (cfaActive) {
+            std::string pat = resolvedCfaPattern();
+            if (pat.size() == 4) {
+                auto chIdx = [](char c) { return (c == 'R') ? 0 : (c == 'G' ? 1 : 2); };
+                bayerMap[0][0] = chIdx(pat[0]);
+                bayerMap[0][1] = chIdx(pat[1]);
+                bayerMap[1][0] = chIdx(pat[2]);
+                bayerMap[1][1] = chIdx(pat[3]);
+            }
+        }
+        for (int ty = 0; ty < th; ++ty) {
+            QRgb* scan = reinterpret_cast<QRgb*>(out.scanLine(ty));
+            int y = std::clamp(static_cast<int>((ty + 0.5) * sy), 0, h - 1);
+            for (int tx = 0; tx < tw; ++tx) {
+                int x = std::clamp(static_cast<int>((tx + 0.5) * sx), 0, w - 1);
+                if (cfaActive && w >= 2 && h >= 2) {
+                    int bx = x & ~1;
+                    int by = y & ~1;
+                    if (bx + 1 >= w) bx = w - 2;
+                    if (by + 1 >= h) by = h - 2;
+                    float rgbSum[3] = {0.0f, 0.0f, 0.0f};
+                    int rgbCnt[3] = {0, 0, 0};
+                    for (int dy = 0; dy < 2; ++dy) {
+                        for (int dx = 0; dx < 2; ++dx) {
+                            int c = bayerMap[dy][dx];
+                            rgbSum[c] += src[(by + dy) * w + (bx + dx)];
+                            rgbCnt[c]++;
+                        }
+                    }
+                    float r = rgbCnt[0] ? rgbSum[0] / rgbCnt[0] : 0.0f;
+                    float g = rgbCnt[1] ? rgbSum[1] / rgbCnt[1] : 0.0f;
+                    float b = rgbCnt[2] ? rgbSum[2] / rgbCnt[2] : 0.0f;
+                    if (effMode != Normal && !useClahe) {
+                        r = mtfFn(r, bp[0], wp[0], mp[0]);
+                        g = mtfFn(g, bp[1], wp[1], mp[1]);
+                        b = mtfFn(b, bp[2], wp[2], mp[2]);
+                    }
+                    int ri = static_cast<int>(std::clamp(r, 0.0f, 1.0f) * 255.0f);
+                    int gi = static_cast<int>(std::clamp(g, 0.0f, 1.0f) * 255.0f);
+                    int bi = static_cast<int>(std::clamp(b, 0.0f, 1.0f) * 255.0f);
+                    if (m_channelMode == RED_ONLY) gi = bi = ri;
+                    else if (m_channelMode == GREEN_ONLY) ri = bi = gi;
+                    else if (m_channelMode == BLUE_ONLY) ri = gi = bi;
+                    scan[tx] = qRgb(ri, gi, bi);
+                } else {
+                    float v = src[y * w + x];
+                    if (effMode != Normal && !useClahe) {
+                        v = mtfFn(v, bp[0], wp[0], mp[0]);
+                    }
+                    int vi = static_cast<int>(std::clamp(std::isfinite(v) ? v : 0.0f, 0.0f, 1.0f) * 255.0f);
+                    scan[tx] = qRgb(vi, vi, vi);
+                }
+            }
+        }
+    } else {
+        const float* srcR = useClahe ? m_claheR.data() : rgbImg->r()->buffer()->data();
+        const float* srcG = useClahe ? m_claheG.data() : rgbImg->g()->buffer()->data();
+        const float* srcB = useClahe ? m_claheB.data() : rgbImg->b()->buffer()->data();
+        for (int ty = 0; ty < th; ++ty) {
+            QRgb* scan = reinterpret_cast<QRgb*>(out.scanLine(ty));
+            int y = std::clamp(static_cast<int>((ty + 0.5) * sy), 0, h - 1);
+            for (int tx = 0; tx < tw; ++tx) {
+                int x = std::clamp(static_cast<int>((tx + 0.5) * sx), 0, w - 1);
+                size_t idx = static_cast<size_t>(y) * w + x;
+                float r = srcR[idx];
+                float g = srcG[idx];
+                float b = srcB[idx];
+                if (effMode != Normal && !useClahe) {
+                    r = mtfFn(r, bp[0], wp[0], mp[0]);
+                    g = mtfFn(g, bp[1], wp[1], mp[1]);
+                    b = mtfFn(b, bp[2], wp[2], mp[2]);
+                }
+                int ri = static_cast<int>(std::clamp(std::isfinite(r) ? r : 0.0f, 0.0f, 1.0f) * 255.0f);
+                int gi = static_cast<int>(std::clamp(std::isfinite(g) ? g : 0.0f, 0.0f, 1.0f) * 255.0f);
+                int bi = static_cast<int>(std::clamp(std::isfinite(b) ? b : 0.0f, 0.0f, 1.0f) * 255.0f);
+                if (m_channelMode == RED_ONLY) gi = bi = ri;
+                else if (m_channelMode == GREEN_ONLY) ri = bi = gi;
+                else if (m_channelMode == BLUE_ONLY) ri = gi = bi;
+                scan[tx] = qRgb(ri, gi, bi);
+            }
+        }
+    }
+
+    return QPixmap::fromImage(out);
 }
 
 void ImageView::drawBackground(QPainter* painter, const QRectF& rect) {

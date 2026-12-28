@@ -364,6 +364,7 @@ ParameterSchema Algorithm::schemaForName(const std::string& name) {
             P::makeWorkspaceRef("output_name", "Output", false, "Output image name (defaults to in-place)."),
             P::makeString("plugin_binary", "Plugin Binary", "", "Optional CLI plugin executable path (empty = default rc-astro)."),
             P::makeString("product", "Product Key", "", "CLI plugin tool subcommand (e.g. bxt, sxt, nxt)."),
+            P::makeString("product_name", "Product Name", "", "Optional human-readable CLI plugin product display name."),
             P::makeString("device", "Compute Device", "auto", "Compute device designator (auto, gpu, gpuN, cpu)."),
             P::makeString("ml_version", "ML Version", "", "Optional ML model version override (empty = latest)."),
             P::makeString("mode", "Preset Mode", "", "Optional mutually-exclusive product mode name.")

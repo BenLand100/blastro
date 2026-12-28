@@ -114,6 +114,9 @@ public:
     std::string getDefaultCfaPreviewMode() const;
     void setDefaultCfaPreviewMode(const std::string& mode);
 
+    bool getSnapImageTiles() const;
+    void setSnapImageTiles(bool snap);
+
     // Catalog mirror configurations
     std::string getApassPrimaryUrl() const;
     void setApassPrimaryUrl(const std::string& url);
@@ -174,6 +177,7 @@ private:
     float m_histogramLineWidth;
     bool m_interpolateZoomedPixels = false;
     std::string m_defaultCfaPreviewMode = "off";
+    bool m_snapImageTiles = true;
 
     std::string m_apassPrimaryUrl;
     std::string m_apassBackupUrl;

@@ -487,6 +487,127 @@ std::map<std::string, std::string> PixelMathAlgorithm::getSanitizedVariableMap(c
     return mapping;
 }
 
+namespace {
+
+std::string expandUnaryInvert(const std::string& expr);
+
+size_t findMatchingDelimiter(const std::string& s, size_t openPos, char openCh, char closeCh) {
+    int depth = 0;
+    for (size_t i = openPos; i < s.size(); ++i) {
+        if (s[i] == openCh) {
+            ++depth;
+        } else if (s[i] == closeCh) {
+            --depth;
+            if (depth == 0) {
+                return i;
+            }
+        }
+    }
+    return std::string::npos;
+}
+
+std::string parseInvertOperand(const std::string& s, size_t& pos) {
+    while (pos < s.size() && std::isspace(static_cast<unsigned char>(s[pos]))) {
+        ++pos;
+    }
+    if (pos >= s.size()) {
+        throw std::runtime_error("Unary '~' operator is missing an operand");
+    }
+
+    char c = s[pos];
+    if (c == '~') {
+        ++pos;
+        std::string inner = parseInvertOperand(s, pos);
+        return "(1.0-(" + inner + "))";
+    }
+    if (c == '+' || c == '-') {
+        ++pos;
+        std::string inner = parseInvertOperand(s, pos);
+        return std::string(1, c) + inner;
+    }
+    if (c == '(') {
+        size_t closePos = findMatchingDelimiter(s, pos, '(', ')');
+        if (closePos == std::string::npos) {
+            throw std::runtime_error("Unmatched '(' after unary '~' operator");
+        }
+        std::string inside = s.substr(pos + 1, closePos - pos - 1);
+        pos = closePos + 1;
+        return "(" + expandUnaryInvert(inside) + ")";
+    }
+    if (std::isdigit(static_cast<unsigned char>(c)) ||
+        (c == '.' && pos + 1 < s.size() && std::isdigit(static_cast<unsigned char>(s[pos + 1])))) {
+        size_t start = pos;
+        while (pos < s.size() && std::isdigit(static_cast<unsigned char>(s[pos]))) ++pos;
+        if (pos < s.size() && s[pos] == '.') {
+            ++pos;
+            while (pos < s.size() && std::isdigit(static_cast<unsigned char>(s[pos]))) ++pos;
+        }
+        if (pos < s.size() && (s[pos] == 'e' || s[pos] == 'E')) {
+            size_t expPos = pos + 1;
+            if (expPos < s.size() && (s[expPos] == '+' || s[expPos] == '-')) ++expPos;
+            if (expPos < s.size() && std::isdigit(static_cast<unsigned char>(s[expPos]))) {
+                pos = expPos;
+                while (pos < s.size() && std::isdigit(static_cast<unsigned char>(s[pos]))) ++pos;
+            }
+        }
+        return s.substr(start, pos - start);
+    }
+    if (std::isalpha(static_cast<unsigned char>(c)) || c == '_') {
+        size_t start = pos;
+        while (pos < s.size() && (std::isalnum(static_cast<unsigned char>(s[pos])) || s[pos] == '_')) {
+            ++pos;
+        }
+        std::string out = s.substr(start, pos - start);
+        while (true) {
+            size_t lookahead = pos;
+            while (lookahead < s.size() && std::isspace(static_cast<unsigned char>(s[lookahead]))) {
+                ++lookahead;
+            }
+            if (lookahead < s.size() && s[lookahead] == '(') {
+                size_t closePos = findMatchingDelimiter(s, lookahead, '(', ')');
+                if (closePos == std::string::npos) {
+                    throw std::runtime_error("Unmatched '(' in function call after unary '~' operator");
+                }
+                std::string args = s.substr(lookahead + 1, closePos - lookahead - 1);
+                out += "(" + expandUnaryInvert(args) + ")";
+                pos = closePos + 1;
+            } else if (lookahead < s.size() && s[lookahead] == '[') {
+                size_t closePos = findMatchingDelimiter(s, lookahead, '[', ']');
+                if (closePos == std::string::npos) {
+                    throw std::runtime_error("Unmatched '[' after unary '~' operator");
+                }
+                std::string idx = s.substr(lookahead + 1, closePos - lookahead - 1);
+                out += "[" + expandUnaryInvert(idx) + "]";
+                pos = closePos + 1;
+            } else {
+                break;
+            }
+        }
+        return out;
+    }
+
+    throw std::runtime_error(std::string("Unexpected token '") + c + "' after unary '~' operator");
+}
+
+std::string expandUnaryInvert(const std::string& expr) {
+    std::string out;
+    out.reserve(expr.size());
+    size_t i = 0;
+    while (i < expr.size()) {
+        if (expr[i] == '~') {
+            ++i;
+            std::string operand = parseInvertOperand(expr, i);
+            out += "(1.0-(" + operand + "))";
+        } else {
+            out += expr[i];
+            ++i;
+        }
+    }
+    return out;
+}
+
+} // namespace
+
 std::string PixelMathAlgorithm::preprocessExpression(const std::string& expr, const std::map<std::string, std::string>& varMap) {
     std::string result;
     size_t i = 0;
@@ -508,7 +629,7 @@ std::string PixelMathAlgorithm::preprocessExpression(const std::string& expr, co
             i++;
         }
     }
-    return result;
+    return expandUnaryInvert(result);
 }
 
 } // namespace blastro
